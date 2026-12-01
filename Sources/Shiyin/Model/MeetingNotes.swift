@@ -22,6 +22,11 @@ struct MeetingNotes: Codable, Hashable {
         }
     }
 
+    /// 比對待確認的題目是不是問過了用（design §88）：去掉所有空白
+    static func questionKey(_ question: String) -> String {
+        question.filter { !$0.isWhitespace }
+    }
+
     struct Topic: Codable, Hashable {
         var title: String
         var start: String
@@ -302,6 +307,14 @@ enum NoteItemRef: Hashable {
         case .topicPoint: return "topicPoint"
         case .custom: return "custom"
         case .person: return "person"
+        }
+    }
+
+    /// 播放器記住「正在播放哪一條」用的字串（design §101.2）
+    var anchor: String {
+        switch self {
+        case .summary(let i), .decisions(let i), .actionItems(let i), .openQuestions(let i): return "\(sectionName):\(i)"
+        case .topicPoint(let a, let i), .custom(let a, let i), .person(let a, let i): return "\(sectionName):\(a):\(i)"
         }
     }
 

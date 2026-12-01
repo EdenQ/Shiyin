@@ -103,39 +103,64 @@ public sealed partial class AppDatabase
     });
 
     /// <summary>
-    /// 資料夾（R9.2）：資料夾就是 meetings.folder 的值，空字串表示不在任何資料夾。
+    /// 移進資料夾（R9.2）；folderId 是 null 時移出資料夾。
     /// 自己移進、移出資料夾後不再自動放、不再建議（folder_decided，M§72）
     /// </summary>
-    public void SetFolder(IReadOnlyList<long> ids, string folder)
+    public void SetFolder(IReadOnlyList<long> ids, long? folderId)
     {
         if (ids.Count == 0) return;
         Write(db =>
         {
-            foreach (var id in ids) db.Execute("UPDATE meetings SET folder = ?, folder_decided = 1, updated_at = ? WHERE id = ?", folder, Clock.Now(), id);
-            if (folder.Length > 0) db.Execute("INSERT OR IGNORE INTO folders (name, created_at) VALUES (?, ?)", folder, Clock.Now());
+            foreach (var id in ids) db.Execute("UPDATE meetings SET folder_id = ?, folder_decided = 1, updated_at = ? WHERE id = ?", folderId, Clock.Now(), id);
         });
     }
 
-    /// <summary>建一個空的資料夾（R104、M§78）</summary>
-    public void CreateFolder(string name) => Write(db => db.Execute("INSERT OR IGNORE INTO folders (name, created_at) VALUES (?, ?)", name, Clock.Now()));
+    /// <summary>建一個資料夾（R104、M§78、§92.2）：已經有這個名字（區分大小寫）就回傳那一個的 id</summary>
+    public long CreateFolder(string name) => Write(db => FolderId(db, name));
 
-    /// <summary>資料夾表裡的名字（會議都移走了也還在；側欄跟會議的資料夾、條件取聯集，M§78）</summary>
-    public List<string> FolderNames() => Read(db => db.Query("SELECT name FROM folders").Select(r => r.Str("name")).ToList());
+    internal static long FolderId(Db db, string name)
+    {
+        if (db.Scalar("SELECT id FROM folders WHERE name = ?", name) is long id) return id;
+        db.Execute("INSERT INTO folders (name, created_at) VALUES (?, ?)", name, Clock.Now());
+        return db.LastInsertRowId;
+    }
+
+    /// <summary>所有資料夾（會議都移走了也還在，R104），依 id</summary>
+    public List<Folder> Folders() => Read(db => db.Query("SELECT id, name, created_at FROM folders ORDER BY id")
+        .Select(r => new Folder(r.Long("id"), r.Str("name"), r.Str("created_at"))).ToList());
+
+    /// <summary>資料夾的名字（封包、MCP、提示用；畫面上問 MainState.FolderName）：null、找不到時是空字串</summary>
+    public string FolderName(long? id) =>
+        id is long folderId ? Read(db => db.Scalar("SELECT name FROM folders WHERE id = ?", folderId) as string) ?? "" : "";
 
     /// <summary>
-    /// 改名或刪除（newName 為空字串）一個資料夾，垃圾桶裡的會議也一起改。
-    /// 改名時自動加入的條件跟著改名；刪除資料夾（或新名稱已經有條件）時條件一起刪（M§72）
+    /// 重新命名（M§92.2）：名字是空的不做；沒有同名的就只改資料夾表。跟別的資料夾同名時合併進那一個：會議（垃圾桶裡的也是）移過去、
+    /// 那一個沒有條件就把這個的條件帶過去，有就用它的（這個的條件跟著資料夾刪掉，ON DELETE CASCADE），最後刪掉這個資料夾。
+    /// 回傳最後留下的資料夾 id
     /// </summary>
-    public void RenameFolder(string old, string newName) => Write(db =>
+    public long RenameFolder(long id, string name)
     {
-        db.Execute("UPDATE meetings SET folder = ?, updated_at = ? WHERE folder = ?", newName, Clock.Now(), old);
-        var targetHasRule = db.Scalar("SELECT 1 FROM folder_rules WHERE folder = ?", newName) is not null;
-        if (newName.Length == 0 || targetHasRule) db.Execute("DELETE FROM folder_rules WHERE folder = ?", old);
-        else db.Execute("UPDATE folder_rules SET folder = ? WHERE folder = ?", newName, old);
-        // 資料夾表（R104、M§78）：刪除、改成已經有的名字時拿掉舊的，不然改名
-        var targetExists = db.Scalar("SELECT 1 FROM folders WHERE name = ?", newName) is not null;
-        if (newName.Length == 0 || targetExists) db.Execute("DELETE FROM folders WHERE name = ?", old);
-        else db.Execute("UPDATE folders SET name = ? WHERE name = ?", newName, old);
+        if (name.Length == 0) return id;
+        return Write(db =>
+        {
+            if (db.Scalar("SELECT id FROM folders WHERE name = ? AND id <> ?", name, id) is not long target)
+            {
+                db.Execute("UPDATE folders SET name = ? WHERE id = ?", name, id);
+                return id;
+            }
+            db.Execute("UPDATE meetings SET folder_id = ?, updated_at = ? WHERE folder_id = ?", target, Clock.Now(), id);
+            if (db.Scalar("SELECT 1 FROM folder_rules WHERE folder_id = ?", target) is null)
+                db.Execute("UPDATE folder_rules SET folder_id = ? WHERE folder_id = ?", target, id);
+            db.Execute("DELETE FROM folders WHERE id = ?", id);
+            return target;
+        });
+    }
+
+    /// <summary>刪除資料夾：會議留著、移回「不在資料夾」（垃圾桶裡的也是；folder_decided 不動），條件跟著刪（ON DELETE CASCADE）</summary>
+    public void DeleteFolder(long id) => Write(db =>
+    {
+        db.Execute("UPDATE meetings SET folder_id = NULL, updated_at = ? WHERE folder_id = ?", Clock.Now(), id);
+        db.Execute("DELETE FROM folders WHERE id = ?", id);
     });
 
     /// <summary>錄音中途當掉、連錄音檔都沒有的會議（M§20.6）</summary>
@@ -170,8 +195,11 @@ public sealed partial class AppDatabase
     internal static Meeting? SplitMeeting(Db db, long id, double cut, string title, string? audioExtension)
     {
         if (FetchMeeting(db, id) is not { } original) return null;
+        // 麥克風暫停的標示（M§90.2）：分成兩場後時間對不上，拿掉
+        db.Execute("DELETE FROM mic_pauses WHERE meeting_id = ?", id);
         var meeting = original.Clone();
         meeting.Id = null;
+        meeting.SharedId = null;   // 分出來的是自己做的，再匯入時「取代」不碰它（M§99.4）
         meeting.Title = title;
         meeting.AudioFile = "";
         meeting.Notes = null;
@@ -291,6 +319,7 @@ public sealed partial class AppDatabase
                 speaker.Name = old.Name;
                 speaker.NameSource = old.NameSource == "default" ? "manual" : old.NameSource;
                 speaker.PersonId = old.PersonId;
+                speaker.LearnVoice = old.LearnVoice;   // 「不要用這段聲音」跟著名字保留（M§104.1）
             }
             if (voices is not null && voices.TryGetValue(idx, out var voice))
             {
@@ -437,6 +466,20 @@ public sealed partial class AppDatabase
     /// <summary>重新命名一個重點標記（R100、M§74）</summary>
     public void RenameBookmark(long id, string label) => Write(db => db.Execute("UPDATE bookmarks SET label = ? WHERE id = ?", label, id));
 
+    // MARK: 麥克風暫停的時段（R116.7、M§90.2）
+
+    /// <summary>這場麥克風暫停的時段：整場換掉（同 Mac 的 setMicPauses）</summary>
+    public void SetMicPauses(long meetingId, IEnumerable<MicPause> pauses) => Write(db =>
+    {
+        db.Execute("DELETE FROM mic_pauses WHERE meeting_id = ?", meetingId);
+        foreach (var pause in pauses)
+            db.Execute("INSERT INTO mic_pauses (meeting_id, start, end) VALUES (?, ?, ?)", meetingId, pause.Start, pause.End ?? pause.Start);
+    });
+
+    public List<MicPause> MicPauses(long meetingId) =>
+        Read(db => db.Query("SELECT start, end FROM mic_pauses WHERE meeting_id = ? ORDER BY start", meetingId)
+            .Select(r => new MicPause(r.Double("start"), r.Double("end"))).ToList());
+
     public void UpdateUserNotes(long meetingId, string text) => Write(db =>
     {
         db.Execute("UPDATE meetings SET user_notes = ?, updated_at = ? WHERE id = ?", text, Clock.Now(), meetingId);
@@ -446,10 +489,12 @@ public sealed partial class AppDatabase
     // MARK: 會議紀錄
 
     /// <summary>寫入新的會議紀錄，舊的那一版存進 notes_versions（R6.7）。回傳是否取代了使用者改過的草稿（M§21.3）</summary>
-    public bool SaveNotes(long meetingId, MeetingNotes notes, string? by, string reason, NotesSource source = NotesSource.Edit) =>
-        Write(db => SaveNotes(db, meetingId, notes, by, reason, source));
+    /// <remarks>template：整理、草稿用的範本（M§89），記在會議上；舊的那一版帶著它原本的範本存進版本紀錄</remarks>
+    public bool SaveNotes(long meetingId, MeetingNotes notes, string? by, string reason, NotesSource source = NotesSource.Edit, string? template = null) =>
+        Write(db => SaveNotes(db, meetingId, notes, by, reason, source, template));
 
-    internal static bool SaveNotes(Db db, long meetingId, MeetingNotes notes, string? by, string reason, NotesSource source = NotesSource.Edit)
+    internal static bool SaveNotes(Db db, long meetingId, MeetingNotes notes, string? by, string reason, NotesSource source = NotesSource.Edit,
+                                   string? template = null)
     {
         if (FetchMeeting(db, meetingId) is not { } m) return false;
         var wasDraft = m.NotesDraft;
@@ -470,7 +515,9 @@ public sealed partial class AppDatabase
             case NotesSource.Revised: if (wasDraft != 0) m.NotesDraft = 2; break;
         }
         if (keepVersion && m.Notes is { } old)
-            db.Execute("INSERT INTO notes_versions (meeting_id, notes, reason, created_at) VALUES (?, ?, ?, ?)", meetingId, old, versionReason, Clock.Now());
+            db.Execute("INSERT INTO notes_versions (meeting_id, notes, reason, created_at, template_id) VALUES (?, ?, ?, ?, ?)",
+                meetingId, old, versionReason, Clock.Now(), m.NotesTemplate);
+        if (source is NotesSource.Generated or NotesSource.Draft) m.NotesTemplate = template;
         m.Notes = notes.JsonString();
         if (by is not null) m.NotesBy = by;
         var title = SwiftText.TrimSpaces(notes.Title);
@@ -485,12 +532,70 @@ public sealed partial class AppDatabase
     /// <summary>復原上一版：成功回傳 true</summary>
     public bool UndoNotes(long meetingId) => Write(db => UndoNotes(db, meetingId));
 
+    /// <summary>
+    /// 版本紀錄（R115、M§89）：目前的在最前面，再來由新到舊。notes_versions 的一列是「被換掉的那一版」，reason、created_at 是換掉它的那次存檔，
+    /// 所以每一版怎麼來的、什麼時候，看比它舊的那一列；最舊的一版不知道（null）
+    /// </summary>
+    public List<NotesHistoryEntry> NotesHistory(long meetingId) => Read(db =>
+    {
+        if (FetchMeeting(db, meetingId) is not { DecodedNotes: { } current } meeting) return [];
+        var rows = db.Query("SELECT * FROM notes_versions WHERE meeting_id = ? ORDER BY id", meetingId).Select(ToVersion).ToList();
+        var entries = new List<NotesHistoryEntry>();
+        for (var k = 0; k < rows.Count; k++)
+            if (MeetingNotes.Decode(rows[k].Notes) is { } notes)
+                entries.Add(new(rows[k].Id, notes, rows[k].TemplateId, k > 0 ? rows[k - 1].Reason : null, k > 0 ? rows[k - 1].CreatedAt : null));
+        entries.Add(new(null, current, meeting.NotesTemplate, rows.Count > 0 ? rows[^1].Reason : null, rows.Count > 0 ? rows[^1].CreatedAt : null));
+        entries.Reverse();
+        return entries;
+    });
+
+    /// <summary>
+    /// 改用以前的某一版（R115.3）：目前的存成一版（原因「改用以前的版本」），那一版變成目前的紀錄（不刪，可以再換回來）；
+    /// 會議的範本換成那一版的範本（範本還在的話）。回傳是否換了
+    /// </summary>
+    public bool UseNotesVersion(long meetingId, long versionId) => Write(db =>
+    {
+        if (db.QueryOne("SELECT * FROM notes_versions WHERE id = ?", versionId) is not { } vr || FetchMeeting(db, meetingId) is not { } m) return false;
+        var version = ToVersion(vr);
+        if (version.MeetingId != meetingId) return false;
+        if (m.Notes is { } old)
+            db.Execute("INSERT INTO notes_versions (meeting_id, notes, reason, created_at, template_id) VALUES (?, ?, ?, ?, ?)",
+                meetingId, old, L.T("改用以前的版本"), Clock.Now(), m.NotesTemplate);
+        m.Notes = version.Notes;
+        m.NotesTemplate = version.TemplateId;
+        m.NotesDraft = 0;
+        if (version.TemplateId is { } template && db.QueryOne("SELECT id FROM templates WHERE id = ?", template) is not null) m.TemplateId = template;
+        if (!m.TitleLocked && m.DecodedNotes?.Title is { } t && SwiftText.TrimSpaces(t) is { Length: > 0 } title) m.Title = title;
+        m.UpdatedAt = Clock.Now();
+        UpdateMeetingRow(db, m);
+        Index(db, meetingId, SearchKind.Notes, m.DecodedNotes?.PlainText ?? "");
+        Index(db, meetingId, SearchKind.Title, m.DisplayTitle);
+        return true;
+    });
+
+    /// <summary>已經問過的待確認題目（M§88）：版本紀錄（舊到新）和目前紀錄的題目，去掉前後空白、去重複，最多最近的 60 題</summary>
+    public List<string> AskedReviewQuestions(long meetingId) => Read(db =>
+    {
+        var all = db.Query("SELECT notes FROM notes_versions WHERE meeting_id = ? ORDER BY id", meetingId).Select(r => MeetingNotes.Decode(r.Str("notes"))).ToList();
+        all.Add(FetchMeeting(db, meetingId)?.DecodedNotes);
+        var seen = new HashSet<string>();
+        var asked = new List<string>();
+        foreach (var notes in all.OfType<MeetingNotes>())
+            foreach (var item in notes.ReviewItems)
+            {
+                var question = item.Question.Trim();
+                if (question.Length > 0 && seen.Add(MeetingNotes.QuestionKey(question))) asked.Add(question);
+            }
+        return asked.Count > 60 ? asked[^60..] : asked;
+    });
+
     internal static bool UndoNotes(Db db, long meetingId)
     {
         if (db.QueryOne("SELECT * FROM notes_versions WHERE meeting_id = ? ORDER BY id DESC LIMIT 1", meetingId) is not { } vr
             || FetchMeeting(db, meetingId) is not { } m) return false;
         var version = ToVersion(vr);
         m.Notes = version.Notes;
+        m.NotesTemplate = version.TemplateId;
         m.NotesDraft = 0;   // 復原的是之前的某一版，不再當草稿自動更新
         if (!m.TitleLocked && m.DecodedNotes?.Title is { Length: > 0 } title) m.Title = title;
         m.UpdatedAt = Clock.Now();

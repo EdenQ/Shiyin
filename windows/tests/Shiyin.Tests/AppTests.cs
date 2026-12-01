@@ -177,9 +177,10 @@ public sealed class AppTests : IDisposable
         WriteWav(source, 3);
         var revealed = new List<long>();
         controller.Reveal += revealed.Add;
-        var id = controller.StartSimulatedRecording(source, 10, false, "專案")!.Value;
+        var project = db.CreateFolder("專案");
+        var id = controller.StartSimulatedRecording(source, 10, false, project)!.Value;
         Assert.Equal("recording", db.Meeting(id)!.Source);
-        Assert.Equal("專案", db.Meeting(id)!.Folder);
+        Assert.Equal(project, db.Meeting(id)!.FolderId);
         for (var i = 0; i < 200 && recorder.Elapsed < 2.9; i++) await Task.Delay(20);
         recorder.Stop();
         var meeting = db.Meeting(id)!;
@@ -192,7 +193,7 @@ public sealed class AppTests : IDisposable
         // 太短（不到 0.5 秒）的錄音：會議刪掉
         var shortSource = Path.Combine(home.Path, "short.wav");
         WriteWav(shortSource, 0.2);
-        var shortId = controller.StartSimulatedRecording(shortSource, 10, false, "")!.Value;
+        var shortId = controller.StartSimulatedRecording(shortSource, 10, false, null)!.Value;
         await Task.Delay(300);
         recorder.Stop();
         Assert.Null(db.Meeting(shortId));
@@ -215,7 +216,7 @@ public sealed class AppTests : IDisposable
         Assert.Contains(id, controller.DocumentsChanged);
         Assert.Empty(controller.ReadingDocuments);
         // 拖放：文件加到選取中的會議，沒有選取時說明
-        Assert.Empty(controller.RequestImport([Path.Combine(samples, "規格書.docx")], "", null));
+        Assert.Empty(controller.RequestImport([Path.Combine(samples, "規格書.docx")], null, null));
         Assert.Contains("先選一場會議", errors[^1]);
         controller.DismissDocumentsChanged(id);
         Assert.DoesNotContain(id, controller.DocumentsChanged);
@@ -249,6 +250,42 @@ public sealed class AppTests : IDisposable
         Assert.Null(db.Meeting(empty.Id!.Value));
         Assert.Empty(Directory.GetFiles(paths.Recording));
         Assert.Contains("找到上次沒有正常結束的錄音，已經復原並開始轉錄。", notices);
+    }
+
+    /// <summary>
+    /// 匯出中取消（R120、design-windows §11.53）：寫到一半的檔案刪掉；存檔時選了取代的原本那份（封包寫暫存檔、最後才換掉）
+    /// 還沒被換掉，取消後留著、內容不變
+    /// </summary>
+    [Fact]
+    public async Task ExportCancelKeepsReplacedFile()
+    {
+        var controller = Controller(AppSettings.InMemory(), out _);
+        var meeting = db.InsertMeeting(new Meeting { SourceFilename = "a.wav" }, "wav");
+        WriteWav(paths.AudioPath(meeting), 120);   // 約 3.8 MB：錄音分好幾段放進 zip，取消得到一半
+        var id = meeting.Id!.Value;
+
+        var fresh = Path.Combine(home.Path, "新的.shiyin");
+        using (var cancel = new CancellationTokenSource())
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.Export(ExportItem.Package, "shiyin", true, true, id, fresh,
+                cancel.Token, new Reporter(v => { if (v > 0.3) cancel.Cancel(); })));
+        Assert.False(File.Exists(fresh));
+        Assert.False(File.Exists(fresh + ".tmp"));
+
+        var existing = Path.Combine(home.Path, "原本的.shiyin");
+        File.WriteAllText(existing, "原本的封包");
+        using (var cancel = new CancellationTokenSource())
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.Export(ExportItem.Package, "shiyin", true, true, id, existing,
+                cancel.Token, new Reporter(v => { if (v > 0.3) cancel.Cancel(); })));
+        Assert.Equal("原本的封包", File.ReadAllText(existing));
+
+        // 沒取消：照常換掉
+        await controller.Export(ExportItem.Package, "shiyin", true, true, id, existing);
+        Assert.NotEqual("原本的封包", File.ReadAllText(existing, Encoding.Latin1));
+    }
+
+    sealed class Reporter(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
     }
 
     [Fact]
@@ -337,7 +374,10 @@ public sealed class AppTests : IDisposable
         Assert.Equal(["Redis", "Kubernetes", "Claude Code"], db.Glossary().Select(t => t.Term));
     }
 
-    /// <summary>側欄展開的資料夾（R101、design-windows §11.34）：資料夾改名時鍵跟著改，刪除資料夾時拿掉</summary>
+    /// <summary>
+    /// 側欄展開、排序的資料夾（R101、R103、design-windows §11.34、§11.36）：鍵是 id（R118），改名不用搬；改成已經有的名字（合併）時
+    /// 拿掉原本那個的鍵（留下的那個照舊的位置）；刪除資料夾時拿掉
+    /// </summary>
     [Fact]
     public void SidebarKeysFollowFolderRenameAndDelete()
     {
@@ -345,17 +385,28 @@ public sealed class AppTests : IDisposable
         var controller = Controller(settings, out _);
         var a = db.InsertMeeting(new Meeting { SourceFilename = "a", MeetingDate = "2026-11-02" }, null).Id!.Value;
         var b = db.InsertMeeting(new Meeting { SourceFilename = "b", MeetingDate = "2026-11-09" }, null).Id!.Value;
-        db.SetFolder([a], "客戶");
-        db.SetFolder([b], "設計");
-        SidebarCollapse.SetRow(settings, "folder:客戶", true);
-        SidebarCollapse.SetRow(settings, "folder:設計", true);
+        var client = db.CreateFolder("客戶");
+        var design = db.CreateFolder("設計");
+        var weekly = db.CreateFolder("例會");
+        db.SetFolder([a], client);
+        db.SetFolder([b], design);
+        SidebarCollapse.SetRow(settings, SidebarCollapse.FolderKey(client), true);
+        SidebarCollapse.SetRow(settings, SidebarCollapse.FolderKey(design), true);
         SidebarCollapse.SetSection(settings, "folders", false);
-        controller.RenameFolder("客戶", "客戶 A");
-        Assert.Equal(["客戶 A", "設計"], db.MeetingRows().Select(r => r.Meeting.Folder).Distinct().Order());
-        Assert.Equal(["folder:客戶 A", "folder:設計"], settings.StringList(AppSettings.SidebarExpandedKey));
-        controller.DeleteFolder("客戶 A");
-        controller.DeleteFolder("設計");
+        settings.Set(AppSettings.SidebarOrderKey, [SidebarCollapse.FolderKey(weekly), SidebarCollapse.FolderKey(client), SidebarCollapse.FolderKey(design)]);
+        var expanded = settings.StringList(AppSettings.SidebarExpandedKey);
+        Assert.Equal(client, controller.RenameFolder(client, "客戶 A"));
+        Assert.Equal(["客戶 A", "設計"], db.MeetingRows().Select(r => db.FolderName(r.Meeting.FolderId)).Distinct().Order());
+        Assert.Equal(expanded, settings.StringList(AppSettings.SidebarExpandedKey));
+        // 改成已經有的名字：合併進「設計」，原本那個的鍵拿掉，「設計」照舊的位置
+        Assert.Equal(design, controller.RenameFolder(client, "設計"));
+        Assert.Equal([design, design], new[] { a, b }.Select(id => db.Meeting(id)!.FolderId));
+        Assert.Equal([SidebarCollapse.FolderKey(design)], settings.StringList(AppSettings.SidebarExpandedKey));
+        Assert.Equal([SidebarCollapse.FolderKey(weekly), SidebarCollapse.FolderKey(design)], settings.StringList(AppSettings.SidebarOrderKey));
+        controller.DeleteFolder(design);
         Assert.Empty(settings.StringList(AppSettings.SidebarExpandedKey));
+        Assert.Equal([SidebarCollapse.FolderKey(weekly)], settings.StringList(AppSettings.SidebarOrderKey));
+        Assert.Equal([(long?)null, null], new[] { a, b }.Select(id => db.Meeting(id)!.FolderId));
         // 段落的收合不受影響
         Assert.Equal(["folders"], settings.StringList(AppSettings.SidebarCollapsedKey));
     }
@@ -380,15 +431,24 @@ public sealed class AppTests : IDisposable
         var renamed = db.Meeting(a)!;
         Assert.Equal(("產品週會", "2026-11-02", "王小明", true), (renamed.Title, renamed.MeetingDate, renamed.Participants, renamed.TitleLocked));
 
-        // 新資料夾：會議移進去；資料夾改名時排序的鍵跟著改
+        // 新資料夾：會議移進去；資料夾改名只改名字（id、排序的鍵不變）；目前的名字從資料庫讀
         controller.CommitRename(new RenameTarget.NewFolder([a, b]), "客戶");
-        Assert.Equal(["客戶"], db.MeetingRows().Select(r => r.Meeting.Folder).Distinct());
-        settings.Set(AppSettings.SidebarOrderKey, ["folder:客戶", "folder:例會"]);
-        controller.CommitRename(new RenameTarget.Folder("客戶"), "客戶 A");
-        Assert.Equal(["客戶 A"], db.MeetingRows().Select(r => r.Meeting.Folder).Distinct());
-        Assert.Equal(["folder:客戶 A", "folder:例會"], settings.StringList(AppSettings.SidebarOrderKey));
-        controller.DeleteFolder("客戶 A");
-        Assert.Equal(["folder:例會"], settings.StringList(AppSettings.SidebarOrderKey));
+        var client = db.Folders().Single(f => f.Name == "客戶").Id;
+        Assert.Equal([(long?)client], db.MeetingRows().Select(r => r.Meeting.FolderId).Distinct());
+        Assert.Equal("客戶", controller.CurrentName(new RenameTarget.Folder(client)));
+        var weekly = db.CreateFolder("例會");
+        settings.Set(AppSettings.SidebarOrderKey, [SidebarCollapse.FolderKey(client), SidebarCollapse.FolderKey(weekly)]);
+        Assert.Equal(client, controller.CommitRename(new RenameTarget.Folder(client), "客戶 A"));
+        Assert.Equal("客戶 A", db.FolderName(client));
+        Assert.Equal([(long?)client], db.MeetingRows().Select(r => r.Meeting.FolderId).Distinct());
+        Assert.Equal([SidebarCollapse.FolderKey(client), SidebarCollapse.FolderKey(weekly)], settings.StringList(AppSettings.SidebarOrderKey));
+        // 從會議的選單建「新資料夾」，名字已經有：移進那一個，不多建
+        controller.CommitRename(new RenameTarget.NewFolder([a]), "例會");
+        Assert.Equal(weekly, db.Meeting(a)!.FolderId);
+        Assert.Equal(2, db.Folders().Count);
+        controller.DeleteFolder(client);
+        Assert.Equal([SidebarCollapse.FolderKey(weekly)], settings.StringList(AppSettings.SidebarOrderKey));
+        controller.DeleteFolder(weekly);
 
         long amy = 0, ming = 0;
         db.Write(d =>
@@ -406,14 +466,16 @@ public sealed class AppTests : IDisposable
         var notices = new List<string>();
         controller.Notice += notices.Add;
         controller.CommitRename(new RenameTarget.NewFolder([]), " 空的資料夾 ");
-        Assert.Contains("空的資料夾", db.FolderNames());
+        Assert.Contains("空的資料夾", db.Folders().Select(f => f.Name));
         Assert.Equal("已建立資料夾「空的資料夾」", notices[^1]);
-        controller.MoveToFolder([b], "設計");
+        var design = db.CreateFolder("設計");
+        controller.MoveToFolder([b], design);
+        Assert.Equal("已移到「設計」", notices[^1]);
         notices.Clear();
-        controller.CreateFolder("設計");
+        Assert.Null(controller.CreateFolder("設計"));
         Assert.Empty(notices);
-        controller.MoveToFolder([b], "");
-        Assert.Contains("設計", db.FolderNames());
+        controller.MoveToFolder([b], null);
+        Assert.Contains("設計", db.Folders().Select(f => f.Name));
 
         db.AddBookmark(b, 754, "");
         var mark = db.Bookmarks(b).Single();
@@ -436,10 +498,12 @@ public sealed class AppTests : IDisposable
         controller.Notice += notices.Add;
         var a = db.InsertMeeting(new Meeting { SourceFilename = "a", MeetingDate = "2026-11-02" }, null).Id!.Value;
         var b = db.InsertMeeting(new Meeting { SourceFilename = "b", MeetingDate = "2026-11-09" }, null).Id!.Value;
-        controller.DropOnListHeader([a, b], "客戶", othersOnly: false);
-        Assert.Equal(["客戶", "客戶"], new[] { a, b }.Select(id => db.Meeting(id)!.Folder));
+        var client = db.CreateFolder("客戶");
+        controller.DropOnListHeader([a, b], client, othersOnly: false);
+        Assert.Equal([client, client], new[] { a, b }.Select(id => db.Meeting(id)!.FolderId));
+        Assert.Equal("已把 2 場會議移到「客戶」", notices[^1]);
         controller.DropOnListHeader([a, b], null, othersOnly: true);
-        Assert.All(new[] { a, b }.Select(id => db.Meeting(id)!), m => Assert.Equal("", m.Folder));
+        Assert.All(new[] { a, b }.Select(id => db.Meeting(id)!), m => Assert.Null(m.FolderId));
         Assert.Equal("已把 2 場會議移出資料夾", notices[^1]);
         controller.DropOnListHeader([a], null, othersOnly: true);
         Assert.Equal("這場會議沒有在任何資料夾裡", notices[^1]);
@@ -447,7 +511,7 @@ public sealed class AppTests : IDisposable
         Assert.Equal("這些會議都沒有在資料夾裡", notices[^1]);
         // 看所有會議時（不是其他會議）不動
         controller.DropOnListHeader([a], null, othersOnly: false);
-        Assert.Equal("", db.Meeting(a)!.Folder);
+        Assert.Null(db.Meeting(a)!.FolderId);
     }
 
     /// <summary>
@@ -531,6 +595,81 @@ public sealed class AppTests : IDisposable
         Assert.Equal(2, errors.Count);
         Assert.Equal("""{"draft":true}""", JobRunner.Encode(new SummarizePayload(true)));
         Assert.Equal("""{"draft":false}""", JobRunner.Encode(new SummarizePayload()));
+    }
+
+    /// <summary>
+    /// 「再找不確定的地方」（R114、M§88）：排 summarize，payload 多 review；沒有紀錄、沒設整理工具時不排、說原因；
+    /// 送出待確認後記進 ReviewFinished，排了之後拿掉
+    /// </summary>
+    [Fact]
+    public void FindMoreReviewQueuesReviewOnlySummarize()
+    {
+        var settings = AppSettings.InMemory(new Dictionary<string, string> { ["llmProvider"] = "none" });
+        var controller = Controller(settings, out _);
+        var errors = new List<string>();
+        var notices = new List<string>();
+        controller.Error += errors.Add;
+        controller.Notice += notices.Add;
+        var id = db.InsertMeeting(new Meeting { SourceFilename = "a" }, null).Id!.Value;
+        db.SaveTranscript(id, [new Segment { MeetingId = id, Seq = 0, Start = 0, End = 2, Text = "一", Speaker = 1 }], 2, 1);
+        controller.FindMoreReview(id);
+        Assert.Equal(["還沒有會議紀錄，整理完才能再找不確定的地方"], notices);
+        db.SaveNotes(id, new MeetingNotes { Title = "週會", Summary = [new("決定省錢")], ReviewItems = [new("00:01", "省多少？")] },
+            "anthropic", "整理", NotesSource.Generated);
+        controller.FindMoreReview(id);
+        Assert.Equal(["整理工具設定為「不整理」，請先到設定改成 Claude、Codex 或 API"], errors);
+        Assert.Null(db.LatestJob(id));
+        Assert.True(controller.SubmitReview(id, new Dictionary<int, string>(), new HashSet<int> { 0 }));
+        Assert.Contains(id, controller.ReviewFinished);
+        settings.Set(AppSettings.ProviderKey, "anthropic");
+        settings.HasKey = _ => true;
+        controller.FindMoreReview(id);
+        var job = db.LatestJob(id)!;
+        Assert.Equal((JobKind.Summarize, JobStatus.Queued, """{"draft":false,"review":true}"""), (job.Kind, job.Status, job.Payload));
+        Assert.DoesNotContain(id, controller.ReviewFinished);
+    }
+
+    /// <summary>
+    /// 修正中的題目（R41.3、M§31.2；GitHub #32）：送去依回答修正的題目在工作排隊、進行中時不列、不標、不算題數，
+    /// 畫面上的題號跳過它；工作失敗後再出現
+    /// </summary>
+    [Fact]
+    public void RevisingReviewItemsHiddenUntilJobEnds()
+    {
+        var settings = AppSettings.InMemory(new Dictionary<string, string> { ["llmProvider"] = "anthropic" });
+        settings.HasKey = _ => true;
+        var controller = Controller(settings, out _);
+        var id = db.InsertMeeting(new Meeting { SourceFilename = "a" }, null).Id!.Value;
+        db.SaveTranscript(id, [new Segment { MeetingId = id, Seq = 0, Start = 0, End = 30, Text = "一", Speaker = 1 }], 30, 1);
+        db.SaveNotes(id, new MeetingNotes
+        {
+            Title = "週會", Summary = [new("決定省錢", "00:01"), new("預算下週定", "00:20")],
+            ReviewItems = [new("00:01", "省多少？"), new("00:20", "誰定預算？"), new("00:25", "哪一週？")],
+        }, "anthropic", "整理", NotesSource.Generated);
+        var before = MeetingDetail.Load(db, id)!;
+        Assert.Empty(before.RevisingReviewItems);
+        Assert.Equal(3, before.ReviewCount);
+        Assert.Equal([0], before.ReviewLinks[NoteItemRef.Summary(0)]);
+
+        Assert.True(controller.SubmitReview(id, new Dictionary<int, string> { [0] = "一成" }, new HashSet<int>()));
+        var queued = MeetingDetail.Load(db, id)!;
+        Assert.Equal(JobStatus.Queued, queued.LatestJob!.Status);
+        Assert.Equal([0], queued.RevisingReviewItems);
+        Assert.Equal(2, queued.ReviewCount);
+        Assert.False(queued.ReviewLinks.ContainsKey(NoteItemRef.Summary(0)));
+        Assert.Equal([1, 2], queued.ReviewLinks[NoteItemRef.Summary(1)]);
+        Assert.Equal([1, 2], new[] { queued.ReviewNumber(1), queued.ReviewNumber(2) });
+
+        var job = db.ClaimNext(JobLane.Llm)!;
+        Assert.Equal(JobKind.Revise, job.Kind);
+        Assert.Equal([0], MeetingDetail.Load(db, id)!.RevisingReviewItems);
+
+        db.Finish(job.Id!.Value, JobStatus.Failed, "逾時");
+        var failed = MeetingDetail.Load(db, id)!;
+        Assert.Empty(failed.RevisingReviewItems);
+        Assert.Equal(3, failed.ReviewCount);
+        Assert.Equal(3, failed.ReviewNumber(2));
+        Assert.Equal([0], failed.ReviewLinks[NoteItemRef.Summary(0)]);
     }
 
     /// <summary>
@@ -845,7 +984,13 @@ public sealed class AppTests : IDisposable
         Assert.Equal("結論是？", record.Question);
         Assert.Equal("要省錢", AskPrompt.Answer.Decode(record.Answer)!.Text);
         Assert.Single(db.Questions(id));
-        var all = await ask.AskAll("預算怎麼決定", AskScope.Recent, null, default);
+        // 問到哪一步（R133.2、M§107）：先想要找什麼，再用這些詞找到幾場
+        var phases = new List<AskPhase>();
+        var all = await ask.AskAll("預算怎麼決定", AskScope.Recent, null, default, phases.Add);
+        Assert.IsType<AskPhase.Keywords>(phases[0]);
+        var answering = Assert.IsType<AskPhase.Answering>(phases[1]);
+        Assert.Equal(["預算"], answering.Words);
+        Assert.Equal(1, answering.Count);
         var answer = AskPrompt.Answer.Decode(all.Answer)!;
         Assert.Equal(["預算"], answer.Keywords!);
         Assert.Equal([id], answer.MeetingIds!);
@@ -854,6 +999,43 @@ public sealed class AppTests : IDisposable
         Assert.Equal("recent", all.Scope);
         Assert.Null(ask.UnavailableReason);
         Assert.NotNull(new AskService(db, AppSettings.InMemory(new Dictionary<string, string> { ["llmProvider"] = "none" }), Llm()).UnavailableReason);
+    }
+
+    [Fact]
+    public void PrioritizeTranscriptionMovesQueuedMeetingsAhead()
+    {
+        // 先轉錄這場（R122、M§96）：執行中的不動；選到的排到最前面、彼此照原本的先後；後按的更前面；已經在最前面時選單不出現
+        var controller = Controller(AppSettings.InMemory(), out _);
+        var notices = new List<string>();
+        controller.Notice += notices.Add;
+        var (a, b, c, d) = (Meet("A"), Meet("B"), Meet("C"), Meet("D"));
+        long Meet(string title) => db.InsertMeeting(new Meeting { Title = title }, null).Id!.Value;
+        foreach (var id in new[] { a, b, c, d }) db.Enqueue(id, JobKind.Transcribe);
+        Assert.Equal(a, db.ClaimNext(JobLane.Transcribe)!.MeetingId);
+        Assert.Equal([b, c, d], controller.TranscribeQueue());
+
+        Assert.Equal([d], AppController.PrioritizeTargets([b, c, d], [d]));
+        Assert.Empty(AppController.PrioritizeTargets([b, c, d], [b]));            // 已經是下一個
+        Assert.Empty(AppController.PrioritizeTargets([b, c, d], [c, b]));         // 已經是最前面兩場
+        Assert.Equal([c, d], AppController.PrioritizeTargets([b, c, d], [a, d, c]));   // 照隊伍的順序，執行中的不算
+        Assert.Empty(AppController.PrioritizeTargets([b, c, d], [a]));
+
+        controller.PrioritizeTranscription([d], announce: true);
+        Assert.Equal([d, b, c], controller.TranscribeQueue());
+        Assert.Equal("「D」排在下一個轉錄", notices[^1]);
+        controller.PrioritizeTranscription([c, b], announce: true);
+        Assert.Equal([b, c, d], controller.TranscribeQueue());
+        Assert.Equal("這 2 場排到最前面，接著轉錄", notices[^1]);
+        controller.PrioritizeTranscription([b], announce: true);              // 已經是下一個：不改、不提示
+        Assert.Equal(2, notices.Count);
+
+        // 新排的（重試、匯入）在最後；結束拾音時執行中的放回最前面，下次先轉它
+        var e = Meet("E");
+        db.Enqueue(e, JobKind.Transcribe);
+        db.ReleaseRunning();
+        Assert.Equal([a, b, c, d, e], controller.TranscribeQueue());
+        Assert.Equal(a, db.ClaimNext(JobLane.Transcribe)!.MeetingId);
+        Assert.Equal(b, db.ClaimNext(JobLane.Transcribe)!.MeetingId);
     }
 
     [Fact]

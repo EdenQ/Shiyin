@@ -31,7 +31,13 @@ public class PromptTests
         Golden.Text(dir + "summarize-custom.txt", NotesPrompt.Summarize(Context(fx, custom.DefinitionFor(fx.Language))));
         var general = new TemplateRecord { Id = "general", Builtin = true, Definition = BuiltinTemplates.All[0].Definition.JsonString() };
         if (fx.Notes is { } notes)
+        {
             Golden.Text(dir + "revise.txt", NotesPrompt.Revise(Context(fx, general.DefinitionFor(fx.Language)), notes, fx.Answers));
+            // 再找不確定的地方（M§88）：範本只剩說明和額外指示，問過的題目用 answers 的題目
+            var d = general.DefinitionFor(fx.Language);
+            Golden.Text(dir + "review-more.txt", NotesPrompt.MoreReview(Context(fx, new TemplateDefinition(d.Description, [], [], d.Instruction)), notes,
+                fx.Answers.Select(a => a.Question).ToList()));
+        }
 
         // 有參考文件時（M§39.3）：沒有文件的檔案不變（R61.5）
         if (fx.Documents.Count > 0)
@@ -86,19 +92,21 @@ public class PromptTests
         }).ToList();
         var meeting = fx.Meeting.Clone();
         meeting.Notes = fx.Notes?.JsonString();
+        // 今天的日期（M§111）：fixtures 的 today
+        var today = Golden.Fixtures.Str("today") ?? "2026-10-20";
         Golden.Text(dir + "ask-meeting-system.txt", AskPrompt.MeetingSystem(l));
-        Golden.Text(dir + "ask-meeting-prompt.txt", AskPrompt.MeetingPrompt(meeting, meeting.DecodedNotes, lines, fx.History.TakeLast(3).ToList(), fx.Question));
+        Golden.Text(dir + "ask-meeting-prompt.txt", AskPrompt.MeetingPrompt(meeting, meeting.DecodedNotes, lines, fx.History.TakeLast(3).ToList(), fx.Question, today));
         Golden.Text(dir + "ask-all-system.txt", AskPrompt.AllSystem(l));
         var blocks = Golden.Fixtures.GetProperty("askAllBlocks").EnumerateArray().Select(b => new AskPrompt.MeetingBlock(
             b.Long("id") ?? 0, b.Str("title") ?? "", b.Str("date") ?? "", b.Strings("summary") ?? [], b.Strings("lines") ?? [])).ToList();
-        Golden.Text(dir + "ask-all-prompt.txt", AskPrompt.AllPrompt(l, blocks, Golden.Fixtures.Str("askAllQuestion") ?? ""));
+        Golden.Text(dir + "ask-all-prompt.txt", AskPrompt.AllPrompt(l, blocks, Golden.Fixtures.Str("askAllQuestion") ?? "", today));
         Golden.Text(dir + "keywords-system.txt", AskPrompt.KeywordsSystem(l));
-        Golden.Text(dir + "keywords-prompt.txt", AskPrompt.KeywordsPrompt(l, fx.Question));
+        Golden.Text(dir + "keywords-prompt.txt", AskPrompt.KeywordsPrompt(l, fx.Question, today));
         if (fx.Documents.Count > 0)
         {
             Golden.Text(dir + "ask-meeting-system-documents.txt", AskPrompt.MeetingSystem(l, documents: true));
             Golden.Text(dir + "ask-meeting-prompt-documents.txt", AskPrompt.MeetingPrompt(meeting, meeting.DecodedNotes, lines,
-                fx.History.TakeLast(3).ToList(), fx.Question, fx.Documents.Select(DocumentText.From).ToList()));
+                fx.History.TakeLast(3).ToList(), fx.Question, today, fx.Documents.Select(DocumentText.From).ToList()));
         }
     }
 

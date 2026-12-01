@@ -92,6 +92,9 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
     /// <summary>主視窗的 HWND（錄音島的「打開拾音」拉到前面用）</summary>
     public IntPtr? MainHandle => main?.Handle;
     WinUIEx.TrayIcon? tray;
+    /// <summary>系統匣現在是斜線麥克風的圖示（R116.6；DEBUG 的 state 讀）</summary>
+    public bool TrayMicPaused => trayMicPaused;
+    bool trayMicPaused;
 
     public App(string[] args)
     {
@@ -123,6 +126,12 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
             host.Player.Seek(seconds, play: false);
         };
         host.ShowMeetingPrompt = ShowMeetingPrompt;
+        // 點了分享的通知（R125.5）：打開「與我分享」的那一場
+        host.ShowShared = id =>
+        {
+            ShowMain();
+            main?.ShowShared(id);
+        };
         // 倒數收起了（時間到、錄音先停了）：島上、小視窗的「會議好像結束了」跟著收起（R95）
         host.MeetingEnd.Ended += () => host.Post(() =>
         {
@@ -142,6 +151,9 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
             host.Settings.Set(AppSettings.GuideKey, true);
             ShowGuide();
         }
+        // 舊用戶跳一次「帳號」（R136.4）；錄音中不跳，錄完再跳
+        PromptAccountIfNeeded();
+        host.Recorder.Finished += _ => host.Post(PromptAccountIfNeeded);
         OpenFiles(args);
 #if DEBUG
         Debug.ControlPipe.Start(host, this);
@@ -193,11 +205,17 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
             // 企業伺服器的登入回呼（shiyin://auth，design-windows §12.11）、加入連結（shiyin://join，R49.7）
             if (EnterpriseServer.IsCallback(link)) _ = host.CompleteEnterpriseSignIn(link);
             else if (EnterpriseServer.IsJoin(link)) Join(EnterpriseServer.JoinServer(link));
+            // 分享的網頁上的「用拾音打開」（shiyin:share，R125.6）：先問再匯入
+            else if (EnterpriseShares.IsShareLink(link))
+            {
+                ShowMain();
+                main?.OpenShareLink(link);
+            }
             else host.Notifier.Open(link);
         }
     }
 
-    /// <summary>加入連結（R49.7）：打開設定的「企業伺服器」，等畫面好了再問要不要加入</summary>
+    /// <summary>加入連結（R49.7）：打開設定的「帳號」，等畫面好了再問要不要加入</summary>
     void Join(string server)
     {
         ShowSettings("enterprise");
@@ -205,12 +223,74 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
         window?.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => window.ConfirmJoin(server));
     }
 
-    /// <summary>瀏覽器登入完回到拾音：拉到前面、打開設定的「企業伺服器」，失敗時說明原因</summary>
+    /// <summary>
+    /// 瀏覽器登入完回到拾音：從設定頁、加入連結開始的拉到前面、打開設定的「帳號」，失敗時說明原因；
+    /// 從引導、「帳號」對話框開始的回到那裡（那一列換成已登入，失敗的原因寫在那一列，R136.3）
+    /// </summary>
     public void EnterpriseSignedIn(string? error)
     {
+        switch (AccountSignIn.Finished(error))
+        {
+            case AccountSignIn.Origin.Onboarding:
+                onboarding?.Activate();
+                return;
+            case AccountSignIn.Origin.Prompt:
+                ShowMain();
+                return;
+        }
         ShowSettings("enterprise");
         settings?.Refresh();
-        Notice(error ?? L.T("已登入企業伺服器"));
+        Notice(error ?? (host?.Enterprise.IsCloud == true ? L.T("已登入拾音雲端") : L.T("已登入企業伺服器")));
+    }
+
+    /// <summary>
+    /// 舊用戶更新後跳一次「帳號」對話框（R136.4、R136.8、M§109.3，同 Mac 的 promptAccountIfNeeded）：完成過引導、沒登入、不在錄音，
+    /// 而且還沒跳過（或跳的時候雲端還沒開放、現在開放了，再跳一次）；已經登入公司伺服器的人直接記成跳過了。打開時就記，當掉也不會一直跳
+    /// </summary>
+    public void PromptAccountIfNeeded()
+    {
+        if (host is null || main is null) return;
+        var s = host.Settings;
+        if (!CloudService.ShouldPromptAccount(s.Flag(AppSettings.OnboardingKey, false), s.Flag(CloudService.AccountPromptShownKey, false),
+                s.Flag(CloudService.AccountPromptCloudKey, false), host.Enterprise.CloudAvailable)) return;
+        if (host.Enterprise.Kind != EnterpriseKind.None) { MarkAccountPrompt(host); return; }
+        if (host.Recorder.IsRecording || AccountDialog.IsOpen) return;
+        MarkAccountPrompt(host);
+        _ = ShowAccountPromptWhenReady();
+    }
+
+    /// <summary>
+    /// 主視窗出來（有 XamlRoot）再等一秒才開：剛啟動時 XamlRoot 還是 null，AccountDialog.Show 會直接返回、什麼都沒跳
+    /// （2026-11-30 虛擬機：啟動時記了「跳過了」卻沒看到對話框）。等不到、或開始錄音了就改回沒跳過，之後再跳
+    /// </summary>
+    async Task ShowAccountPromptWhenReady()
+    {
+        if (host is null) return;
+        var waited = 0;
+        for (; waited < 30 && main?.XamlRoot is null; waited++) await Task.Delay(500);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        Log.Info($"account prompt: window ready after {waited * 500} ms, {(main?.XamlRoot is null ? "no window" : host.Recorder.IsRecording ? "recording" : "showing")}");
+        if (main?.XamlRoot is null || host.Recorder.IsRecording)
+        {
+            host.Settings.Set(CloudService.AccountPromptShownKey, false);
+            return;
+        }
+        await ShowAccountDialog();
+    }
+
+    /// <summary>帳號那一步看過了（舊用戶的對話框、走完引導）：記下當時雲端開放了沒，開放後沒看過的再跳一次（R136.8）</summary>
+    public static void MarkAccountPrompt(AppHost host)
+    {
+        host.Settings.Set(CloudService.AccountPromptShownKey, true);
+        host.Settings.Set(CloudService.AccountPromptCloudKey, host.Enterprise.CloudAvailable);
+    }
+
+    /// <summary>「帳號」對話框（DEBUG 的 accountprompt 也用）</summary>
+    public async Task ShowAccountDialog()
+    {
+        if (host is null || main is null) return;
+        try { await AccountDialog.Show(main, host); }
+        catch (Exception e) { Log.Error($"account dialog failed: {e.GetType().Name}"); }
     }
 
     void OpenFiles(IEnumerable<string> arguments)
@@ -228,6 +308,14 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
         if (main is null) return;
         main.AppWindow.Show();
         main.Activate();
+    }
+
+    /// <summary>打開詞彙表（R129.2、R129.3，同 Mac 的 showGlossary）：主視窗拿到前景、側欄選到「詞彙」。設定頁的「打開詞彙表」用</summary>
+    public void ShowGlossary()
+    {
+        if (main is null) return;
+        ShowMain();
+        main.ShowGlossary();
     }
 
     /// <summary>打開那場會議；會議已經永久刪掉了（舊的通知、AI 工具給的舊連結，M§44.5）就打開主視窗、提示，回傳 false</summary>
@@ -405,11 +493,18 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
     {
         if (tray is null || host is null) return;
         var recorder = host.Recorder;
-        // 收音提醒還在時系統匣的提示文字跟著變（R42.2；系統匣只有一個圖示，錄音中也只改提示文字）
+        // 收音提醒還在時系統匣的提示文字跟著變（R42.2；錄音中圖示照舊，只改提示文字）
         tray.Tooltip = recorder.IsRecording
             ? recorder.IdlePrompt ? L.F("拾音：錄音中 %@，%@", TimeFormat.String(recorder.ElapsedSeconds), L.T("好像沒人在說話了"))
-            : recorder.Hint is not null || recorder.MicHint is not null ? L.F("拾音：錄音中 %@，%@", TimeFormat.String(recorder.ElapsedSeconds), L.T("收音提醒")) : L.F("拾音：錄音中 %@", TimeFormat.String(recorder.ElapsedSeconds))
+            : recorder.Hint is not null || recorder.MicHint is not null ? L.F("拾音：錄音中 %@，%@", TimeFormat.String(recorder.ElapsedSeconds), L.T("收音提醒"))
+            : recorder.MicPaused ? L.F("拾音：錄音中 %@，%@", TimeFormat.String(recorder.ElapsedSeconds), L.T("麥克風已暫停"))
+            : L.F("拾音：錄音中 %@", TimeFormat.String(recorder.ElapsedSeconds))
             : host.Runner.IsBusy ? L.T("拾音：處理中") : L.T("拾音");
+        // 麥克風暫停中（R116.6、design-windows §11.70）：圖示換成斜線的麥克風，在別的 app 裡也看得到
+        var micPaused = recorder.IsRecording && recorder.MicPaused;
+        if (micPaused == trayMicPaused) return;
+        trayMicPaused = micPaused;
+        tray.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", micPaused ? "MicPaused.ico" : "Shiyin.ico"));
     }
 
     /// <summary>錄音島打開時，錄音中的提醒在島上，不另外送通知（R81.4、M§57.2）：島在全螢幕、分享畫面時都看得到，兩邊都跳很吵</summary>
@@ -431,6 +526,9 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
         {
             menu.Items.Add(new MenuFlyoutItem { Text = (recorder.IsPaused ? L.T("已暫停") : L.T("錄音中")) + " " + TimeFormat.String(recorder.ElapsedSeconds), IsEnabled = false });
             menu.Items.Add(Ui.Item(recorder.IsPaused ? L.T("繼續") : L.T("暫停"), () => { if (recorder.IsPaused) recorder.Resume(); else recorder.Pause(); }));
+            // 單獨暫停麥克風（R116、M§90）
+            if (recorder.CanPauseMic)
+                menu.Items.Add(Ui.Item(recorder.MicPaused ? L.T("繼續錄麥克風") : L.T("暫停麥克風"), () => recorder.SetMicPaused(!recorder.MicPaused)));
             menu.Items.Add(Ui.Item(L.T("停止"), recorder.Stop));
             // 定時停止（R110、M§84）：設定了時子選單的標題寫幾點停
             var stopTimer = new MenuFlyoutSubItem { Text = recorder.StopAt is DateTime at ? Views.StopTimerMenu.Status(at) : L.T("定時停止") };
@@ -470,7 +568,7 @@ public sealed class App : Application, Microsoft.UI.Xaml.Markup.IXamlMetadataPro
                 menu.Items.Add(Ui.Item(L.T("知道了"), recorder.DismissMicHint));
             }
         }
-        else menu.Items.Add(Ui.Item(L.T("開始錄音"), () => host.Controller.StartRecording(main?.State.CurrentFolder ?? "")));
+        else menu.Items.Add(Ui.Item(L.T("開始錄音"), () => host.Controller.StartRecording(main?.State.CurrentFolder)));
         menu.Items.Add(new MenuFlyoutSeparator());
         foreach (var lane in Enum.GetValues<JobLane>())
             if (host.Runner.Running(lane) is { } running)

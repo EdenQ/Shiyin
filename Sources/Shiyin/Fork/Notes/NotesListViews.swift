@@ -284,7 +284,7 @@ struct TopicBlock: View {
             }
             // 議題重回的段、目前播放位置：另一行，段很多或字很大時自動換行（FlowLayout），不擠壓標題
             if segments.count > 1 || isCurrent {
-                FlowLayout(spacing: 4, lineSpacing: 2) {
+                ForkFlowLayout(spacing: 4, lineSpacing: 2) {
                     if segments.count > 1 {
                         Text("\(segments.count) 段：").contentFont(.callout).foregroundStyle(.secondary)
                         ForEach(Array(segments.enumerated()), id: \.offset) { k, segment in
@@ -436,7 +436,7 @@ struct ForkActionItemsTable: View {
 
 
 /// 由左到右排、放不下就換行（議題列的「N 段：時間…」，fork F4.11）：段很多、字很大或視窗很窄時往下換行，不擠壓、不超出
-struct FlowLayout: Layout {
+struct ForkFlowLayout: Layout {   // 上游 5.5 也有 FlowLayout（詞彙群組），fork 的改名
     var spacing: CGFloat = 4
     var lineSpacing: CGFloat = 2
 

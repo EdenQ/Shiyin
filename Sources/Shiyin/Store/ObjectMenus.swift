@@ -11,10 +11,17 @@ extension AppModel {
         }
         guard !ids.isEmpty else { return [] }
         var entries: [MenuEntry] = []
+        // 先轉錄這場（R122、design §96.3）：有排隊等轉錄、還不在最前面時才有，放第一項
+        if let title = prioritizeTitle(ids) {
+            entries.append(.action(title, icon: "arrow.up.to.line") { self.prioritizeTranscription(ids, announce: true) })
+            entries.append(.divider)
+        }
         if ids.count == 1, let id = ids.first {
             entries.append(.action(String(localized: "重新命名…"), icon: "pencil", shortcut: "↩") { self.requestRenameMeeting(id) })
             // 編輯會議（R107.1）；編輯過的會議多一項還原，寫還剩幾天（R107.8）
             entries.append(.action(String(localized: "編輯會議…"), icon: "scissors") { self.requestEditMeeting(id) })
+            // 分享（R125.1）
+            entries.append(.action(String(localized: "分享…"), icon: "square.and.arrow.up") { self.shareTarget = ShareTarget(meetingId: id) })
             if let record = try? db.editRecord(id) {
                 entries.append(.action(String(localized: "還原成編輯前的樣子…"), icon: "arrow.uturn.backward",
                                        shortcut: String(localized: "還有 \(record.daysLeft()) 天")) { self.requestRestoreEdit(id) })
@@ -37,19 +44,21 @@ extension AppModel {
     /// 「移到資料夾 ›」：別的資料夾、新資料夾、移出
     private func folderMoveEntries(_ ids: [Int64]) -> [MenuEntry] {
         let current = commonFolder(ids)
-        let targets = folders.filter { current == nil || $0.name != current }
-        var entries: [MenuEntry] = targets.map { f in .action(f.name, icon: "folder") { self.moveToFolder(ids, folder: f.name) } }
+        let targets = folders.filter { current != .same($0.id) }
+        var entries: [MenuEntry] = targets.map { f in .action(f.name, icon: "folder") { self.moveToFolder(ids, folderId: f.id) } }
         if !entries.isEmpty { entries.append(.divider) }
         entries.append(.action(String(localized: "新資料夾…"), icon: "folder.badge.plus") { self.renameTarget = .newFolder(ids) })
-        if current == nil {
-            entries.append(.action(String(localized: "移出資料夾"), icon: "minus.circle") { self.moveToFolder(ids, folder: "") })
-        } else if let current, !current.isEmpty {
-            entries.append(.action(String(localized: "移出「\(current)」"), icon: "minus.circle") { self.moveToFolder(ids, folder: "") })
+        switch current {
+        case .mixed:
+            entries.append(.action(String(localized: "移出資料夾"), icon: "minus.circle") { self.moveToFolder(ids, folderId: nil) })
+        case .same(let id?):
+            entries.append(.action(String(localized: "移出「\(folderName(id))」"), icon: "minus.circle") { self.moveToFolder(ids, folderId: nil) })
+        case .same(nil): break
         }
         return entries
     }
 
-    func folderMenu(_ folder: String) -> [MenuEntry] {
+    func folderMenu(_ folder: Int64) -> [MenuEntry] {
         [.action(String(localized: "重新命名…"), icon: "pencil") { self.renameTarget = .folder(folder) },
          .action(folderRule(folder) == nil ? String(localized: "自動加入的條件…") : String(localized: "編輯自動加入的條件…"), icon: "gearshape") {
              self.editingFolderRule = folder

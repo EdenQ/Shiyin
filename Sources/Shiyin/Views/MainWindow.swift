@@ -19,7 +19,10 @@ struct RootView: View {
                 model.openWindowById = { open(id: $0) }
                 // 第一次使用：打開引導（R10.2）
                 if !hasCompletedOnboarding { openWindow(id: "onboarding") }
+                model.promptAccountIfNeeded()
             }
+            // 錄音中不跳帳號的彈窗（R136.4），錄完再跳
+            .onChange(of: model.recorder.isRecording) { _, recording in if !recording { model.promptAccountIfNeeded() } }
             .fileImporter(isPresented: $model.showFileImporter,
                           allowedContentTypes: Importer.contentTypes + Importer.otherTypes,
                           allowsMultipleSelection: true) { result in
@@ -27,6 +30,9 @@ struct RootView: View {
             }
             .sheet(isPresented: $model.showImportSheet) { ImportSheet(urls: model.pendingImport) }
             .sheet(isPresented: $model.showExportSheet) { ExportSheet() }
+            .sheet(item: $model.shareTarget) { ShareSheet(meetingId: $0.meetingId, startWithEmail: $0.email) }
+            .sheet(item: $model.linkImport, onDismiss: { model.linkImport = nil }) { ImportLinkSheet(state: $0) }
+            .sheet(isPresented: $model.showAccountSheet) { AccountSheet() }
             .sheet(isPresented: $model.showRediarizeSheet) { RediarizeSheet() }
             .sheet(isPresented: $model.showStopTimerSheet) { StopTimerSheet() }
             .alert("出了一點問題", isPresented: Binding(get: { model.errorMessage != nil },
@@ -121,7 +127,10 @@ struct MainView: View {
     /// 右邊那一欄：人物頁、多選、會議頁或空白頁
     @ViewBuilder
     private var detailContent: some View {
-        if model.sidebarMode == .people && !model.showTrash && model.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+        if model.sidebarMode == .glossary && !model.showTrash && model.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+            // 詞彙表（R129、design §103）
+            GlossaryPage()
+        } else if model.sidebarMode == .people && !model.showTrash && model.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
             // 人物頁（design §60.2）
             if let person = model.peopleOverview.first(where: { $0.id == model.selectedPerson }) {
                 PersonPage(person: person).id(person.id)
@@ -130,6 +139,9 @@ struct MainView: View {
             }
         } else if model.multiSelected.count > 1 {
             MultiSelectionView(ids: model.multiSelected).toolbar { SettingsToolbarItem() }
+        } else if model.selection == nil, let id = model.selectedShared, let item = model.sharedWithMe.first(where: { $0.id == id }) {
+            // 與我分享的預覽（R125.5、design §99.4）
+            SharedPreview(item: item).id(item.id).toolbar { SettingsToolbarItem() }
         } else if let detail = model.detail {
             MeetingDetailView(detail: detail)
                 .id(detail.meeting.id)
@@ -168,8 +180,8 @@ struct MainView: View {
         // 重新命名、新資料夾的彈窗（R102、design §76）
         .sheet(item: Binding(get: { model.renameTarget }, set: { model.renameTarget = $0 })) { RenameSheet(target: $0) }
         // 資料夾的自動加入條件（design §72）
-        .sheet(item: Binding(get: { model.editingFolderRule.map(EditingFolder.init) }, set: { model.editingFolderRule = $0?.name })) {
-            FolderRuleSheet(folder: $0.name)
+        .sheet(item: Binding(get: { model.editingFolderRule.map(EditingFolder.init) }, set: { model.editingFolderRule = $0?.id })) {
+            FolderRuleSheet(folderId: $0.id)
         }
         // 有新版時詢問（R10.6）
         .alert(String(localized: "拾音 \(model.updater.prompt?.version ?? "") 可以更新了"), isPresented: Binding(
@@ -203,6 +215,7 @@ struct MainView: View {
 struct SettingsToolbarItem: ToolbarContent {
     var body: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) { SettingsButton() }
+            .sharedBackgroundVisibility(.hidden)   // 不畫玻璃膠囊（design §102.1）
     }
 
     private struct SettingsButton: View {
@@ -219,6 +232,14 @@ struct MultiSelectionView: View {
     @Environment(AppModel.self) private var model
     let ids: [Int64]
 
+    /// 右鍵選單裡「移到資料夾 ›」的那幾項（別的資料夾、新資料夾、移出）
+    private var folderEntries: [MenuEntry] {
+        for entry in model.meetingMenu(ids) {
+            if case .submenu(let items) = entry.kind, entry.title == String(localized: "移到資料夾") { return items }
+        }
+        return []
+    }
+
     var body: some View {
         ContentUnavailableView {
             Label("已選取 \(ids.count) 場會議", systemImage: "square.stack")
@@ -230,8 +251,13 @@ struct MultiSelectionView: View {
                     Button("還原") { model.restore(ids) }
                     Button("永久刪除…", role: .destructive) { model.confirmPurge = ids }
                 } else {
-                    FolderMenu(meetingIds: ids, current: model.commonFolder(ids))
-                        .fixedSize()
+                    // 先轉錄這幾場（R122.3、design §96.3）：同選單的第一項
+                    if let title = model.prioritizeTitle(ids) {
+                        Button(title) { model.prioritizeTranscription(ids, announce: true) }
+                    }
+                    // 同右鍵的「移到資料夾 ›」（自己畫的選單，R105.5）
+                    FloatingMenuDropdown(String(localized: "移到資料夾"), systemImage: "folder", bordered: true) { folderEntries }
+                        .foregroundStyle(Color.primary)   // 這個畫面的按鈕預設是強調色，不用（R128.6）
                     Button("移到垃圾桶…", role: .destructive) {
                         model.deleteTargets = ids
                         model.confirmDelete = true
@@ -292,12 +318,20 @@ struct SidebarView: View {
                     .foregroundStyle(.secondary)
                     .disabled(model.trash.isEmpty)
                 } else {
-                    Button { model.showFileImporter = true } label: {
-                        Label("匯入", systemImage: "square.and.arrow.down")
+                    // 點字＝匯入檔案；旁邊的箭頭是自己畫的選單，還有「從連結匯入…」（R135、R105.5）
+                    HStack(spacing: 0) {
+                        Button { model.showFileImporter = true } label: {
+                            Label("匯入", systemImage: "square.and.arrow.down")
+                        }
+                        .buttonStyle(.borderless)
+                        FloatingMenuDropdown(name: String(localized: "更多匯入方式"), entries: {
+                            [.action(String(localized: "匯入錄音或檔案…"), icon: "square.and.arrow.down", shortcut: "⌘O") { model.showFileImporter = true },
+                             .action(String(localized: "從連結匯入…"), icon: "link", shortcut: "⇧⌘O") { model.showLinkImport() }]
+                        }) { EmptyView() }
                     }
-                    .buttonStyle(.borderless)
+                    .fixedSize()
                     .foregroundStyle(.secondary)
-                    .help("匯入錄音、影片、逐字稿或 .shiyin 封包（⌘O）")
+                    .help("匯入錄音、影片、逐字稿或 .shiyin 封包（⌘O）；箭頭裡可以貼上分享的網址（⇧⌘O）")
                 }
             }
             .font(.callout)
@@ -317,6 +351,7 @@ struct SidebarView: View {
                     .help("問所有會議，回答附上是哪一場會議、哪個時間點")
                 }
             }
+            .sharedBackgroundVisibility(.hidden)   // 不畫玻璃膠囊（design §102.1）
         }
     }
 
@@ -334,6 +369,11 @@ struct SidebarView: View {
             FolderRow(name: String(localized: "人物"), count: model.peopleOverview.count, symbol: "person.2", selected: people) {
                 model.sidebarMode = .people
                 model.reloadPeopleOverview()
+            }
+            // 詞彙表（R129、design §103）：下面的列表照舊是會議
+            FolderRow(name: MeetingLanguage.ui(zh: "詞彙", en: "Glossary"), count: model.glossary.count, symbol: "character.book.closed",
+                      selected: model.sidebarMode == .glossary, countLabel: String(localized: "\(model.glossary.count) 個詞")) {
+                model.sidebarMode = .glossary
             }
         }
         // 段落可以收起；每個資料夾可以在原地展開最近的會議（R101、design §75）。一直顯示，標題右邊「+」建空的資料夾（R104、design §78）
@@ -358,6 +398,24 @@ struct SidebarView: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(Text("新資料夾"))
                     .accessibilityAction { model.renameTarget = .newFolder([]) }
+            }
+        }
+        // 與我分享（R125.5、design §99.4）：有東西時才出現
+        if !model.sharedWithMe.isEmpty {
+            Section {
+                if model.isSectionExpanded("shared") {
+                    ForEach(model.sharedWithMe) { item in
+                        let selected = model.selection == nil && model.selectedShared == item.id
+                        SharedRow(item: item)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .sidebarClick { model.selectShared(item.id) }
+                            .floatingRowMenu(selected: selected) { model.sharedMenu(item) }
+                            .sidebarSelectableRow(selected: selected)
+                    }
+                }
+            } header: {
+                SidebarSectionHeader(title: String(localized: "與我分享"), key: "shared")
             }
         }
     }
@@ -482,6 +540,8 @@ struct FolderRow: View {
     /// 收拖過來的會議、資料夾（排序）、檔案（R103）
     var drop: SidebarRowDrop? = nil
     var menu: (() -> [MenuEntry])? = nil
+    /// 輔助使用唸的數量（預設「N 場」；詞彙是「N 個詞」）
+    var countLabel: String? = nil
     let action: () -> Void
     @State private var hovering = false
     @State private var dropState: SidebarDropState?
@@ -489,7 +549,7 @@ struct FolderRow: View {
 
     /// 輔助使用的值：展開了沒、幾場（右邊不顯示場數）
     private var accessibilityState: String {
-        let meetings = String(localized: "\(count) 場")
+        let meetings = countLabel ?? String(localized: "\(count) 場")
         guard let folder else { return meetings }
         return String(localized: "\(folder.expanded ? String(localized: "已展開") : String(localized: "已收起"))、\(meetings)")
     }
@@ -609,30 +669,31 @@ struct FolderMenu: View {
     @Environment(AppModel.self) private var model
     /// nil：目前選取的會議。工具列的選單可能沿用之前建立的，按下時才決定是哪一場，不然會移到上一場會議
     var meetingIds: [Int64]? = nil
-    /// 這幾場現在在的資料夾（空字串是不在資料夾裡）；多選而且在不同資料夾時是 nil
-    var current: String? = nil
+    /// 這幾場現在在的資料夾；nil：工具列的選單（按下時才決定是哪幾場）
+    var current: CommonFolder? = nil
 
     private var targets: [Int64] { meetingIds ?? [model.selection].compactMap { $0 } }
 
     var body: some View {
         Menu("移到資料夾", systemImage: "folder") {
-            if meetingIds == nil || current == nil {
+            if meetingIds == nil || current == nil || current == .mixed {
                 // 工具列的選單內容不會更新，列出全部資料夾和固定的「移出資料夾」，選到原本的資料夾時 AppModel 會說明；
                 // 多選而且在不同資料夾時也是這樣
-                ForEach(model.folders, id: \.name) { item in
-                    Button(item.name) { model.moveToFolder(targets, folder: item.name) }
+                ForEach(model.folders, id: \.id) { item in
+                    Button(item.name) { model.moveToFolder(targets, folderId: item.id) }
                 }
                 if !model.folders.isEmpty { Divider() }
                 Button("新資料夾…", systemImage: "folder.badge.plus") { if !targets.isEmpty { model.renameTarget = .newFolder(targets) } }
-                Button("移出資料夾", systemImage: "minus.circle") { model.moveToFolder(targets, folder: "") }
-            } else if let folder = current {
-                ForEach(model.folders.filter { $0.name != folder }, id: \.name) { item in
-                    Button(item.name) { model.moveToFolder(targets, folder: item.name) }
+                Button("移出資料夾", systemImage: "minus.circle") { model.moveToFolder(targets, folderId: nil) }
+            } else if case .same(let folder) = current {
+                let others = model.folders.filter { $0.id != folder }
+                ForEach(others, id: \.id) { item in
+                    Button(item.name) { model.moveToFolder(targets, folderId: item.id) }
                 }
-                if !model.folders.filter({ $0.name != folder }).isEmpty { Divider() }
+                if !others.isEmpty { Divider() }
                 Button("新資料夾…", systemImage: "folder.badge.plus") { if !targets.isEmpty { model.renameTarget = .newFolder(targets) } }
-                if !folder.isEmpty {
-                    Button("移出「\(folder)」", systemImage: "minus.circle") { model.moveToFolder(targets, folder: "") }
+                if let folder {
+                    Button("移出「\(model.folderName(folder))」", systemImage: "minus.circle") { model.moveToFolder(targets, folderId: nil) }
                 }
             }
         }
@@ -728,6 +789,7 @@ struct RecordingControls: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppSettings.recordSourceKey) private var source = "mic"
     @AppStorage(AppSettings.defaultMeetingLanguageKey) private var language: MeetingLanguage = .systemDefault
+    @AppStorage(AppSettings.liveTranslationKey) private var translating = false
     @AppStorage(AppSettings.inputDeviceKey) private var device = ""
 
     var body: some View {
@@ -777,6 +839,10 @@ struct RecordingControls: View {
                         ForEach(MeetingLanguage.allCases) { Text($0.name).tag($0) }
                     }
                     .pickerStyle(.inline)
+                    // 即時翻譯（R132.1、design §106.4）：選的會議語言能翻時才有
+                    if LiveTranslator.pair(for: language) != nil {
+                        Toggle("即時翻譯成\(LiveTranslator.targetName)", isOn: Binding(get: { translating }, set: { model.setTranslation($0) }))
+                    }
                 } label: {
                     Label("錄音選項", systemImage: "chevron.down")
                 }
@@ -929,6 +995,5 @@ struct ImportSheet: View {
 
 /// 正在編輯條件的資料夾（sheet(item:) 要 Identifiable）
 struct EditingFolder: Identifiable {
-    let name: String
-    var id: String { name }
+    let id: Int64
 }

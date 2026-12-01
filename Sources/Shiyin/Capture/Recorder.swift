@@ -15,6 +15,14 @@ final class Recorder {
         var idleSince: Double? = nil
         /// 到了定時停止的時間（R110.3）
         var scheduled = false
+        /// 這場錄音麥克風暫停的時段（R116.7），都有 end
+        var micPauses: [MicPause] = []
+    }
+
+    /// 麥克風暫停的一段（R116.7、design §90.2）：還沒繼續時 end 是 nil
+    struct MicPause: Equatable {
+        var start: Double
+        var end: Double?
     }
 
     struct LiveLine: Identifiable, Hashable {
@@ -26,6 +34,10 @@ final class Recorder {
 
     private(set) var isRecording = false
     private(set) var isPaused = false
+    /// 單獨暫停麥克風、電腦聲音照錄（design §90、R116）：只在麥克風＋電腦聲音時
+    private(set) var micPaused = false
+    /// 麥克風暫停的時段（R116.7）：只在暫停、繼續時改
+    private(set) var micPauses: [MicPause] = []
     private(set) var meetingId: Int64?
     private(set) var startedAt: Date?
     /// 精確的錄音秒數（筆記的時間點、標記重點用）。每 0.05 秒變一次，畫面不要讀這個，讀 elapsedSeconds（design §25）
@@ -140,6 +152,8 @@ final class Recorder {
     /// 忘了停止錄音（design §35、R48）：最後有人說話的錄音秒數；即時逐字稿有沒有接上音訊
     @ObservationIgnored private var lastSpeechAt: Double = 0
     @ObservationIgnored private var liveActive = false
+    /// 即時逐字稿最後一次有新的字（錄音的秒數）：太久沒有新字時改看電腦聲音（§35.1，即時辨識中途沒反應）
+    @ObservationIgnored private var lastLiveTextAt: Double = 0
     /// 好像沒人在說話了，要停止錄音嗎？（錄音畫面、選單列顯示）
     private(set) var idlePrompt = false
     /// 提醒出現（AppModel 送通知）
@@ -155,6 +169,8 @@ final class Recorder {
     /// 15 分鐘提醒、30 分鐘自動停止；DEBUG 可以用啟動參數縮短（design §35.2）
     static var idleRemindSeconds: Double { debugSeconds("idleRemindSeconds") ?? 900 }
     static var idleStopSeconds: Double { debugSeconds("idleStopSeconds") ?? 1800 }
+    /// 即時逐字稿這麼久沒有新的字，就當它沒反應了，有人說話改看聲音（§35.1）
+    static var liveStallSeconds: Double { debugSeconds("liveStallSeconds") ?? 120 }
     private static func debugSeconds(_ key: String) -> Double? {
         #if DEBUG
         let value = UserDefaults.standard.double(forKey: key)
@@ -185,6 +201,8 @@ final class Recorder {
     @ObservationIgnored var onLiveFinal: ((Int64, Double, Double, String) -> Void)?
     /// 錄音中換了會議語言（自動偵測或改回），要更新資料庫
     @ObservationIgnored var onLanguageChange: ((Int64, MeetingLanguage) -> Void)?
+    /// 辨識中的字變了（即時翻譯先翻這一行，design §106.3）
+    @ObservationIgnored var onVolatileText: ((String) -> Void)?
     @ObservationIgnored private let tap = MixTap()
     @ObservationIgnored private var writer: RecordingWriter?
     @ObservationIgnored private var sources: [Int: AudioSource] = [:]   // 聲道 → 音源
@@ -192,12 +210,16 @@ final class Recorder {
     @ObservationIgnored private var reconnecting: [Int: Date] = [:]
     @ObservationIgnored private var reconnectErrors: [Int: String] = [:]
     @ObservationIgnored private var pendingRestarts: [Int: DispatchWorkItem] = [:]
+    /// 排著的重新開始裡有要算次數的（同一陣通知裡有一個算就算，design §50.5）
+    @ObservationIgnored private var pendingCounted: Set<Int> = []
     /// 重新連接的節奏（design §50.1）：每個聲道 60 秒內重新連接的時間、上次重新連接完的時間
     @ObservationIgnored private var restarts: [Int: [Date]] = [:]
     @ObservationIgnored private var restartedAt: [Int: Date] = [:]
     /// 重新連接在背景佇列做（design §50.2）：正在做的聲道、做完要再做一次的聲道（中途換了麥克風）
     @ObservationIgnored private var restarting: Set<Int> = []
     @ObservationIgnored private var restartAgain: Set<Int> = []
+    /// 麥克風還在送資料、但一直完全是 0：上次因為這樣重新連接的時間
+    @ObservationIgnored private var zeroRestartAt: Date?
     @ObservationIgnored private let deviceQueue = DispatchQueue(label: "com.weiwei.shiyin.devices", qos: .userInitiated)
     /// 磁碟空間（design §20.3）：上次檢查的時間；錄音中不到 300 MB 只提醒一次
     @ObservationIgnored private var lastDiskCheck = Date.distantPast
@@ -215,6 +237,8 @@ final class Recorder {
 
     var hasMic: Bool { source != "system" }
     var hasSystem: Bool { source != "mic" }
+    /// 可以單獨暫停麥克風：麥克風＋電腦聲音的錄音（design §90）
+    var canPauseMic: Bool { isRecording && source == "both" }
 
     func start(meetingId: Int64, source: String = AppSettings.recordSource, language: MeetingLanguage) {
         guard !isRecording else { return }
@@ -240,14 +264,22 @@ final class Recorder {
     }
 
     #if DEBUG
-    /// 只在 DEBUG：用音訊檔當麥克風，驗證錄音流程（speed 是倍速）
-    func startSimulated(meetingId: Int64, file: URL, speed: Double, both: Bool, systemSilent: Bool = false, language: MeetingLanguage) {
+    /// 只在 DEBUG：直接塞假的即時文字，壓力測試即時逐字稿的捲動（design §25）。final 是定稿的一行，volatile 是還沒定稿的字
+    func injectLive(final text: String?, volatile: String) {
+        if let text { liveLines.append(LiveLine(start: elapsed, end: elapsed, text: text)) }
+        volatileText = volatile
+        onVolatileText?(volatile)
+    }
+
+    /// 只在 DEBUG：用音訊檔當麥克風，驗證錄音流程（speed 是倍速）。systemOnly：當成只錄電腦聲音（一個聲道，design §35.1）
+    func startSimulated(meetingId: Int64, file: URL, speed: Double, both: Bool, systemSilent: Bool = false, stereo: Bool = false,
+                        systemOnly: Bool = false, language: MeetingLanguage) {
         guard !isRecording else { return }
-        source = both ? "both" : "mic"
+        source = both ? "both" : systemOnly ? "system" : "mic"
         self.language = language
         simulationEnded = false
         begin(meetingId: meetingId) {
-            let source = FileSource(url: file, speed: speed)
+            let source = FileSource(url: file, speed: speed, stereo: stereo)
             source.deviceUID = AppSettings.inputDeviceUID
             source.onEnded = { [weak self] in Task { @MainActor in self?.simulationEnded = true } }
             var list: [(Int, AudioSource)] = [(0, source)]
@@ -266,14 +298,26 @@ final class Recorder {
         (sources[0] as? FileSource)?.stall(channel: channel, seconds: seconds)
     }
 
+    /// 只在 DEBUG：recordzero，麥克風那一聲道照常送資料但全是 0，重新連接才恢復
+    func simulateZeros() {
+        (sources[0] as? FileSource)?.sendZeros()
+    }
+
     /// 只在 DEBUG：recordinterrupt，等於音源發現裝置變了。連續送幾次，驗證只會重新開始一次
     func simulateInterruption(channel: Int, times: Int = 3) {
-        for _ in 0..<times { sources[channel]?.onInterruption?() }
+        for _ in 0..<times { sources[channel]?.onInterruption?(true) }
     }
 
     /// 只在 DEBUG：recordflap，麥克風一直說裝置變了、重新開始很慢（design §50.4）
     func simulateFlapping(times: Int, seconds: Double) {
         (sources[0] as? FileSource)?.flap(times: times, seconds: seconds)
+    }
+
+    /// state 的 recorder.capture：各聲道收到的取樣數和時間（兩次相減就是實際的取樣速度）、電腦聲音擷取的格式（design §50.4）
+    var captureInfo: [String: Any] {
+        var info: [String: Any] = ["received": writer?.debugReceived ?? [], "uptime": ProcessInfo.processInfo.systemUptime]
+        if let system = sources.values.compactMap({ $0 as? SystemAudioSource }).first { info["system"] = system.debugFormat }
+        return info
     }
 
     /// state 的 recorder.restarts：每個聲道 60 秒內重新連接的時間（錄音開始後的秒數）、正在重新連接的聲道
@@ -300,6 +344,19 @@ final class Recorder {
         isPaused = false
     }
 
+    /// 單獨暫停、繼續錄麥克風（design §90、R116）：麥克風那一聲道寫 0，電腦聲音照錄
+    func setMicPaused(_ value: Bool) {
+        guard canPauseMic, value != micPaused else { return }
+        writer?.setMicMuted(value)
+        micPaused = value
+        if value { micPauses.append(MicPause(start: elapsed)) } else if !micPauses.isEmpty { micPauses[micPauses.count - 1].end = elapsed }
+        if !value {
+            resetMicFloor()
+            (noisySeconds, quietSeconds) = (0, 0)
+        }
+        log.info("microphone \(value ? "paused" : "resumed", privacy: .public)")
+    }
+
     /// 「繼續錄」：人還在，重新計時（R48.1）
     func continueAfterIdle() {
         guard isRecording else { return }
@@ -320,11 +377,25 @@ final class Recorder {
         if idlePrompt { idlePrompt = false }
     }
 
+    /// 即時逐字稿有新的字：有人在說話，也表示即時辨識還有反應
+    private func liveHeard() {
+        lastLiveTextAt = elapsed
+        markSpeech()
+    }
+
     /// 每秒檢查沒人說話多久（design §35）：15 分鐘提醒、30 分鐘自動停止
     private func checkIdle(_ writer: RecordingWriter) {
         guard AppSettings.idleStop, !isPaused else { return }
-        // 即時逐字稿沒在跑時才看聲音（打字、關門也會算，只當備用，D115）
-        if !liveActive && soundsLikeSpeech(writer) { markSpeech() }
+        // 即時逐字稿沒在跑時才看聲音（打字、關門也會算，只當備用，D115）。
+        // 即時逐字稿在跑、但 2 分鐘沒有新的字（辨識中途沒反應）：只看電腦聲音，線上會議別人說話不會被當成沒人；
+        // 打字、關門在麥克風那一聲道，不會讓錄音停不下來。只錄電腦聲音時電腦聲音在第 0 聲道
+        let systemChannel = source == "both" ? 1 : source == "system" ? 0 : nil
+        if !liveActive {
+            if soundsLikeSpeech(writer) { markSpeech() }
+        } else if let systemChannel, elapsed - lastLiveTextAt >= Self.liveStallSeconds,
+                  soundsLikeSpeech(writer, channels: [systemChannel]) {
+            markSpeech()
+        }
         let idle = elapsed - lastSpeechAt
         if idle >= Self.idleStopSeconds {
             log.info("recording auto-stopped after \(Int(idle))s without speech")
@@ -340,8 +411,9 @@ final class Recorder {
 
     /// 最近 1 秒有 30% 以上的音框像說話（design §35.1）：比背景（最近 30 秒的第 10 百分位）大 12 dB 而且高於 -50 dBFS，
     /// 或本身就高於 -40 dBFS（一開始就一直有人說話時，背景也是說話的音量）
-    private func soundsLikeSpeech(_ writer: RecordingWriter) -> Bool {
-        for channel in 0..<(source == "both" ? 2 : 1) {
+    private func soundsLikeSpeech(_ writer: RecordingWriter, channels: [Int]? = nil) -> Bool {
+        // 暫停麥克風時只看電腦聲音：麥克風最近的音量停在暫停前（design §90）
+        for channel in channels ?? (source != "both" ? [0] : micPaused ? [1] : [0, 1]) {
             let levels = writer.recentLevels(channel)
             guard levels.count >= 20 else { continue }
             let background = levels.sorted()[Int(Double(levels.count - 1) * 0.1)]
@@ -424,7 +496,9 @@ final class Recorder {
         }
         cleanup()
         log.info("recording stopped, \(Int(duration))s")
-        onFinished?(Result(meetingId: meetingId, file: file, duration: duration, error: nil, idleSince: idleSince, scheduled: scheduled))
+        // 還沒繼續的那段到錄音結束（R116.7）
+        let pauses = micPauses.map { MicPause(start: $0.start, end: $0.end ?? duration) }.filter { ($0.end ?? 0) > $0.start }
+        onFinished?(Result(meetingId: meetingId, file: file, duration: duration, error: nil, idleSince: idleSince, scheduled: scheduled, micPauses: pauses))
     }
 
     static func openPrivacySettings(_ pane: String = "Privacy_Microphone") {
@@ -454,8 +528,8 @@ final class Recorder {
             var warnings: [String] = []
             for (channel, audioSource) in makeSources() {
                 audioSource.onSamples = { [weak writer] samples in writer?.append(channel: channel, samples) }
-                audioSource.onInterruption = { [weak self] in
-                    Task { @MainActor in self?.scheduleRestart(channel) }
+                audioSource.onInterruption = { [weak self] counted in
+                    Task { @MainActor in self?.scheduleRestart(channel, counted: counted) }
                 }
                 do {
                     try audioSource.start()
@@ -492,12 +566,15 @@ final class Recorder {
             suppressedBy = nil
             resetMicFloor()
             lastSpeechAt = 0
+            lastLiveTextAt = 0
             liveActive = false
             idlePrompt = false
             liveLines = []
             volatileText = ""
             systemSilent = false
             isPaused = false
+            micPaused = false
+            micPauses = []
             isRecording = true
             activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                              reason: String(localized: "拾音正在錄音"))
@@ -529,8 +606,9 @@ final class Recorder {
             // 有新的字就是有人在說話（design §35.1）
             // 中文會議用簡體時轉成簡體（design §47.2）
             let text = AppSettings.script(text, for: self.language)
-            if !text.isEmpty && text != self.volatileText { self.markSpeech() }
+            if !text.isEmpty && text != self.volatileText { self.liveHeard() }
             self.volatileText = text
+            self.onVolatileText?(text)
         }
         // 中途重新開始時，新的辨識從 0 秒算，要加上接上音訊時已經錄了多久
         let offset = LiveOffset()
@@ -539,7 +617,7 @@ final class Recorder {
             let (start, end) = (start + offset.seconds, end + offset.seconds)
             let text = AppSettings.script(text, for: self.language)
             self.liveLines.append(LiveLine(start: start, end: end, text: text))
-            if !text.isEmpty { self.markSpeech() }
+            if !text.isEmpty { self.liveHeard() }
             self.onLiveFinal?(meetingId, start, end, text)
         }
         Task {
@@ -662,11 +740,13 @@ final class Recorder {
     private func checkLevels(_ writer: RecordingWriter) {
         guard !isPaused else { return }
         let systemDenied = checkSystemPermission(writer)
-        guard hasMic else {
+        // 暫停麥克風時也走這條：麥克風的提醒都不出現（design §90）
+        guard hasMic, !micPaused else {
             updateLevelHint(systemDenied ? .systemDenied : nil)
             #if DEBUG
             levelCheck = ["hint": levelHint?.rawValue ?? "", "systemPermission": systemPermission?.rawValue ?? "",
-                          "systemSilentSeconds": writer.silence(0), "text": levelHint.map { text(for: $0) } ?? ""]
+                          "systemSilentSeconds": writer.silence(source == "both" ? 1 : 0), "micPaused": micPaused,
+                          "text": levelHint.map { text(for: $0) } ?? ""]
             #endif
             return
         }
@@ -783,18 +863,22 @@ final class Recorder {
         return restarts[channel]?.count ?? 0
     }
 
-    /// 裝置切換時通知會連續來好幾次，等一下沒有新的通知再重新開始；一直重新連接時等久一點
-    private func scheduleRestart(_ channel: Int) {
+    /// 裝置切換時通知會連續來好幾次，等一下沒有新的通知再重新開始；一直重新連接時等久一點。
+    /// counted 是 false（麥克風只是因為輸出那邊變了要重開，design §50.5）：不算次數、不拉長等待，也不會出現「一直在重新連接」
+    private func scheduleRestart(_ channel: Int, counted: Bool = true) {
         guard isRecording else { return }
         pendingRestarts[channel]?.cancel()
+        if counted { pendingCounted.insert(channel) }
+        let counted = pendingCounted.contains(channel)
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 self?.pendingRestarts[channel] = nil
-                self?.restartSource(channel)
+                self?.pendingCounted.remove(channel)
+                self?.restartSource(channel, counted: counted)
             }
         }
         pendingRestarts[channel] = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.restartDelay(recentRestarts(channel)), execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.restartDelay(counted ? recentRestarts(channel) : 0), execute: item)
     }
 
     /// 在背景佇列重新開始（design §50.2）：藍牙裝置開始收音要好幾秒，不能卡住畫面。
@@ -865,6 +949,30 @@ final class Recorder {
                 updateDeviceWarning()
             }
         }
+        restartIfMicSendsZeros(writer, now: now)
+    }
+
+    /// 麥克風超過幾秒完全是 0 就重新連接
+    nonisolated static let zeroRestartSeconds: Double = 10
+
+    /// 麥克風還在送資料、但送的完全是 0（這場稍早有過聲音）：重新連接一次。真的麥克風一定有底噪，
+    /// 完全是 0 是裝置那頭斷了（藍牙耳機換協定、別的 app 搶走、裝置睡著）但 engine 沒停、看門狗看不到。
+    /// 收音提醒（R24.3）照舊出現；還是 0 就至少隔 30 秒再試，一開始就是 0 的（硬體靜音）不重試
+    private func restartIfMicSendsZeros(_ writer: RecordingWriter, now: Date) {
+        // 自己暫停麥克風時寫的 0 不算（design §90；寫檔那邊也不累計無聲的秒數）
+        guard hasMic, !isPaused, !micPaused, sources[0] != nil, writer.hasHeard(0),
+              writer.silence(0) > Self.zeroRestartSeconds else {
+            zeroRestartAt = nil
+            return
+        }
+        guard !restarting.contains(0), pendingRestarts[0] == nil, reconnecting[0] == nil else { return }
+        if let last = zeroRestartAt,
+           now.timeIntervalSince(last) < max(30, Self.restartDelay(recentRestarts(0, now: now))) { return }
+        zeroRestartAt = now
+        // Mac 上的通話佔著麥克風（design §45.5）：重新連接也一樣是 0，提示會說是通話；隔 30 秒再看
+        if microphoneUser?()?.isCall == true { return }
+        log.info("microphone sent only zeros for \(Int(writer.silence(0)), privacy: .public) s, reconnecting")
+        restartSource(0)
     }
 
     /// 提示列（design §50.1）：重新連接失敗的原因 ＞ 一直在重新連接（60 秒內 3 次以上）＞ 正在重新連接…
@@ -896,10 +1004,12 @@ final class Recorder {
         meterTimer = nil
         pendingRestarts.values.forEach { $0.cancel() }
         pendingRestarts = [:]
+        pendingCounted = []
         restarts = [:]
         restartedAt = [:]
         restarting = []
         restartAgain = []
+        zeroRestartAt = nil
         reconnecting = [:]
         reconnectErrors = [:]
         deviceWarning = nil

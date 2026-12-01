@@ -24,6 +24,8 @@ enum Paths {
     static var database: URL { home.appendingPathComponent("shiyin.sqlite") }
     /// 會議的參考文件的原始檔（design §39.1）
     static var documentsDir: URL { home.appendingPathComponent("documents", isDirectory: true) }
+    /// 會議頁逐字稿的翻譯（design §106.6、D222）：<會議 id>-<目標語言>.json
+    static var translationsDir: URL { home.appendingPathComponent("translations", isDirectory: true) }
     static var tmpDir: URL { home.appendingPathComponent("tmp", isDirectory: true) }
     static var logsDir: URL { home.appendingPathComponent("logs", isDirectory: true) }
 
@@ -51,8 +53,8 @@ enum Paths {
     /// 先找使用者自己裝的（toolDirectories），codex 找不到時再找 Codex 桌面版附的（R55.1）
     static func locateTool(_ name: String) -> ToolLocation? {
         #if DEBUG
-        // -debugNoCLI YES：當成沒有安裝 claude、codex（包括桌面版附的），在裝了 CLI 的電腦上測（design §19.6）
-        if ["claude", "codex"].contains(name) && UserDefaults.standard.bool(forKey: "debugNoCLI") { return nil }
+        // -debugNoCLI YES：當成沒有安裝 claude、codex、agy（包括桌面版附的），在裝了 CLI 的電腦上測（design §19.6）
+        if ["claude", "codex", "agy"].contains(name) && UserDefaults.standard.bool(forKey: "debugNoCLI") { return nil }
         // -debugToolDirectory <資料夾>：先找這個資料夾，用假的 claude、codex 測（design §40.3）
         if let debugDir = UserDefaults.standard.string(forKey: "debugToolDirectory"), !debugDir.isEmpty {
             let path = (debugDir as NSString).appendingPathComponent(name)

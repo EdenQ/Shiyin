@@ -82,15 +82,20 @@ struct LiveLineRow: View {
     let roster: [String]
     let starred: Bool
     let tagging: Bool
+    /// 即時翻譯（上游 R132）：譯文和顯示方式，文字照上游的 `LiveLineText` 排（5.5.1，§F-UP）
+    var translation: String? = nil
+    var display: TranslationDisplay = .originalFirst
     @State private var hovering = false
     @State private var naming = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(TimeFormat.string(line.start)).contentFont(.callout, monospacedDigit: true).foregroundStyle(Color.celadon)
+            // 時間點一律灰色（上游 R127.4）
+            Text(TimeFormat.string(line.start)).contentFont(.callout, monospacedDigit: true).foregroundStyle(.secondary)
                 .frame(width: 52 * scale, alignment: .trailing)
             if tagging { tagMenu }
-            Text(line.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).meetingText()
+            LiveLineText(text: line.text, translation: translation, display: display)
+                .textSelection(.enabled)
             if starred {
                 Image(systemName: "star.fill").foregroundStyle(Color.signal).contentFont(.caption)
             }

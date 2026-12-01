@@ -13,12 +13,23 @@ namespace Shiyin.App;
 /// <summary>首次使用引導、使用說明、回報問題、問所有會議（同 Mac 的 OnboardingView、GuideView、ReportProblemView、AskAllView）</summary>
 public static class OtherWindows
 {
-    // MARK: 首次使用引導（R10.2、R44.6、M§33.4）：權限 → 整理工具 → 開始，三步；模型從引導打開就在背景下載，不佔一步
+    // MARK: 首次使用引導（R10.2、R44.6、M§33.4）：權限 → 整理工具 → 開始，三步；模型從引導打開就在背景下載，不佔一步。
+    // 拾音雲端開放時在整理工具前多一步「帳號」（R136.3、M§109.3）
+
+    enum OnboardingPage { Welcome, Account, Providers, Done }
 
     public static Window Onboarding(AppHost host, Action close)
     {
         var window = new Window { Title = L.T("歡迎使用拾音") };
-        string[] titles = [L.T("歡迎使用拾音"), L.T("整理工具"), L.T("準備好了")];
+        // 帳號那一步一律有（R136.8：拾音雲端還沒開放時雲端那一格停用）
+        OnboardingPage[] pages = [OnboardingPage.Welcome, OnboardingPage.Account, OnboardingPage.Providers, OnboardingPage.Done];
+        var titles = pages.Select(p => p switch
+        {
+            OnboardingPage.Welcome => L.T("歡迎使用拾音"),
+            OnboardingPage.Account => L.T("帳號"),
+            OnboardingPage.Providers => L.T("整理工具"),
+            _ => L.T("準備好了"),
+        }).ToArray();
         var step = 0;
         var providerStep = new ProviderStep();
         var body = new Border();
@@ -31,6 +42,8 @@ public static class OtherWindows
         start = Ui.Button(L.T("開始使用"), () =>
         {
             host.Settings.Set(AppSettings.OnboardingKey, true);
+            // 引導裡已經有帳號那一步：之後不用再跳舊用戶的對話框（R136.4；雲端開放後沒看過的再跳一次，R136.8）
+            App.MarkAccountPrompt(host);
             close();
             if (!host.Settings.Flag(AppSettings.GuideKey, false))
             {
@@ -55,10 +68,13 @@ public static class OtherWindows
                 progress.Children.Add(bar);
             }
             title.Text = titles[step];
-            body.Child = step switch
+            body.Child = pages[Math.Min(step, pages.Length - 1)] switch
             {
-                0 => Permissions(host),
-                1 => Providers(host, providerStep, Render),
+                OnboardingPage.Welcome => Permissions(host),
+                // 帳號（R136.3）：拾音雲端、公司的伺服器、只用這台電腦三個一樣大；「只用這台電腦」＝下一步
+                OnboardingPage.Account => Ui.Column(14, Ui.Text(L.T("要不要登入？之後可以在「設定 → 帳號」改。"), color: Ui.Secondary),
+                    AccountChooser.Build(host, AccountChooser.Mode.Onboarding, () => { step++; Render(); })),
+                OnboardingPage.Providers => Providers(host, providerStep, Render),
                 _ => Done(host),
             };
             back.Visibility = step > 0 && step < titles.Length - 1 ? Visibility.Visible : Visibility.Collapsed;
@@ -81,6 +97,15 @@ public static class OtherWindows
         window.Content = Ui.WindowBackground(root);
         // 最後一步顯示模型下載的狀態
         host.Models.Changed += _ => host.Post(() => { if (step == titles.Length - 1) Render(); });
+        // 帳號那一步：登入中、登入成功、失敗、登出時重畫（整理工具那一步的「拾音雲端」也跟著登入）
+        void AccountChanged() => host.Post(() => { if (pages[step] is OnboardingPage.Account or OnboardingPage.Providers) Render(); });
+        AccountSignIn.Changed += AccountChanged;
+        host.Enterprise.Changed += AccountChanged;
+        window.Closed += (_, _) =>
+        {
+            AccountSignIn.Changed -= AccountChanged;
+            host.Enterprise.Changed -= AccountChanged;
+        };
         Render();
         return window;
     }
@@ -89,7 +114,7 @@ public static class OtherWindows
     static FrameworkElement Permissions(AppHost host)
     {
         FrameworkElement Line(string glyph, string text) =>
-            Ui.Split(new FontIcon { Glyph = glyph, FontSize = 16, Foreground = Ui.Celadon, Margin = new Thickness(0, 2, 0, 0) }, Ui.Text(text), 10);
+            Ui.Split(new FontIcon { Glyph = glyph, FontSize = 16, Foreground = Ui.Secondary, Margin = new Thickness(0, 2, 0, 0) }, Ui.Text(text), 10);   // 灰色的圖示（R128.6）
         FrameworkElement Row(string title, string detail, FrameworkElement? trailing) =>
             Ui.Bar(null, Ui.Column(4, Ui.Text(title, 15, bold: true), Ui.Text(detail, 13, color: Ui.Secondary)), trailing, 14);
         var intro = Ui.Column(6,
@@ -108,24 +133,25 @@ public static class OtherWindows
 
     sealed record ProviderOption(LLMProvider Provider, string Title, string Cost);
 
-    /// <summary>還沒選第一段時：照目前的整理工具推回去（有 claude CLI 就是 Claude…），沒有就「先不用」</summary>
-    static string GuessedUsual(LLMProvider? stored, bool hasClaude, bool hasCodex) =>
-        (stored ?? (hasClaude ? LLMProvider.Claude : hasCodex ? LLMProvider.Codex : LLMProvider.None)) switch
+    /// <summary>還沒選第一段時：照目前的整理工具推回去（有 claude CLI 就是 Claude…），沒有就「先不用」；登入了拾音雲端、雲端有提供整理時是拾音雲端（R136.6）</summary>
+    static string GuessedUsual(LLMProvider? stored, LLMProvider? detected, bool cloudLlm) =>
+        cloudLlm && stored is null or LLMProvider.Enterprise ? "cloud" : (stored ?? detected ?? LLMProvider.None) switch
         {
             LLMProvider.Claude or LLMProvider.Anthropic => "claude",
             LLMProvider.Codex or LLMProvider.OpenAI => "chatgpt",
-            LLMProvider.Gemini => "gemini",
+            LLMProvider.Antigravity or LLMProvider.Gemini => "gemini",
             LLMProvider.OpenAICompatible => "other",
             _ => "none",
         };
 
-    /// <summary>第二段的選項：每個一行寫要不要錢（D111）；這台電腦有 claude、codex 時才列 CLI</summary>
-    static List<ProviderOption> ProviderOptions(string usual, bool hasClaude, bool hasCodex)
+    /// <summary>第二段的選項：每個一行寫要不要錢（D111）；這台電腦有 claude、codex、agy 時才列 CLI</summary>
+    static List<ProviderOption> ProviderOptions(string usual, bool hasClaude, bool hasCodex, bool hasAgy)
     {
         var subscription = L.T("用你的訂閱，不另外收費");
         var api = L.T("要 API key，依用量計費，一小時的會議通常不到台幣 10 元（2026-10 估）");
         switch (usual)
         {
+            case "cloud": return [new(LLMProvider.Enterprise, L.T("拾音雲端"), L.T("不用自己的 API key，扣方案的整理次數"))];
             case "claude":
             {
                 List<ProviderOption> list = [];
@@ -142,7 +168,14 @@ public static class OtherWindows
                 list.Add(new(LLMProvider.OpenAI, L.T("OpenAI API"), api));
                 return list;
             }
-            case "gemini": return [new(LLMProvider.Gemini, L.T("Gemini API"), api)];
+            case "gemini":
+            {
+                // 裝了 agy 就排在 Gemini API 前面（R121.2）
+                List<ProviderOption> list = [];
+                if (hasAgy) list.Add(new(LLMProvider.Antigravity, L.T("Antigravity（這台電腦已經裝了 agy CLI）"), L.T("用你的 Google 帳號，不另外收費（每週有用量額度）")));
+                list.Add(new(LLMProvider.Gemini, L.T("Gemini API"), api));
+                return list;
+            }
             case "other": return [new(LLMProvider.OpenAICompatible, L.T("OpenAI 相容 API"), L.T("Groq、OpenRouter、Ollama、LM Studio；網址和 key 到設定填"))];
             default: return [new(LLMProvider.None, L.T("不整理，只要逐字稿"), L.T("隨時可以到設定選"))];
         }
@@ -166,11 +199,17 @@ public static class OtherWindows
         var settings = host.Settings;
         var hasClaude = host.Tools.Find("claude") is not null;
         var hasCodex = host.Tools.Find("codex") is not null;
+        var hasAgy = host.Tools.Find("agy") is not null;
+        // 沒選過時自動選到的 CLI：claude、codex、agy 的順序（R35.1、R121.3）
+        LLMProvider? detected = hasClaude ? LLMProvider.Claude : hasCodex ? LLMProvider.Codex : hasAgy ? LLMProvider.Antigravity : null;
         var stored = settings.DebugProvider ?? settings.ChosenProvider;
-        var chosenUsual = step.Usual ?? GuessedUsual(stored, hasClaude, hasCodex);
-        var options = ProviderOptions(chosenUsual, hasClaude, hasCodex);
+        // 登入了拾音雲端、雲端有提供整理：排第一個（R136.6）
+        var cloudLlm = host.Enterprise.Kind == EnterpriseKind.Cloud && host.Enterprise.Account?.Llm == true;
+        var chosenUsual = step.Usual ?? GuessedUsual(stored, detected, cloudLlm);
+        if (chosenUsual == "cloud" && !cloudLlm) chosenUsual = GuessedUsual(stored == LLMProvider.Enterprise ? null : stored, detected, false);
+        var options = ProviderOptions(chosenUsual, hasClaude, hasCodex, hasAgy);
         // 還沒選第二段時顯示設定裡的（沒選過就是自動選到的 CLI）；沒選過也沒有 CLI 時不選（不是「不整理」）
-        var current = step.Pending ?? stored ?? (hasClaude ? LLMProvider.Claude : hasCodex ? LLMProvider.Codex : null);
+        var current = step.Pending ?? stored ?? detected;
         if (current is { } shown && options.All(o => o.Provider != shown)) current = null;
         void Choose(LLMProvider provider)
         {
@@ -183,18 +222,22 @@ public static class OtherWindows
         var column = Ui.Column(14, Ui.Text(L.T("會議紀錄要用哪個 AI 整理？之後可以在設定裡更改。"), color: Ui.Secondary));
         // 第一段：平常用的 AI，只篩第二段的選項（不直接寫設定，R45.2）
         var segments = new SelectorBar();
-        foreach (var (code, label) in new[] { ("claude", "Claude"), ("chatgpt", "ChatGPT"), ("gemini", "Gemini"), ("other", L.T("其他")), ("none", L.T("先不用")) })  // l10n-skip
+        var usualOptions = new List<(string, string)> { ("claude", "Claude"), ("chatgpt", "ChatGPT"), ("gemini", "Gemini"), ("other", L.T("其他")), ("none", L.T("先不用")) };  // l10n-skip
+        if (cloudLlm) usualOptions.Insert(0, ("cloud", L.T("拾音雲端")));
+        foreach (var (code, label) in usualOptions)
         {
             var item = new SelectorBarItem { Text = label, Tag = code };
             segments.Items.Add(item);
             if (code == chosenUsual) segments.SelectedItem = item;
         }
+        Ui.QuietTabs(segments);   // 同會議頁的文字按鈕樣子（R128.6）
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(segments, L.T("你平常用哪個 AI？"));
         segments.SelectionChanged += (_, _) =>
         {
+            Ui.QuietTabs(segments);
             if (segments.SelectedItem?.Tag is not string code || code == chosenUsual) return;
             step.Usual = code;
-            Choose(ProviderOptions(code, hasClaude, hasCodex)[0].Provider);
+            Choose(ProviderOptions(code, hasClaude, hasCodex, hasAgy)[0].Provider);
         };
         column.Children.Add(segments);
         // 只有 Claude 桌面版：說明怎麼裝 Claude Code（R56.2）
@@ -238,10 +281,9 @@ public static class OtherWindows
             if (api.ApiKeyUrl() is { } url)
                 column.Children.Add(Ui.Link(L.T("取得 API key"), () => _ = Windows.System.Launcher.LaunchUriAsync(new Uri(url))));
         }
-        else if (current is LLMProvider.Claude or LLMProvider.Codex)
+        else if (current is { } cli && cli.IsCli())
         {
-            var cli = current.Value;
-            var name = cli == LLMProvider.Codex ? "Codex" : "Claude Code";
+            var name = cli.CliProductName();
             if (state == ProviderSetup.CheckingLogin) column.Children.Add(Ui.Text(L.T("檢查登入狀態…"), 13, color: Ui.Secondary));
             else if (state == ProviderSetup.NotLoggedIn)
             {
@@ -272,7 +314,7 @@ public static class OtherWindows
                 settings.Set(AppSettings.ProviderKey, provider.Code());
                 render();
                 break;
-            case LLMProvider.Claude or LLMProvider.Codex:
+            case LLMProvider.Claude or LLMProvider.Codex or LLMProvider.Antigravity:
                 step.State = ProviderSetup.CheckingLogin;
                 render();
                 var status = await CliLogin.Refresh(provider);
@@ -288,6 +330,10 @@ public static class OtherWindows
                 if (OpenAICompatibleApi.Normalized(settings.CompatibleBaseUrl) is not null && (settings.String(provider.ModelKey()) ?? "").Length > 0)
                     await Commit(host, step, provider, render);
                 else { step.State = ProviderSetup.NeedsCompat; render(); }
+                break;
+            // 拾音雲端（公司）：已經登入，寫進設定、測一次
+            case LLMProvider.Enterprise:
+                await Commit(host, step, provider, render);
                 break;
         }
     }
@@ -350,12 +396,14 @@ public static class OtherWindows
         [
             (L.T("錄音或匯入"), L.T("按側欄上方的「錄音」（Ctrl+R）開始錄；點按鈕旁的箭頭可以選錄音來源和麥克風，線上會議請選「麥克風＋電腦聲音（線上會議）」，對方的聲音也會錄進來。錄音畫面會寫出正在用哪一支麥克風，點一下可以換；藍牙耳機連著時 Windows 可能自動改用耳機的麥克風，拾音會提醒你。已經有錄音檔的話，拖進視窗、按「匯入」（Ctrl+O），或在檔案總管按右鍵用拾音開啟都可以。")),
             (L.T("邊錄邊看、邊記"), L.T("錄音中畫面左邊是即時逐字稿，講完幾秒內就會出現；右邊「我的筆記」每換一行會自動記下當時的錄音時間（錄完在逐字稿分頁頂部的「我的筆記」還能改）。重要的地方按「標記重點」（Ctrl+B），在其他 app 裡也可以按 Ctrl+Alt+Shift+B。需要中斷時按「暫停」（Ctrl+Shift+P），暫停的時間不會錄進去。")
+                // 截圖、只暫停麥克風（R109、R116.6、design-windows §11.70）
+                + "\n\n" + L.T("按「截圖」（Ctrl+Shift+S，在其他 app 裡按 Ctrl+Alt+Shift+S）截下螢幕，例如正在分享的簡報；畫面會夾在逐字稿裡，整理時一起參考。錄「麥克風＋電腦聲音」時，用喇叭開會或在會議軟體按了靜音，按麥克風圖示、Ctrl+Shift+M 或在其他 app 裡按 Ctrl+Alt+Shift+M，只暫停拾音的麥克風，電腦聲音照錄；暫停中系統匣是斜線的麥克風，逐字稿會標出暫停的時段。")
                 // 錄音島（R81.10、design-windows §11.21）
                 + "\n\n" + L.T("錄音中螢幕上方正中間會有一個小小的錄音島，顯示錄音的時間；收音有問題（麥克風沒收到聲音、用的是藍牙耳機的麥克風、好像沒人在說話）時會往下展開那一句提醒和按鈕。滑鼠移上去可以看音量和最新一句逐字稿，直接按「暫停」「標記重點」「打開拾音」「停止並轉錄」，不用切回拾音。全螢幕開會、分享畫面時也看得到，分享畫面拍不到它；偵測到線上會議時的「要開始錄音嗎？」也在這裡。不想要的話，到「設定 → 錄音 → 提醒與快捷鍵」關掉「在螢幕上方顯示錄音島」。")),
             (L.T("正式轉錄、分辨說話者"), L.F("按「停止並轉錄」後，拾音會在這台電腦上重新轉錄（中文、英文用 Breeze ASR 25，%@用 Whisper large-v3-turbo，%@用 Qwen3-ASR），並分辨不同的說話者。等待的時候，會議紀錄會先用即時逐字稿整理一份草稿，正式版好了會自動換掉。逐字稿上點「說話者 1」可以改成人名，整場都會跟著改；拾音會記住這個人的聲音，之後的會議自動帶入名字（標「自動」，認錯了點一下就能改）。", MeetingLanguages.UiNames("turbo"), MeetingLanguages.UiNames("qwen"))),
-            (L.T("看會議紀錄"), L.T("轉錄完會自動整理。「紀錄」分頁由上而下是摘要、決議、待辦、未決問題和依議題分段的討論；每一條後面的時間點點一下，就從錄音那裡開始播放。上方的「條列｜心智圖」可以把紀錄畫成心智圖，一眼看出有哪些議題。範本選單可以換成一對一、訪談、課堂／演講、腦力激盪等格式，換完從「更多 → 重新處理」選「重新整理會議紀錄」。想找某件事，可以在「提問」分頁直接問，回答會附上時間點；側欄上方的提問按鈕可以一次問所有會議。")),
-            (L.T("回答待確認、修改"), L.T("整理時沒把握的人名、專有名詞、負責人和期限會列成待確認的題目。紀錄裡有疑問的那一條旁邊會有「？」，點了就能當場回答；紀錄頂部的「還有 N 題待確認」點開可以一次看完。能用是或否回答的直接按「是」「不是」（按「是」不用等整理工具），其他的在「你的回答」欄位回答，按「送出」，會議紀錄就會依你的答案修正；看不懂或不重要的按「略過」，或一次「全部略過」。也可以按「編輯」直接改。改錯了按「編輯」旁的「復原上一版」。")),
-            (L.T("匯出、分享"), L.T("按右上角的「匯出」（Ctrl+E）：會議紀錄可以存成 Markdown、PDF、Word，心智圖可以存成 PNG、PDF、SVG；逐字稿可以存成 txt、srt、vtt、Word；錄音可以存成 m4a、wav；「整場會議（.shiyin）」可以傳給同事，對方雙擊就能匯入（Mac 版也可以）。「匯出」旁邊的箭頭可以直接複製會議紀錄或心智圖的圖片，貼到 Notion、Slack 或郵件。")),
+            (L.T("看會議紀錄"), L.T("轉錄完會自動整理。「紀錄」分頁由上而下是摘要、決議、待辦、未決問題和依議題分段的討論；每一條後面的時間點點一下，就從錄音那裡開始播放。上方的「條列｜心智圖」可以把紀錄畫成心智圖，一眼看出有哪些議題。範本選單可以換成一對一、訪談、課堂／演講、腦力激盪等格式，換完從「更多 → 重新處理」選「重新整理會議紀錄」。想找某件事，可以在「提問」分頁直接問，回答先給結論，再條列重點，每一點後面的編號點了就從錄音那裡播放；側欄上方的提問按鈕可以一次問所有會議，問「上週決定了什麼」也會照日期找。")),
+            (L.T("回答待確認、修改"), L.T("整理時沒把握的人名、專有名詞、負責人和期限會列成待確認的題目。紀錄裡有疑問的那一條旁邊會有「？」，點了就能當場回答；紀錄上方右邊的「待確認 N」點開可以一次看完。能用是或否回答的直接按「是」「不是」（按「是」不用等整理工具），其他的在「你的回答」欄位回答，按「送出」，會議紀錄就會依你的答案修正；看不懂或不重要的按「略過」，或一次「全部略過」。也可以按鉛筆圖示直接改。改錯了按鉛筆旁的「復原上一版」圖示。")),
+            (L.T("匯出、分享"), L.T("按右上角的「匯出」（Ctrl+E）：會議紀錄可以存成 Markdown、PDF、Word，心智圖可以存成 PNG、PDF、SVG；逐字稿可以存成 txt、srt、vtt、Word；錄音可以存成 m4a、wav；「整場會議（.shiyin）」可以傳給同事，對方雙擊就能匯入（Mac 版也可以）。「匯出」旁邊的箭頭可以直接複製會議紀錄或心智圖的圖片，貼到 Notion、Slack 或郵件。會議標題旁的「分享」按鈕：登入公司的伺服器時可以傳給同事、建立連結（對方在側欄的「與我分享」匯入，或把網址貼到「匯入」旁箭頭裡的「從連結匯入…」）；沒有的話用「用 email 寄出…」，拾音做好 PDF、Word 或整場會議的附件，打開你的郵件程式的新郵件。")),
         ];
         var column = Ui.Column(26, Ui.Column(8, Ui.Heading(L.T("拾音使用說明"), MeetingLanguage.Zh, 30),
             Ui.Text(L.T("拾音把會議變成逐字稿和會議紀錄。錄音、轉錄、說話者辨識都在這台電腦上完成。"), color: Ui.Secondary)));
@@ -385,16 +433,22 @@ public static class OtherWindows
             L.T("會議多了可以整理：會議列表上方那一行右邊的漏斗按鈕可以照日期、標題、長度排序，依月份或資料夾分組，只看有待確認、有你的待辦、某個人參加或某個範本的會議。資料夾按右鍵選「自動加入的條件…」，例如標題有「週會」、某幾個人都參加，新的會議整理完就自動放進去。"),
             // 側欄的收合（R101、design-windows §11.34）
             L.T("側欄太長時可以收起來：點「資料夾」「其他會議」這些標題就收起或展開；展開的會議點一下直接打開。"),
-            L.T("每一種東西都可以直接改：側欄的會議、資料夾、人物按右鍵，或滑鼠移上去時右邊的「⋯」；選到時按 Enter 或 F2 重新命名、按 Delete 刪除。會議紀錄的每一條按兩下就能改，按右鍵可以刪掉那一條（改錯了按紀錄分頁「編輯」旁的「復原上一版」）。會議頁上方的說話者點名字就能重新命名。"),
+            L.T("每一種東西都可以直接改：側欄的會議、資料夾、人物按右鍵，或滑鼠移上去時右邊的「⋯」；選到時按 Enter 或 F2 重新命名、按 Delete 刪除。會議紀錄的每一條按兩下就能改，按右鍵可以刪掉那一條（改錯了按紀錄分頁鉛筆旁的「復原上一版」圖示）。會議頁上方的說話者點名字就能重新命名。"),
             // 人物頁（R85、design-windows §11.22）
             L.T("側欄上方切到「人物」，可以看拾音認識的每個人：一起開過的會議（每場他說了多久）、所有會議紀錄裡他負責的待辦，點了打開那場會議、從那個時間點播放。人物頁的名字下面可以重新命名、把被記成兩個名字的同一個人合併，或移除這個人；側欄的人按右鍵或滑過時右邊的「⋯」也一樣。"),
+            // 詞彙表放在側欄（R129.3、M§103，同 Mac 的使用說明）
+            L.T("詞彙表在主視窗側欄的「詞彙」：加入系統名、產品名、人名的正確寫法，這對專有名詞的正確率影響很大。在上面的框打字就能找，沒有的詞按 Enter 加入（可以一次貼上好幾個）；點一下選、Ctrl 或 Shift 點選好幾個一起加到群組或刪除，按兩下或 F2 直接改；匯入匯出在右上角的「⋯」。轉錄時會先放跟這場會議有關的詞。錄「麥克風＋電腦聲音」時，設定的「轉錄前消除喇叭的回音」會先扣掉麥克風錄到的對方聲音。設定的「詞彙表」頁有「打開詞彙表」。"),
             L.T("說話者分得太少（人多、吵雜、手機放在桌上遠距收音）時，從「更多 → 重新處理」選「重新辨識說話者…」，告訴拾音大約幾個人。"),
             L.T("說話者分錯了：同一個人被分成兩位，點說話者的名字選「合併到…」；某幾句分錯人，在逐字稿按右鍵選「這句是誰說的」。改錯了，點說話者的名字或按右鍵選「復原」。"),
             // 我的聲音（R80.6、design-windows §11.20）
             L.T("到「設定 → 說話者 → 我的聲音」錄一段自己的聲音（照著畫面上的文字唸約 20 秒），第一場會議就認得你：聲音像你的說話者會直接帶入你的名字，沒把握時在待確認問你。錄音只用來算聲音特徵，算完就刪掉。"),
+            // 聲紋不被帶歪（R130、M§104，同 Mac 的使用說明）
+            L.T("幫說話者取名時，「用這段聲音認得他」預設是勾的，之後的會議會自動認出他；這位說話者其實混了別人、或收音很差時取消勾選，名字照改、但不記這段聲音。人物頁的「會議」裡，拿來認他的那幾場後面有聲音圖示，按右鍵（或「⋯」）可以「不要用這場的聲音認他」或改回來。"),
             // 分享畫面時藏起拾音的視窗（R77.2、design-windows §11.19）
             L.T("「設定 → 一般」的「分享畫面時藏起拾音的視窗」：打開後，用 Zoom、Teams、Google Meet 分享整個螢幕時別人看不到拾音，截圖、螢幕錄影也拍不到。"),
             L.T("開 Zoom、Teams、Google Meet 等線上會議時，拾音會提醒你開始錄音；會議好像結束時提醒停止。"),
+            // 匯出的進度（R120、design-windows §11.53）
+            L.T("匯出錄音、整場會議封包時，側欄下方看得到完成的百分比，可以中途取消。"),
             L.T("遇到問題，可以從設定的「檢查與更新」選「回報問題…」，會附上版本和環境（不含會議內容）。")));
         // 會議的參考文件（M§39.6、R61.10）
         column.Children.Add(Section(L.T("會議的參考文件"),
@@ -412,8 +466,13 @@ public static class OtherWindows
             L.T("整理、回答待確認、提問、猜說話者時，會把逐字稿文字、你的筆記、加入的文件讀出來的文字和詞彙表送到你選的整理工具，錄音檔和文件的原始檔不會送出。選「不整理」就完全離線。"),
             L.T("聲紋（說話者的聲音特徵，一組數字，不是錄音）只存在這台電腦，不會放進匯出的 .shiyin 封包。"),
             L.T("API key 存在 Windows 的認證管理員，不會寫進任何檔案。"),
-            // 企業伺服器（R52.1）：登入了才寫，沒登入的人照原本的說明
-            AppHost.Current.Enterprise.HasAccount ? L.T("登入公司的企業伺服器時：錄音會上傳到公司自己的伺服器轉錄和辨識說話者，不經過其他雲端服務，轉完就刪，聲紋不存在伺服器；選「公司」整理時，逐字稿送到公司的伺服器，由公司選的模型整理（公司機房裡的模型，或公司接的 AI 服務）。公司的後台只看得到用量的數字（幾分鐘、幾次），看不到會議內容。") : null,
+            // 企業伺服器（R52.1）、拾音雲端（R136.9）：登入了才寫，沒登入的人照原本的說明
+            AppHost.Current.Enterprise.Kind switch
+            {
+                EnterpriseKind.Cloud => L.T("登入拾音雲端時：選「用拾音雲端轉錄」才會把錄音上傳到拾音雲端轉錄和辨識說話者，轉完就刪，聲紋不存在伺服器；選拾音雲端整理時，逐字稿送到拾音雲端整理。帳號、用量（分鐘、次數，不含會議內容）存在拾音雲端。"),
+                EnterpriseKind.Company => L.T("登入公司的企業伺服器時：錄音會上傳到公司自己的伺服器轉錄和辨識說話者，不經過其他雲端服務，轉完就刪，聲紋不存在伺服器；選「公司」整理時，逐字稿送到公司的伺服器，由公司選的模型整理（公司機房裡的模型，或公司接的 AI 服務）。公司的後台只看得到用量的數字（幾分鐘、幾次），看不到會議內容。你分享的會議存在公司的伺服器，直到你停止分享或到期。"),
+                _ => null,
+            },
             // 匿名使用統計（M§30.5）：有統計網址的版本才寫
             AppHost.Current.Usage.IsOffered ? L.T("每天送一份匿名的使用統計（版本、系統、錄音和轉錄的分鐘數、用了哪些功能、失敗的次數和種類），不含任何會議內容。在設定 → 一般可以關掉。") : null));
         column.Children.Add(Section(L.T("快捷鍵"),
@@ -422,10 +481,13 @@ public static class OtherWindows
             L.F("%@：%@", "Ctrl+Shift+P", L.T("暫停或繼續錄音")),
             L.F("%@：%@", "Ctrl+B", L.T("錄音中標記重點")),
             L.F("%@：%@", "Ctrl+Alt+Shift+B", L.T("錄音中在其他 app 裡也能標記重點")),
+            L.F("%@：%@", "Ctrl+Shift+S／Ctrl+Alt+Shift+S", L.T("錄音中截圖（Ctrl+Alt+Shift+S 在其他 app 裡也能按）")),  // l10n-skip：只有快捷鍵
+            L.F("%@：%@", "Ctrl+Shift+M／Ctrl+Alt+Shift+M", L.T("錄音中暫停或繼續錄麥克風（Ctrl+Alt+Shift+M 在其他 app 裡也能按）")),  // l10n-skip：只有快捷鍵
             L.F("%@：%@", "Ctrl+O", L.T("匯入")), L.F("%@：%@", "Ctrl+E", L.T("匯出")),
             L.F("%@：%@", L.T("空白鍵"), L.T("播放或暫停")),
             L.F("%@：%@", "Ctrl+1～Ctrl+3", L.T("切換紀錄、逐字稿、提問")),  // l10n-skip
             L.F("%@：%@", "Ctrl+F", L.T("搜尋逐字稿（在「逐字稿」）")),
+            L.F("%@：%@", "F3／Shift+F3", L.T("搜尋逐字稿時跳到下一個、上一個（也可以按 Enter、Shift+Enter）")),  // l10n-skip：只有快捷鍵
             L.F("%@：%@", "Ctrl+＋／Ctrl+－", L.T("放大、縮小會議內容的文字")),  // l10n-skip：只有快捷鍵
             L.F("%@：%@", "Ctrl+0", L.T("會議內容的文字回到實際大小"))));
         window.Content = Ui.WindowBackground(Ui.Scroll(new ReadingColumn(column, 680), 36));
@@ -508,11 +570,15 @@ public static class OtherWindows
         var list = new StackPanel { Spacing = 18, Padding = new Thickness(24) };
         var scroll = new ScrollViewer { Content = list };
         CancellationTokenSource? asking = null;
+        // 問到哪一步（R133.2、M§107）：想要找什麼、找到幾場正在整理回答
+        AskPhase? phase = null;
         var scopes = new SelectorBar();
         foreach (var s in Enum.GetValues<AskScope>())
             if (s != AskScope.Folder || main.State.FolderFilter is not null)
                 scopes.Items.Add(new SelectorBarItem { Text = s.Label(), Tag = s, IsSelected = s == scope });
-        scopes.SelectionChanged += (_, _) => { if (scopes.SelectedItem?.Tag is AskScope s) scope = s; };
+        // 範圍的分頁同會議頁的文字按鈕樣子（R128.6）
+        Ui.QuietTabs(scopes);
+        scopes.SelectionChanged += (_, _) => { if (scopes.SelectedItem?.Tag is AskScope s) scope = s; Ui.QuietTabs(scopes); };
         void Render()
         {
             list.Children.Clear();
@@ -526,10 +592,25 @@ public static class OtherWindows
                         main.Reveal(id);
                         main.State.SetTab(DetailTab.Transcript);
                         if (TimeFormat.Seconds(time) is double s) host.Player.Seek(s, play: false);
+                    },
+                    // 回答上方的「N 場會議」（R133.1）：不在垃圾桶的才列，點了打開那場、停在紀錄
+                    id => main.State.Meetings.FirstOrDefault(m => m.Id == id)?.Meeting,
+                    id =>
+                    {
+                        App.Current.ShowMain();
+                        main.Reveal(id);
+                        main.State.SetTab(DetailTab.Summary);
                     }));
             if (asking is not null)
-                list.Children.Add(Ui.Row(10, new ProgressRing { IsActive = true, Width = 16, Height = 16 },
-                    Ui.Text(L.F("正在找相關的會議，再用 %@ 回答…", host.Settings.Provider.ShortLabel()), color: Ui.Secondary), Ui.Link(L.T("取消"), () => asking?.Cancel())));
+            {
+                var text = phase is AskPhase.Answering a
+                    ? a.Count == 0 ? L.F("用%@找過，沒有相關的會議", AskTab.WordList(a.Words))
+                        : L.F("用%@找到 %lld 場會議，正在用 %@ 整理回答…", AskTab.WordList(a.Words), (long)a.Count, host.Settings.Provider.ShortLabel())
+                    : L.T("正在想要找什麼…");
+                var progress = Ui.Text(text, color: Ui.Secondary);
+                progress.VerticalAlignment = VerticalAlignment.Center;
+                list.Children.Add(Ui.Bar(new ProgressRing { IsActive = true, Width = 16, Height = 16 }, progress, Ui.Link(L.T("取消"), () => asking?.Cancel()), 10));
+            }
             scroll.ChangeView(null, double.MaxValue, null, true);
         }
         async void Submit()
@@ -538,8 +619,11 @@ public static class OtherWindows
             if (question.Length == 0 || asking is not null || host.Ask.UnavailableReason is not null) return;
             input.Text = "";
             asking = new CancellationTokenSource();
+            phase = new AskPhase.Keywords();
             Render();
-            try { await Task.Run(() => host.Ask.AskAll(question, scope, main.State.FolderFilter, asking.Token)); }
+            var token = asking.Token;
+            void Report(AskPhase p) => window.DispatcherQueue.TryEnqueue(() => { if (asking is not null && !token.IsCancellationRequested) { phase = p; Ui.Guard(Render); } });
+            try { await Task.Run(() => host.Ask.AskAll(question, scope, main.State.FolderFilter, token, Report)); }
             catch (OperationCanceledException) { }
             catch (Exception e) when (e is LLMException or HttpRequestException or IOException or TimeoutException)
             {
@@ -548,6 +632,7 @@ public static class OtherWindows
             finally
             {
                 asking = null;
+                phase = null;
                 Render();
             }
         }
@@ -597,7 +682,7 @@ public sealed class MeetingPromptWindow : Window
             message = L.F("%@ 正在開會，要開始錄音嗎？", prompt.App.Name);
             buttons.Children.Add(Ui.Button(L.T("這次不用"), () => Do(() => { })));
             buttons.Children.Add(Ui.Button(L.T("不要再提醒這個 app"), () => Do(() => host.Detector.Mute(prompt.App.Id))));
-            buttons.Children.Add(Ui.Button(L.T("開始錄音"), () => Do(() => host.Controller.StartRecording("")), accent: true));
+            buttons.Children.Add(Ui.Button(L.T("開始錄音"), () => Do(() => host.Controller.StartRecording(null)), accent: true));
         }
         else
         {

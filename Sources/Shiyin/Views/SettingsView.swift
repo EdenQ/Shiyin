@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 設定的每一頁（R108、design §82、D184）：側欄的順序、分組、圖示和顏色、搜尋用的關鍵字
 enum SettingsPage: String, CaseIterable, Identifiable {
@@ -20,7 +21,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .glossary: String(localized: "詞彙表")
         case .general: String(localized: "一般")
         case .ai: String(localized: "AI 工具")
-        case .enterprise: String(localized: "企業伺服器")
+        case .enterprise: String(localized: "帳號")
         case .status: String(localized: "檢查與更新")
         }
     }
@@ -36,7 +37,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .glossary: "character.book.closed.fill"
         case .general: "gearshape.fill"
         case .ai: "puzzlepiece.extension.fill"
-        case .enterprise: "building.2.fill"
+        case .enterprise: "person.crop.circle.fill"
         case .status: "checkmark.seal.fill"
         }
     }
@@ -66,16 +67,17 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         switch self {
         case .provider:
             [String(localized: "轉錄完成後自動整理成會議紀錄"), String(localized: "轉錄完成後檢查可能聽錯的字"), String(localized: "模型"),
-             String(localized: "測試整理工具"), "Claude", "Codex", "ChatGPT", "OpenAI", "Gemini", "Anthropic", "API key"]
+             String(localized: "測試整理工具"), "Claude", "Codex", "Antigravity", "ChatGPT", "OpenAI", "Gemini", "Anthropic", "API key"]
         case .templates: [String(localized: "要產生的段落"), String(localized: "自訂段落"), String(localized: "設為預設範本")]
         case .recording:
             [String(localized: "錄音來源"), String(localized: "麥克風"), String(localized: "麥克風權限設定"), String(localized: "系統錄音權限設定"),
              String(localized: "偵測到線上會議時提醒錄音"), String(localized: "會議結束時自動停止錄音"), String(localized: "在螢幕上方顯示錄音島"),
-             String(localized: "提醒與快捷鍵"), "Zoom", "Teams", "Google Meet"]
+             String(localized: "提醒與快捷鍵"), String(localized: "字幕"), "Zoom", "Teams", "Google Meet"]
         case .transcription:
             [String(localized: "正式轉錄"), String(localized: "轉錄時辨識說話者"), String(localized: "說話者辨識的模型"),
+             String(localized: "轉錄前消除喇叭的回音"),
              String(localized: "錄音中顯示即時逐字稿"), String(localized: "預設會議語言"), String(localized: "中文的字"),
-             String(localized: "自動偵測會議語言"), "Breeze", "Qwen", "Whisper", "Nemotron"]
+             String(localized: "自動偵測會議語言"), String(localized: "翻譯"), String(localized: "顯示方式"), "Breeze", "Qwen", "Whisper", "Nemotron"]
         case .models:
             [String(localized: "模型"), String(localized: "儲存空間"), String(localized: "資料位置"),
              String(localized: "轉錄完成後把錄音壓縮成 m4a（約每小時 10～30 MB）"), "Breeze", "Qwen", "Whisper"]
@@ -85,7 +87,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
             [String(localized: "會議內容的文字大小"), String(localized: "分享畫面時藏起拾音的視窗"), String(localized: "重新顯示首次使用引導"),
              String(localized: "重建搜尋索引"), String(localized: "匿名使用統計")]
         case .ai: [String(localized: "讓 AI 工具讀取會議"), "MCP", "Claude Code", "Claude Desktop", "Codex"]
-        case .enterprise: [String(localized: "網址"), String(localized: "登入")]
+        case .enterprise: [String(localized: "網址"), String(localized: "登入"), String(localized: "企業伺服器"), String(localized: "拾音雲端"), String(localized: "方案"), String(localized: "登出")]
         case .status: [String(localized: "更新"), String(localized: "檢查更新"), String(localized: "目前版本"), String(localized: "環境檢查")]
         }
     }
@@ -200,12 +202,17 @@ struct SettingsIcon: View {
 /// 右邊的那一頁：原本的段落照搬（R108.6，項目和存的鍵都沒變）
 struct SettingsPageView: View {
     let page: SettingsPage
+    /// 範本頁外層 Form 的上下留白（量的：再多會出現外層的捲軸）
+    static let templatePageInset: CGFloat = 60
 
     var body: some View {
         switch page {
         case .provider: ProviderSettings()
         case .templates:
-            Form { Section { TemplateSettings().frame(minHeight: 460) } }.formStyle(.grouped)
+            // 高度跟著視窗（R112.5）：減掉外層 Form 的上下留白，最少 460（原本固定最少 460，編輯區在小框裡捲）
+            GeometryReader { page in
+                Form { Section { TemplateSettings().frame(height: max(460, page.size.height - Self.templatePageInset)) } }.formStyle(.grouped)
+            }
         case .recording: RecordingSettings(part: .recording)
         case .transcription: RecordingSettings(part: .transcription)
         case .models: ModelsSettings()
@@ -213,7 +220,7 @@ struct SettingsPageView: View {
         case .glossary: Form { Section { GlossarySettings() } }.formStyle(.grouped)
         case .general: AdvancedSettings(part: .general)
         case .ai: Form { Section { MCPSettings() } }.formStyle(.grouped)
-        case .enterprise: Form { Section { EnterpriseServerSettings() } }.formStyle(.grouped)
+        case .enterprise: AccountSettings()
         case .status: AdvancedSettings(part: .status)
         }
     }
@@ -256,12 +263,12 @@ struct ProviderSettings: View {
     var body: some View {
         Form {
             Picker("整理工具", selection: Binding(get: { provider }, set: { storedProvider = $0 })) {
-                // 這台 Mac 沒有 claude、codex 時才有：選它等於清掉設定，回到「還沒設定」
+                // 這台 Mac 沒有 claude、codex、agy 時才有：選它等於清掉設定，回到「還沒設定」
                 if AppSettings.detectedProvider == .none { Text("之後再設定（先不整理）").tag("") }
-                // 沒安裝的 claude、codex 不能選（R45.3）；目前選的就是它時照樣顯示
+                // 沒安裝的 CLI 不能選（R45.3）；目前選的就是它時照樣顯示
                 // 公司：登入了企業伺服器、公司有提供整理才出現（R51.1、D124；登入在進階）
                 ForEach(LLMProvider.allCases.filter { $0 != .enterprise || EnterpriseServer.shared.account?.llm == true || $0 == current }) { item in
-                    let missing = (item == .claude || item == .codex) && Paths.findTool(item == .claude ? "claude" : "codex") == nil
+                    let missing = item.cliName.map { Paths.findTool($0) == nil } ?? false
                     Text(missing ? String(localized: "\(item.label)（沒有安裝）") : item == .enterprise ? companyLabel : item.label).tag(item.rawValue)
                         .selectionDisabled(missing && item != current)
                 }
@@ -270,11 +277,12 @@ struct ProviderSettings: View {
             if current != .none, let notice = problemNotice {
                 Text(notice).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
-            if current == .claude || current == .codex {
+            if let cliName = current.cliName {
                 LabeledContent("狀態") {
                     HStack(spacing: 8) {
-                        if Paths.findTool(current == .claude ? "claude" : "codex") == nil {
+                        if Paths.findTool(cliName) == nil {
                             Text(current == .codex ? "這台 Mac 沒有安裝 codex：沒有在用 Codex 的話，請改選 API"
+                                 : current == .antigravity ? "這台 Mac 沒有安裝 agy：沒有在用 Antigravity 的話，請改選 API"
                                  : showClaudeHint ? "這台 Mac 沒有安裝 Claude Code（命令列版），安裝方法在下面"
                                  : "這台 Mac 沒有安裝 claude：沒有在用 Claude Code 的話，請改選 API")
                                 .foregroundStyle(.secondary)
@@ -473,7 +481,7 @@ struct ProviderSettings: View {
 
     /// userInitiated：使用者按了「重新檢查」，查到已登入就測一次（R45.3）；打開設定頁時的自動檢查不測（不花額度）
     private func checkLogin(userInitiated: Bool = false) async {
-        guard current == .claude || current == .codex else { login = nil; return }
+        guard current.isCLI else { login = nil; return }
         checkingLogin = true
         let checked = current
         let status = await CLILogin.refresh(checked)
@@ -490,7 +498,8 @@ struct ProviderSettings: View {
         case .notInstalled?, .notLoggedIn?: return String(localized: "設定好之前不會自動整理。")
         case .missingKey?: return String(localized: "還沒有存 API key：貼上之後按「儲存 key」。設定好之前不會自動整理。")
         case .incomplete?: return String(localized: "還沒有填網址或模型。設定好之前不會自動整理。")
-        case .enterpriseSignedOut?: return String(localized: "公司的伺服器還沒登入或登入已失效：到「企業伺服器」那一頁登入。設定好之前不會自動整理。")
+        case .enterpriseSignedOut?: return EnterpriseServer.named(String(localized: "公司的伺服器還沒登入或登入已失效：到「帳號」那一頁登入。設定好之前不會自動整理。"),
+                                                                  cloud: String(localized: "拾音雲端還沒登入或登入已失效：到「帳號」那一頁登入。設定好之前不會自動整理。"))
         case .enterpriseNoModels?: return String(localized: "公司的伺服器還沒有提供整理用的模型：請管理者在伺服器後台的「整理模型」加上模型。")
         case .paused(_, let detail)?:
             let reason = MeetingLanguage.uiStored(detail.trimmingCharacters(in: CharacterSet(charactersIn: "。. ")))   // l10n-skip
@@ -555,8 +564,13 @@ struct ProviderSettings: View {
 
     /// 可以從清單選模型：API 要有存 key，OpenAI 相容 API 要有網址
     private var canListModels: Bool {
-        current == .openaiCompatible ? OpenAICompatibleAPI.normalized(baseURL) != nil
-            : current == .enterprise ? EnterpriseServer.shared.isSignedIn : current.usesAPIKey && keySaved
+        switch current {
+        case .openaiCompatible: OpenAICompatibleAPI.normalized(baseURL) != nil
+        case .enterprise: EnterpriseServer.shared.isSignedIn
+        // agy 的模型清單問它自己（agy models，R121.6）
+        case .antigravity: Paths.findTool("agy") != nil
+        default: current.usesAPIKey && keySaved
+        }
     }
 
     /// 「選擇」用的模型清單；取的時候換了整理工具就不用。
@@ -612,7 +626,7 @@ struct ProviderSettings: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .background(name == modelName ? Color.celadon.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                            .background(name == modelName ? Color.primary.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 5))
                         }
                     }
                     .padding(6)
@@ -634,9 +648,14 @@ struct ProviderSettings: View {
             return String(localized: "整理、提問、猜說話者時會把逐字稿文字、你的筆記、詞彙表和會議基本資料送到 OpenAI。錄音檔不會送出。")
         case .gemini:
             return String(localized: "整理、提問、猜說話者時會把逐字稿文字、你的筆記、詞彙表和會議基本資料送到 Google（Gemini）。錄音檔不會送出。")
+        case .antigravity:
+            return String(localized: "整理、提問、猜說話者時會把逐字稿文字、你的筆記、詞彙表和會議基本資料送到 Google（Antigravity）。錄音檔不會送出。")
         case .enterprise:
             // 送到公司的伺服器，再由公司設定的模型整理（R51.4、design §36.5）
             let host = EnterpriseServer.shared.host
+            if EnterpriseServer.shared.kind == .cloud {
+                return String(localized: "整理、提問、猜說話者時會把逐字稿文字、你的筆記、詞彙表和會議基本資料送到拾音雲端整理，不會留著。錄音檔不會因為整理而送出。")
+            }
             return host.isEmpty
                 ? String(localized: "整理、提問、猜說話者時會把逐字稿文字、你的筆記、詞彙表和會議基本資料送到公司的伺服器，再由公司設定的模型整理。錄音檔不會因為整理而送出。")
                 : String(localized: "整理、提問、猜說話者時會把逐字稿文字、你的筆記、詞彙表和會議基本資料送到 \(host)（公司的伺服器），再由公司設定的模型整理。錄音檔不會因為整理而送出。")
@@ -716,11 +735,40 @@ struct TemplateSettings: View {
 
     @ViewBuilder
     private var editor: some View {
-        if let template = model.templates.first(where: { $0.id == selection }), let binding = Binding($draft) {
+        if let template = model.templates.first(where: { $0.id == selection }), let shown = draft {
+            // 不用 Binding($draft)：點清單的空白處清掉選取時 draft 先變 nil，還在畫面上的多行輸入框更新綁定時
+            // 會強制解開而當掉（2026-11-25 驗 design §86 時發現）
+            let binding = Binding<TemplateDefinition>(get: { draft ?? shown }, set: { draft = $0 })
+            // 欄位的名稱寫在框的上面、字靠左（design §86、R112.2）：不用 Form 預設的「左邊標籤、字靠右」
             Form {
-                TextField("名稱", text: $draftName).disabled(template.builtin)
-                TextField("用途說明", text: binding.description, axis: .vertical).disabled(template.builtin)
-                Section("要產生的段落") {
+                // 內建範本不能改：說明放最上面、給一顆複製的按鈕（R112.1；原本在最下面，要捲才看得到）
+                if template.builtin {
+                    Section {
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: "lock").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Text("內建範本不能修改。按「複製一份來改」，就能改段落、加自訂段落。")
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("複製一份來改") { create(from: template, definition: draft) }
+                                .buttonStyle(SheetPillButtonStyle(.secondary, compact: true))
+                        }
+                    }
+                }
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SheetFieldLabel(String(localized: "名稱"))
+                        // 分組的 Form 裡單行輸入框的字預設靠右
+                        TextField("", text: $draftName, prompt: Text("範本名稱")).textFieldStyle(.sheetCompact)
+                            .labelsHidden().multilineTextAlignment(.leading)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        SheetFieldLabel(String(localized: "用途說明"))
+                        SheetTextEditor(placeholder: String(localized: "例如：週會、專案會議用"), text: binding.description, height: 54)
+                    }
+                }
+                .disabled(template.builtin)
+                Section {
                     ForEach(TemplateDefinition.builtinSections, id: \.id) { section in
                         Toggle(section.label, isOn: Binding(
                             get: { binding.wrappedValue.sections.contains(section.id) },
@@ -729,28 +777,52 @@ struct TemplateSettings: View {
                                 else { binding.wrappedValue.sections.removeAll { $0 == section.id } }
                             }))
                     }
+                } header: {
+                    Text("要產生的段落")
+                } footer: {
+                    Text("關掉「議題詳細」時，紀錄裡沒有議題：播放條上沒有議題帶，心智圖改用摘要。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .disabled(template.builtin)
-                Section("自訂段落") {
+                Section {
+                    if binding.wrappedValue.custom.isEmpty {
+                        Text("還沒有自訂段落。").foregroundStyle(.secondary)
+                    }
                     ForEach(binding.wrappedValue.custom.indices, id: \.self) { i in
                         let custom = binding.custom.safe(i, fallback: .init(title: "", instruction: ""))
-                        HStack(alignment: .top) {
-                            VStack {
-                                TextField("段落名稱", text: custom.title)
-                                TextField("要寫什麼", text: custom.instruction, axis: .vertical)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                SheetFieldLabel(String(localized: "段落名稱"))
+                                Spacer()
+                                Button { binding.custom.remove(i) } label: { Image(systemName: "trash") }
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(.secondary)
+                                    .help("移除這個段落")
+                                    .accessibilityLabel("移除這個段落")
                             }
-                            Button { binding.custom.remove(i) } label: { Image(systemName: "trash") }
-                                .buttonStyle(.borderless)
+                            TextField("", text: custom.title, prompt: Text("例如：風險")).textFieldStyle(.sheetCompact)
+                                .labelsHidden().multilineTextAlignment(.leading)
+                            SheetFieldLabel(String(localized: "要寫什麼")).padding(.top, 4)
+                            SheetTextEditor(placeholder: String(localized: "例如：列出討論中提到的風險、負責人和期限。可以分行，用 - 條列。"),
+                                            text: custom.instruction)
                         }
+                        .padding(.vertical, 4)
                     }
                     Button("新增自訂段落", systemImage: "plus") { binding.wrappedValue.custom.append(.init(title: "", instruction: "")) }
+                } header: {
+                    Text("自訂段落")
+                } footer: {
+                    Text("每個自訂段落是會議紀錄裡的一節，整理工具照「要寫什麼」寫成條列；負責人、期限這類待辦，請打開上面的「待辦」。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .disabled(template.builtin)
-                TextField("額外指示（選填）", text: binding.instruction, axis: .vertical).disabled(template.builtin)
+                Section("額外指示（選填）") {
+                    SheetTextEditor(placeholder: String(localized: "給整理工具的其他要求，例如：金額、數字照原文寫。可以分行。"), text: binding.instruction)
+                }
+                .disabled(template.builtin)
                 HStack {
-                    if template.builtin {
-                        Text("內建範本不能修改，可以按「複製」做一份自己的。").font(.caption).foregroundStyle(.secondary)
-                    }
                     Spacer()
                     Button("設為預設範本") { defaultTemplate = template.id }.disabled(defaultTemplate == template.id)
                     if !template.builtin {
@@ -798,7 +870,8 @@ struct TemplateSettings: View {
             return template.builtin && MeetingLanguage.simplifiedInterface ? definition.mappingText(ChineseScript.toSimplifiedUI) : definition
         }
         let definition = edited ?? shown
-            ?? TemplateDefinition(description: "", sections: ["summary", "decisions", "actionItems"], custom: [], instruction: "")
+            // 新範本預設有議題（R113.1）：沒有議題時播放條上沒有議題帶
+            ?? TemplateDefinition(description: "", sections: ["summary", "decisions", "actionItems", "topics"], custom: [], instruction: "")
         model.saveTemplate(TemplateRecord(id: id, name: source.map { String(localized: "\($0.displayName)（副本）") } ?? String(localized: "新範本"), builtin: false,
                                           definition: definition.jsonString()))
         selection = id
@@ -1002,158 +1075,6 @@ struct VoiceEnrollmentSheet: View {
     }
 }
 
-/// 詞彙表（沿用第二版）。是 Form 的一個 Section 的內容（R44.5）：詞彙一條一列，不用 List
-struct GlossarySettings: View {
-    @Environment(AppModel.self) private var model
-    @State private var newTerm = ""
-    /// 搜尋（R94.2）、勾選（R94.3）
-    @State private var query = ""
-    @State private var selected: Set<Int64> = []
-    @State private var confirmDelete = false
-    /// 就地改一個詞（R100）：雙擊、右鍵「重新命名…」
-    @State private var editingTerm: Int64?
-    @State private var termText = ""
-    @FocusState private var termFocused: Bool
-
-    /// 勾選裡還在詞彙表的（勾了之後被單獨刪掉的不算）
-    private var checked: Set<Int64> { selected.intersection(model.glossary.compactMap(\.id)) }
-
-    /// 目前列出來的詞（搜尋時只有搜到的）
-    private var shown: [GlossaryTerm] {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty ? model.glossary : model.glossary.filter { $0.term.range(of: q, options: .caseInsensitive) != nil }
-    }
-
-    var body: some View {
-        Text("系統名、產品名、人名的正確寫法。轉錄時會當成提示（最多約 150 字），整理時也會參考。實驗顯示，有沒有詞彙提示，專有名詞的正確率差很多。")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        // 一次貼上好幾個也可以（R94.1）：換行、逗號、頓號、分號分開
-        HStack(alignment: .top) {
-            TextField("新增詞彙", text: $newTerm, prompt: Text("產品名、人名；可以一次貼上好幾個"), axis: .vertical)
-                .lineLimit(1...4)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(add)
-            Button("新增", action: add).disabled(newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        // 詞彙表建議（design §17.5）：最多 12 個
-        if !model.glossarySuggestions.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("建議加入：從參加者、說話者名字、校正過的字、會議標題找到的").font(.caption).foregroundStyle(.secondary)
-                ForEach(model.glossarySuggestions) { suggestion in
-                    HStack(spacing: 8) {
-                        Text(suggestion.term)
-                        Text(suggestion.sourceLabel).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("忽略") { model.dismissGlossarySuggestion(suggestion.term) }.buttonStyle(.link)
-                        Button("加入") { model.addTerm(suggestion.term) }.buttonStyle(.link)
-                    }
-                }
-            }
-            .padding(10)
-            .background(Color.signal.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        }
-        if model.glossary.isEmpty {
-            Text("還沒有詞彙。用詞修正時勾選「加進詞彙表」也會加到這裡。").font(.callout).foregroundStyle(.secondary)
-        }
-        // 搜尋（R94.2）：超過 10 個才出現
-        if model.glossary.count > 10 {
-            TextField("搜尋詞彙", text: $query, prompt: Text("輸入要找的字")).textFieldStyle(.roundedBorder)
-        }
-        // 全選、刪除勾選的（R94.3）
-        if !shown.isEmpty {
-            HStack {
-                let ids = Set(shown.compactMap(\.id))
-                if ids.isSubset(of: selected) {
-                    Button("取消勾選") { selected.subtract(ids) }.buttonStyle(.link)
-                } else {
-                    Button(query.isEmpty ? "全選" : "全選搜到的 \(ids.count) 個") { selected.formUnion(ids) }.buttonStyle(.link)
-                }
-                Spacer()
-                if !checked.isEmpty {
-                    Button("刪除勾選的 \(checked.count) 個…", role: .destructive) { confirmDelete = true }
-                }
-            }
-            .font(.callout)
-        }
-        ForEach(shown) { term in
-            HStack {
-                if editingTerm == term.id {
-                    TextField("詞彙", text: $termText)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($termFocused)
-                        .onSubmit { saveTerm(term) }
-                        .onExitCommand { editingTerm = nil }
-                    Button("取消") { editingTerm = nil }.buttonStyle(.link)
-                    Button("儲存") { saveTerm(term) }.buttonStyle(.link)
-                } else {
-                    Toggle(isOn: Binding(get: { selected.contains(term.id ?? -1) },
-                                         set: { if let id = term.id { if $0 { selected.insert(id) } else { selected.remove(id) } } })) {
-                        Text(term.term)
-                            .onTapGesture(count: 2) { startEditing(term) }
-                            .help("雙擊可以修改")
-                    }
-                    .toggleStyle(.checkbox)
-                    Spacer()
-                    Button { startEditing(term) } label: { Image(systemName: "pencil") }
-                        .buttonStyle(.borderless).help("修改「\(term.term)」")
-                    Button { model.deleteTerm(term.id!) } label: { Image(systemName: "trash") }
-                        .buttonStyle(.borderless).help("刪除「\(term.term)」")
-                }
-            }
-            .contextMenu {
-                Button("重新命名…") { startEditing(term) }
-                Divider()
-                DestructiveMenuButton(String(localized: "刪除")) { model.deleteTerm(term.id!) }
-            }
-        }
-        if shown.isEmpty && !model.glossary.isEmpty {
-            Text("沒有含「\(query)」的詞彙").font(.callout).foregroundStyle(.secondary)
-        }
-        // 公司詞彙表（R53.3）：唯讀，接在自己的詞後面
-        if !model.companyGlossary.isEmpty {
-            DisclosureGroup {
-                Text(model.companyGlossary.joined(separator: MeetingLanguage.ui(zh: "、", en: ", ")))
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("公司的詞彙（\(model.companyGlossary.count) 個）")
-                    Text("由\(EnterpriseServer.shared.account?.serverName ?? String(localized: "公司"))的管理者維護，接在你的詞後面一起用。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-        Text(String(localized: "目前的轉錄提示：\(WhisperEngine.prompt(glossary: CompanyGlossary.merge(model.glossary.map(\.term), model.companyGlossary), language: AppSettings.defaultMeetingLanguage))"))
-            .font(.caption).foregroundStyle(.tertiary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            // 打開這頁時更新公司詞彙表（R53.1）
-            .task { await EnterpriseServer.shared.refreshGlossary() }
-            .confirmationDialog("刪除勾選的 \(checked.count) 個詞彙？", isPresented: $confirmDelete) {
-                Button("刪除", role: .destructive) {
-                    model.deleteTerms(Array(checked))
-                    selected = []
-                }
-            }
-    }
-
-    private func add() {
-        model.addTerms(newTerm)
-        newTerm = ""
-    }
-
-    private func startEditing(_ term: GlossaryTerm) {
-        termText = term.term
-        editingTerm = term.id
-        termFocused = true
-    }
-
-    /// 改成已經有的詞時合併（R100）
-    private func saveTerm(_ term: GlossaryTerm) {
-        let text = termText.trimmingCharacters(in: .whitespacesAndNewlines)
-        editingTerm = nil
-        guard let id = term.id, !text.isEmpty, text != term.term else { return }
-        model.renameTerm(id, to: text)
-    }
-}
-
 // MARK: 錄音與轉錄（R1、R4、R10.3；R44.5 分成四組）
 
 struct RecordingSettings: View {
@@ -1167,7 +1088,8 @@ struct RecordingSettings: View {
     private var engineDescription: String {
         switch engine {
         case "server":
-            return String(localized: "錄音會送到 \(EnterpriseServer.shared.host)（公司的伺服器）轉錄，轉完就刪；說話者辨識和聲紋在這台 Mac 上做，聲紋不會送出。會參考詞彙表。連不上時會等，也可以改在這台 Mac 轉錄。")
+            return EnterpriseServer.named(String(localized: "錄音會送到 \(EnterpriseServer.shared.host)（公司的伺服器）轉錄，轉完就刪；說話者辨識和聲紋在這台 Mac 上做，聲紋不會送出。會參考詞彙表。連不上時會等，也可以改在這台 Mac 轉錄。"),
+                                          cloud: String(localized: "錄音會送到拾音雲端轉錄，轉完就刪，扣方案的雲端轉錄分鐘；說話者辨識和聲紋在這台 Mac 上做，聲紋不會送出。會參考詞彙表。連不上時會等，也可以改在這台 Mac 轉錄。"))
         case "system":
             return String(localized: "不用下載模型，速度快很多；但不參考詞彙表，英文專有名詞、人名比較容易錯。")
         case "qwen":
@@ -1190,9 +1112,12 @@ struct RecordingSettings: View {
     @AppStorage(AppSettings.recordSourceKey) private var source = "mic"
     @AppStorage(AppSettings.inputDeviceKey) private var device = ""
     @AppStorage(AppSettings.liveTranscriptionKey) private var live = true
+    @AppStorage(AppSettings.liveTranslationKey) private var translating = false
+    @AppStorage(AppSettings.translationDisplayKey) private var translationDisplay: TranslationDisplay = .translationFirst
     @AppStorage(AppSettings.autoDetectLanguageKey) private var autoDetect = true
     @AppStorage(AppSettings.chineseScriptKey) private var chineseScript = AppSettings.defaultChineseScript
     @AppStorage(AppSettings.diarizeKey) private var diarize = true
+    @AppStorage(AppSettings.echoCancellationKey) private var echoCancellation = true
     @AppStorage(AppSettings.diarizationModelKey) private var diarizationModel = Diarizer.Model.standard.rawValue
     @AppStorage(AppSettings.globalHotKeyKey) private var hotKey = true
     @AppStorage(AppSettings.meetingDetectionKey) private var meetingDetection = true
@@ -1201,6 +1126,8 @@ struct RecordingSettings: View {
     @AppStorage(AppSettings.idleStopKey) private var idleStop = true
     @AppStorage(AppSettings.bookmarkHotKeyKey) private var bookmarkHotKey = true
     @AppStorage(AppSettings.screenshotHotKeyKey) private var screenshotHotKey = true
+    @AppStorage(AppSettings.subtitleHotKeyKey) private var subtitleHotKey = true
+    @AppStorage(AppSettings.micHotKeyKey) private var micHotKey = true
     @State private var mutedApps: [String] = []
     @State private var hotKeyFailed = false
 
@@ -1282,6 +1209,16 @@ struct RecordingSettings: View {
                 .onChange(of: screenshotHotKey) { _, enabled in
                     GlobalHotKey.shared.setScreenshotEnabled(enabled && model.recorder.isRecording)
                 }
+            // 暫停麥克風（R116.6、design §90.1）
+            Toggle("錄音中按 \(GlobalHotKey.micDisplay) 暫停或繼續錄麥克風（在其他 app 裡也能用）", isOn: $micHotKey)
+                .onChange(of: micHotKey) { _, enabled in
+                    GlobalHotKey.shared.setMicEnabled(enabled && model.recorder.isRecording)
+                }
+            // 字幕視窗（R132.7、design §106.5）
+            Toggle("錄音中按 \(GlobalHotKey.subtitleDisplay) 打開或收起字幕視窗（在其他 app 裡也能用）", isOn: $subtitleHotKey)
+                .onChange(of: subtitleHotKey) { _, enabled in
+                    GlobalHotKey.shared.setSubtitleEnabled(enabled && model.recorder.isRecording)
+                }
             if screenshotHotKey && model.recorder.isRecording && !GlobalHotKey.shared.isScreenshotRegistered {
                 Text("這組按鍵被別的 app 佔用了，可以用錄音島或錄音畫面上的「截圖」。")
                     .font(.caption).foregroundStyle(.red)
@@ -1297,7 +1234,7 @@ struct RecordingSettings: View {
             Picker("正式轉錄", selection: $engine) {
                 // 企業伺服器（R50.1）：登入過才有
                 if let account = EnterpriseServer.shared.account {
-                    Text("企業伺服器（\(account.serverName)）").tag("server")
+                    Text(EnterpriseServer.shared.displayName).tag("server")
                 }
                 Text("Breeze ASR 25（聯發科，建議）").tag("breeze")
                 Text("Qwen3-ASR 1.7B（阿里巴巴）").tag("qwen")
@@ -1323,6 +1260,10 @@ struct RecordingSettings: View {
                 Text("NVIDIA 的模型，最多分 8 人。英文會議的測試（AMI）中，沒被插話的句子標對 77% → 90%；中文會議會分出比較多人，還在觀察。超過 8 人的會議、模型還沒下載好時用標準的。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            // 喇叭的回音（design §97、R123）
+            Toggle("轉錄前消除喇叭的回音", isOn: $echoCancellation)
+            Text("錄「麥克風＋電腦聲音」時，用喇叭開會的話麥克風也會收到對方的聲音。轉錄前先拿電腦聲音把這些回音扣掉，對方說的話比較不會聽錯；戴耳機、沒有回音時不會改動。錄音檔保留原本的聲音。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle("錄音中顯示即時逐字稿", isOn: $live)
         }
         Section("語言") {
@@ -1353,6 +1294,15 @@ struct RecordingSettings: View {
                 }
             }
             Text("開始錄音後聽約 10 秒，判斷是哪一種語言（\(MeetingLanguage.uiNames(MeetingLanguage.detectable))）；跟會議語言不同而且有把握時會自動切換，錄音畫面可以改回來。需要 60 MB 的語言偵測模型。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        // 翻譯（R132、design §106.2）：同錄音畫面、會議頁的「翻譯」選單
+        Section(MeetingLanguage.ui(zh: "翻譯", en: "Translation")) {
+            Toggle("外語會議翻譯成\(LiveTranslator.targetName)", isOn: Binding(get: { translating }, set: { model.setTranslation($0) }))
+            Picker("顯示方式", selection: $translationDisplay) {
+                ForEach(TranslationDisplay.allCases) { Text($0.label).tag($0) }
+            }
+            Text("會議語言跟介面語言不同時，錄音中的即時逐字稿、字幕視窗和會議頁的逐字稿都翻成\(LiveTranslator.targetName)。用這台 Mac 內建的翻譯，不會送出去；粵語沒有系統翻譯。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

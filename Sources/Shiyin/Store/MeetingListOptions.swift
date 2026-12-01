@@ -46,6 +46,14 @@ struct MeetingGroup: Identifiable {
     var rows: [MeetingRow]
 }
 
+/// 正在看的那場移到垃圾桶後改選哪一場（R9.3）：照移走前側欄看到的順序，後面第一場沒被移走的；後面沒有就往前找
+enum MeetingNeighbor {
+    static func after(_ id: Int64, in order: [Int64], removing removed: Set<Int64>) -> Int64? {
+        guard let index = order.firstIndex(of: id) else { return nil }
+        return order[(index + 1)...].first { !removed.contains($0) } ?? order[..<index].last { !removed.contains($0) }
+    }
+}
+
 extension AppModel {
     /// 「我」的名字（R80）：「有我的待辦的」用；沒有設定「我」是 nil
     var myName: String? { peopleOverview.first(where: \.isMe)?.name }
@@ -100,12 +108,13 @@ extension AppModel {
                 MeetingGroup(id: "month-" + key, title: Self.monthTitle(key), rows: rows.filter { $0.meeting.meetingDate.hasPrefix(key) })
             }
         case .folder:
-            let folders = Set(rows.map(\.meeting.folder)).sorted { a, b in
-                a.isEmpty != b.isEmpty ? !a.isEmpty : a.localizedStandardCompare(b) == .orderedAscending
+            // 不在資料夾的放最後，其他照名字；組的 id 用資料夾 id（R118，改名不會讓收合的狀態跑掉）
+            let folders = Set(rows.map(\.meeting.folderId)).sorted { a, b in
+                (a == nil) != (b == nil) ? a != nil : folderName(a).localizedStandardCompare(folderName(b)) == .orderedAscending
             }
             return folders.map { folder in
-                MeetingGroup(id: "folder-" + folder, title: folder.isEmpty ? String(localized: "不在資料夾") : folder,
-                             rows: rows.filter { $0.meeting.folder == folder })
+                MeetingGroup(id: folder.map { "folder-\($0)" } ?? "folder-none", title: folder == nil ? String(localized: "不在資料夾") : folderName(folder),
+                             rows: rows.filter { $0.meeting.folderId == folder })
             }
         }
     }

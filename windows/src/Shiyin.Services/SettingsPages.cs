@@ -30,7 +30,7 @@ public static class SettingsPages
         "glossary" => L.T("詞彙表"),
         "general" => L.T("一般"),
         "ai" => L.T("AI 工具"),
-        "enterprise" => L.T("企業伺服器"),
+        "enterprise" => L.T("帳號"),
         "status" => L.T("檢查與更新"),
         _ => L.T("整理工具"),
     };
@@ -44,7 +44,7 @@ public static class SettingsPages
         "provider" =>
         [
             L.T("轉錄完成後自動整理成會議紀錄"), L.T("轉錄完成後檢查可能聽錯的字"), L.T("模型"), L.T("測試整理工具"),
-            "Claude", "Codex", "ChatGPT", "OpenAI", "Gemini", "Anthropic", "API key",
+            "Claude", "Codex", "Antigravity", "ChatGPT", "OpenAI", "Gemini", "Anthropic", "API key",
         ],
         "templates" => [L.T("要產生的段落"), L.T("自訂段落"), L.T("設為預設範本")],
         "recording" =>
@@ -54,8 +54,8 @@ public static class SettingsPages
         ],
         "transcription" =>
         [
-            L.T("正式轉錄"), L.T("轉錄時辨識說話者"), L.T("錄音中顯示即時逐字稿"), L.T("預設會議語言"), L.T("中文的字"), L.T("自動偵測會議語言"),
-            "Breeze", "Qwen", "Whisper",
+            L.T("正式轉錄"), L.T("轉錄時辨識說話者"), L.T("轉錄前消除喇叭的回音"), L.T("錄音中顯示即時逐字稿"), L.T("預設會議語言"),
+            L.T("中文的字"), L.T("自動偵測會議語言"), "Breeze", "Qwen", "Whisper",
         ],
         "models" =>
         [
@@ -63,13 +63,14 @@ public static class SettingsPages
             "Breeze", "Qwen", "Whisper",
         ],
         "speakers" => [L.T("記住說話者的聲音，之後的會議自動帶入名字"), L.T("我的聲音"), L.T("認識的人")],
-        "glossary" => [L.T("新增詞彙")],
+        // 詞彙表的內容搬到主視窗側欄（R129.2）：搜尋「新增詞彙」照舊找到這一頁（同 Mac），這一頁有「打開詞彙表」
+        "glossary" => [L.T("找詞或新增"), L.T("打開詞彙表")],
         "general" =>
         [
             L.T("介面語言"), L.T("會議內容的文字大小"), L.T("分享畫面時藏起拾音的視窗"), L.T("重新顯示首次使用引導"), L.T("重建搜尋索引"), L.T("匿名使用統計"),
         ],
         "ai" => [L.T("讓 AI 工具讀取會議"), "MCP", "Claude Code", "Claude Desktop", "Codex"],
-        "enterprise" => [L.T("網址"), L.T("登入")],
+        "enterprise" => [L.T("網址"), L.T("登入"), L.T("企業伺服器"), L.T("拾音雲端"), L.T("方案"), L.T("登出")],
         "status" => [L.T("更新"), L.T("檢查更新"), L.T("目前版本"), L.T("回報問題…"), L.T("關於拾音")],
         _ => [],
     };

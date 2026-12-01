@@ -205,6 +205,23 @@
         }
       }
     },
+    "Antigravity（這台電腦已經裝了 agy CLI）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity (agy CLI is installed on this PC)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity（这台电脑已经装了 agy CLI）"
+          }
+        }
+      }
+    },
     "Breeze ASR 25（建議）": {
       "extractionState": "manual",
       "localizations": {
@@ -681,6 +698,74 @@
         }
       }
     },
+    "上一個": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个"
+          }
+        }
+      }
+    },
+    "上一個（Shift+Enter）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous (Shift+Enter)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个（Shift+Enter）"
+          }
+        }
+      }
+    },
+    "下一個": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个"
+          }
+        }
+      }
+    },
+    "下一個（Enter）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next (Enter)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个（Enter）"
+          }
+        }
+      }
+    },
     "下載的壓縮檔裡少了需要的檔案，請重新下載": {
       "extractionState": "manual",
       "localizations": {
@@ -766,6 +851,23 @@
         }
       }
     },
+    "不登入也能用所有本機的功能：錄音、轉錄、說話者辨識都在這台電腦，整理用你選的 AI。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every on-device feature works without an account: recording, transcription and speaker recognition stay on this PC, and notes use the AI you choose."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不登录也能用所有本地的功能：录音、转录、说话者识别都在这台电脑，整理用你选的 AI。"
+          }
+        }
+      }
+    },
     "中文、英文可選的引擎（阿里巴巴開源），約 2.5 GB，含 llama.cpp 的執行檔；「正式轉錄」選了它才會用。": {
       "extractionState": "manual",
       "localizations": {
@@ -796,6 +898,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "中文、英文可选的引擎（阿里巴巴开源），约 2.5 GB，含 llama.cpp 的可执行文件；“正式转录”选了它才会用，%@会议一律用。"
+          }
+        }
+      }
+    },
+    "之前匯入的那份還在。取代的話，舊的那份會移到垃圾桶，30 天內可以還原；你在那份改過的地方不會帶過來。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The copy you imported before is still here. If you replace it, the old copy moves to the Trash, where you can restore it within 30 days. Changes you made to it won’t carry over."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之前导入的那份还在。取代的话，旧的那份会移到回收站，30 天内可以还原；你在那份改过的地方不会带过来。"
           }
         }
       }
@@ -987,6 +1106,23 @@
         }
       }
     },
+    "來自 %@。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自 %@。"
+          }
+        }
+      }
+    },
     "依回答修正": {
       "extractionState": "manual",
       "localizations": {
@@ -1055,6 +1191,23 @@
         }
       }
     },
+    "傳給同事、建立連結，或存成 .shiyin 檔案傳給別人": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send to colleagues, create a link, or save as a .shiyin file to send"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传给同事、建立链接，或存成 .shiyin 文件传给别人"
+          }
+        }
+      }
+    },
     "全域快捷鍵 Ctrl+Alt+Shift+R：在其他 app 裡也能開始或停止錄音": {
       "extractionState": "manual",
       "localizations": {
@@ -1119,6 +1272,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "其他"
+          }
+        }
+      }
+    },
+    "再匯入「%@」？": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import “%@” again?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再导入“%@”？"
           }
         }
       }
@@ -1361,6 +1531,40 @@
         }
       }
     },
+    "匯出錄音、整場會議封包時，側欄下方看得到完成的百分比，可以中途取消。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When you export a recording or a .shiyin package, the bottom of the sidebar shows how far along it is, and you can cancel partway through."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出录音、整场会议文件包时，侧边栏下方看得到完成的百分比，可以中途取消。"
+          }
+        }
+      }
+    },
+    "即時逐字稿、正式轉錄、說話者辨識都在本機進行，不需要網路。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The live transcript, transcription and speaker recognition all run on this PC without the internet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时逐字稿、正式转录、说话者识别都在本地进行，不需要网络。"
+          }
+        }
+      }
+    },
     "即時逐字稿和快速辨識用，約 240 MB。": {
       "extractionState": "manual",
       "localizations": {
@@ -1374,6 +1578,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "实时逐字稿和快速识别用，约 240 MB。"
+          }
+        }
+      }
+    },
+    "取代之前匯入的那份": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace Previous Copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取代之前导入的那份"
+          }
+        }
+      }
+    },
+    "另存一份": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Both"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另存一份"
           }
         }
       }
@@ -1408,6 +1646,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "可以合并的会议"
+          }
+        }
+      }
+    },
+    "可以登入公司架好的拾音伺服器；拾音雲端即將推出。不登入也照舊能用所有本機的功能。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can sign in to the Shiyin server your company runs. Shiyin Cloud is coming soon. Everything on this PC keeps working without signing in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以登录公司架好的拾音服务器；拾音云端即将推出。不登录也照旧能用所有本地的功能。"
           }
         }
       }
@@ -1463,6 +1718,23 @@
         }
       }
     },
+    "密碼不會存在這台電腦，記得另外告訴收到的人；忘記了可以改一個新的。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The password isn't saved on this PC. Tell recipients separately; if you forget it, set a new one."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码不会存在这台电脑，记得另外告诉收到的人；忘记了可以改一个新的。"
+          }
+        }
+      }
+    },
     "已儲存在認證管理員": {
       "extractionState": "manual",
       "localizations": {
@@ -1514,6 +1786,23 @@
         }
       }
     },
+    "已匯入「%@」，之前匯入的那份移到垃圾桶了": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported “%@”. The previous copy was moved to the Trash."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入“%@”，之前导入的那份移到回收站了"
+          }
+        }
+      }
+    },
     "已改用 %@，之後的錄音也用這支": {
       "extractionState": "manual",
       "localizations": {
@@ -1544,6 +1833,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "已登录企业服务器"
+          }
+        }
+      }
+    },
+    "已登入拾音雲端": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signed in to Shiyin Cloud"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已登录拾音云端"
+          }
+        }
+      }
+    },
+    "已經有「%@」，按 Enter 選到它": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” is already in the glossary. Press Enter to select it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经有“%@”，按 Enter 选到它"
           }
         }
       }
@@ -1764,6 +2087,23 @@
         }
       }
     },
+    "找詞，或打新的詞按 Enter 加入": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find a term, or type a new one and press Enter to add it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找词，或打新的词按 Enter 加入"
+          }
+        }
+      }
+    },
     "拆成兩句": {
       "extractionState": "manual",
       "localizations": {
@@ -1777,6 +2117,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "拆成两句"
+          }
+        }
+      }
+    },
+    "拾音做好附件、打開你的郵件 app 的新郵件，收件人自己填、自己按寄出；不經過拾音雲端。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shiyin prepares the attachments and opens a new email in your email app. You add the recipients and send it yourself; nothing goes through Shiyin Cloud."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拾音做好附件、打开你的邮件 app 的新邮件，收件人自己填、自己按寄出；不经过拾音云端。"
           }
         }
       }
@@ -1917,6 +2274,23 @@
         }
       }
     },
+    "拾音詞彙表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shiyin Glossary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拾音词汇表"
+          }
+        }
+      }
+    },
     "拾音錄音島": {
       "extractionState": "manual",
       "localizations": {
@@ -1930,6 +2304,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "拾音录音岛"
+          }
+        }
+      }
+    },
+    "拾音雲端的憑證不受這台電腦信任：所在的網路可能攔截了連線，換一個網路再試": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This PC doesn't trust Shiyin Cloud's certificate. Your network may be intercepting the connection; try another network."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拾音云端的证书不受这台电脑信任：所在的网络可能拦截了连接，换一个网络再试"
+          }
+        }
+      }
+    },
+    "拾音雲端辨識說話者": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Identifying speakers on Shiyin Cloud"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拾音云端识别说话者"
           }
         }
       }
@@ -2019,6 +2427,40 @@
         }
       }
     },
+    "按 Enter 加入 %lld 個詞": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Enter to add %lld terms"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 Enter 加入 %lld 个词"
+          }
+        }
+      }
+    },
+    "按 Enter 加入「%@」": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Enter to add “%@”"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 Enter 加入“%@”"
+          }
+        }
+      }
+    },
     "按「停止並轉錄」後，拾音會在這台電腦上重新轉錄（中文、英文用 Breeze ASR 25，%@用 Whisper large-v3-turbo，%@用 Qwen3-ASR），並分辨不同的說話者。等待的時候，會議紀錄會先用即時逐字稿整理一份草稿，正式版好了會自動換掉。逐字稿上點「說話者 1」可以改成人名，整場都會跟著改；拾音會記住這個人的聲音，之後的會議自動帶入名字（標「自動」，認錯了點一下就能改）。": {
       "extractionState": "manual",
       "localizations": {
@@ -2049,6 +2491,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "按“停止并转录”后，拾音会在这台电脑上重新转录（中文、英文用 Breeze ASR 25，日文用 Whisper large-v3-turbo），并分辨不同的说话者。等待的时候，会议记录会先用实时逐字稿整理一份草稿，正式版好了会自动换掉。逐字稿上点“说话者 1”可以改成人名，整场都会跟着改；拾音会记住这个人的声音，之后的会议自动带入名字（标“自动”，认错了点一下就能改）。"
+          }
+        }
+      }
+    },
+    "按「截圖」（Ctrl+Shift+S，在其他 app 裡按 Ctrl+Alt+Shift+S）截下螢幕，例如正在分享的簡報；畫面會夾在逐字稿裡，整理時一起參考。錄「麥克風＋電腦聲音」時，用喇叭開會或在會議軟體按了靜音，按麥克風圖示、Ctrl+Shift+M 或在其他 app 裡按 Ctrl+Alt+Shift+M，只暫停拾音的麥克風，電腦聲音照錄；暫停中系統匣是斜線的麥克風，逐字稿會標出暫停的時段。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click Screenshot (Ctrl+Shift+S, or Ctrl+Alt+Shift+S from any app) to capture the screen, such as slides being shared. The image goes into the transcript and is used when the notes are written. When recording “Microphone + computer audio”, if you're on speakers or have muted yourself in the meeting app, click the microphone icon, press Ctrl+Shift+M, or press Ctrl+Alt+Shift+M from any app to pause only Shiyin's microphone; computer audio keeps recording. While paused, the system tray shows a crossed-out microphone, and the transcript marks the paused stretch."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按“截图”（Ctrl+Shift+S，在其他 app 里按 Ctrl+Alt+Shift+S）截下屏幕，例如正在分享的演示文稿；画面会夹在逐字稿里，整理时一起参考。录“麦克风＋电脑声音”时，用扬声器开会或在会议软件按了静音，按麦克风图标、Ctrl+Shift+M 或在其他 app 里按 Ctrl+Alt+Shift+M，只暂停拾音的麦克风，电脑声音照录；暂停中系统托盘是斜线的麦克风，逐字稿会标出暂停的时段。"
           }
         }
       }
@@ -2138,6 +2597,23 @@
         }
       }
     },
+    "按右上角的「匯出」（Ctrl+E）：會議紀錄可以存成 Markdown、PDF、Word，心智圖可以存成 PNG、PDF、SVG；逐字稿可以存成 txt、srt、vtt、Word；錄音可以存成 m4a、wav；「整場會議（.shiyin）」可以傳給同事，對方雙擊就能匯入（Mac 版也可以）。「匯出」旁邊的箭頭可以直接複製會議紀錄或心智圖的圖片，貼到 Notion、Slack 或郵件。會議標題旁的「分享」按鈕：登入公司的伺服器時可以傳給同事、建立連結（對方在側欄的「與我分享」匯入，或把網址貼到「匯入」旁箭頭裡的「從連結匯入…」）；沒有的話用「用 email 寄出…」，拾音做好 PDF、Word 或整場會議的附件，打開你的郵件程式的新郵件。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click Export (Ctrl+E) at the top right: save meeting notes as Markdown, PDF or Word, and the mind map as PNG, PDF or SVG; the transcript as txt, srt, vtt or Word; the recording as m4a or wav. Send “Whole meeting (.shiyin)” to a colleague, who can double-click it to import (on Mac too). The arrow next to Export copies the notes, or the mind map as an image, so you can paste them straight into Notion, Slack or email. The Share button next to the meeting title: when you're signed in to your company's server, send the meeting to colleagues or create a link (they import it under Shared with Me in the sidebar, or paste the link into Import from Link… in the arrow next to Import). Otherwise, use Send by Email… and Shiyin attaches the notes as PDF or Word, or the whole meeting, to a new email in your email program."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按右上角的“导出”（Ctrl+E）：会议记录可以存成 Markdown、PDF、Word，心智图可以存成 PNG、PDF、SVG；逐字稿可以存成 txt、srt、vtt、Word；录音可以存成 m4a、wav；“整场会议（.shiyin）”可以传给同事，对方双击就能导入（Mac 版也可以）。“导出”旁边的箭头可以直接复制会议记录或心智图的图片，贴到 Notion、Slack 或邮件。会议标题旁的“分享”按钮：登录公司的服务器时可以传给同事、建立链接（对方在侧边栏的“与我分享”导入，或把网址贴到“导入”旁箭头里的“从链接导入…”）；没有的话用“用 email 寄出…”，拾音做好 PDF、Word 或整场会议的附件，打开你的邮件程序的新邮件。"
+          }
+        }
+      }
+    },
     "按右上角的「匯出」（Ctrl+E）：會議紀錄可以存成 Markdown、PDF、Word；逐字稿可以存成 txt、srt、vtt、Word；錄音可以存成 m4a、wav；「整場會議（.shiyin）」可以傳給同事，對方雙擊就能匯入（Mac 版也可以）。「匯出」旁邊的箭頭可以直接複製會議紀錄，貼到 Notion、Slack 或郵件。": {
       "extractionState": "manual",
       "localizations": {
@@ -2168,6 +2644,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "扫描的 PDF、图片用 Windows 的文字识别读出文字（要有会议语言的识别：设置 → 时间与语言 → 语言与地区）。一场会议的文档合计最多 4 万字，太长的只送前面的部分。Keynote、Pages 请先导出成 PDF。"
+          }
+        }
+      }
+    },
+    "搜尋逐字稿時跳到下一個、上一個（也可以按 Enter、Shift+Enter）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next or previous match when searching the transcript (Enter and Shift+Enter also work)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索逐字稿时跳到下一个、上一个（也可以按 Enter、Shift+Enter）"
           }
         }
       }
@@ -2270,6 +2763,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂停录音（Ctrl+Shift+P）"
+          }
+        }
+      }
+    },
+    "暫停麥克風：只錄電腦聲音（Ctrl+Shift+M）。用喇叭開會時避免錄到回音，同一個房間的人說話也不會錄到": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause the microphone and record only computer audio (Ctrl+Shift+M). Avoids recording echo when the meeting plays through speakers; people talking in the same room won't be recorded either"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂停麦克风：只录电脑声音（Ctrl+Shift+M）。用扬声器开会时避免录到回音，同一个房间的人说话也不会录到"
+          }
+        }
+      }
+    },
+    "更多匯入方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More ways to import"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多导入方式"
           }
         }
       }
@@ -2648,6 +3175,91 @@
         }
       }
     },
+    "正在傳另一場會議，等它完成再試一次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another meeting is still being transferred. Try again when it finishes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在传另一场会议，等它完成再试一次"
+          }
+        }
+      }
+    },
+    "正在匯出 %@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exporting %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在导出 %@…"
+          }
+        }
+      }
+    },
+    "正在匯出 %@… %lld%%": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exporting %@… %lld%%"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在导出 %@… %lld%%"
+          }
+        }
+      }
+    },
+    "正在匯出 %@，完成或取消後再匯出。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Already exporting %@. Export again after it finishes or is cancelled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在导出 %@，完成或取消后再导出。"
+          }
+        }
+      }
+    },
+    "正在取消…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelling…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在取消…"
+          }
+        }
+      }
+    },
     "正在檢查顯示卡。": {
       "extractionState": "manual",
       "localizations": {
@@ -2699,19 +3311,19 @@
         }
       }
     },
-    "每一種東西都可以直接改：側欄的會議、資料夾、人物按右鍵，或滑鼠移上去時右邊的「⋯」；選到時按 Enter 或 F2 重新命名、按 Delete 刪除。會議紀錄的每一條按兩下就能改，按右鍵可以刪掉那一條（改錯了按紀錄分頁「編輯」旁的「復原上一版」）。會議頁上方的說話者點名字就能重新命名。": {
+    "每一種東西都可以直接改：側欄的會議、資料夾、人物按右鍵，或滑鼠移上去時右邊的「⋯」；選到時按 Enter 或 F2 重新命名、按 Delete 刪除。會議紀錄的每一條按兩下就能改，按右鍵可以刪掉那一條（改錯了按紀錄分頁鉛筆旁的「復原上一版」圖示）。會議頁上方的說話者點名字就能重新命名。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can change anything in place: right-click a meeting, folder or person in the sidebar, or use the “⋯” that appears when you hover; with one selected, press Enter or F2 to rename it or Delete to delete it. Double-click any item in the meeting notes to edit it, or right-click to delete it (if you make a mistake, use Restore previous version next to Edit on the Notes tab). Click a speaker’s name at the top of a meeting to rename them."
+            "value": "You can change anything in place: right-click a meeting, folder or person in the sidebar, or use the “⋯” that appears when you hover; with one selected, press Enter or F2 to rename it or Delete to delete it. Double-click any item in the meeting notes to edit it, or right-click to delete it (if you make a mistake, use the Restore previous version icon next to the pencil on the Notes tab). Click a speaker’s name at the top of a meeting to rename them."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "每一种东西都可以直接改：侧边栏的会议、文件夹、人物按右键，或鼠标移上去时右边的“⋯”；选到时按 Enter 或 F2 重新命名、按 Delete 删除。会议记录的每一条按两下就能改，按右键可以删掉那一条（改错了按记录标签页“编辑”旁的“恢复上一版”）。会议页上方的说话者点名字就能重新命名。"
+            "value": "每一种东西都可以直接改：侧边栏的会议、文件夹、人物按右键，或鼠标移上去时右边的“⋯”；选到时按 Enter 或 F2 重新命名、按 Delete 删除。会议记录的每一条按两下就能改，按右键可以删掉那一条（改错了按记录标签页铅笔旁的“恢复上一版”图标）。会议页上方的说话者点名字就能重新命名。"
           }
         }
       }
@@ -2869,6 +3481,40 @@
         }
       }
     },
+    "登入公司的企業伺服器時：錄音會上傳到公司自己的伺服器轉錄和辨識說話者，不經過其他雲端服務，轉完就刪，聲紋不存在伺服器；選「公司」整理時，逐字稿送到公司的伺服器，由公司選的模型整理（公司機房裡的模型，或公司接的 AI 服務）。公司的後台只看得到用量的數字（幾分鐘、幾次），看不到會議內容。你分享的會議存在公司的伺服器，直到你停止分享或到期。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When you’re signed in to your company’s enterprise server: recordings are uploaded to your company’s own server for transcription and speaker identification, without passing through any other cloud service, and deleted once transcribed; voiceprints are not stored on the server. With the “Company” summarizer, the transcript goes to your company’s server and is summarized by the model your company chose (one in its own data center, or an AI service it uses). The company’s admin console shows only usage numbers (minutes, counts), never meeting content. Meetings you share stay on your company’s server until you stop sharing or they expire."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录公司的企业服务器时：录音会上传到公司自己的服务器转录和识别说话者，不经过其他云端服务，转完就删，声纹不存在服务器；选“公司”整理时，逐字稿送到公司的服务器，由公司选的模型整理（公司机房里的模型，或公司接的 AI 服务）。公司的后台只看得到用量的数字（几分钟、几次），看不到会议内容。你分享的会议存在公司的服务器，直到你停止分享或到期。"
+          }
+        }
+      }
+    },
+    "登入拾音雲端時：選「用拾音雲端轉錄」才會把錄音上傳到拾音雲端轉錄和辨識說話者，轉完就刪，聲紋不存在伺服器；選拾音雲端整理時，逐字稿送到拾音雲端整理。帳號、用量（分鐘、次數，不含會議內容）存在拾音雲端。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When you're signed in to Shiyin Cloud: recordings are uploaded for transcription and speaker identification only if you choose \"Transcribe with Shiyin Cloud\", and they're deleted afterward; voiceprints aren't kept on the server. If you choose Shiyin Cloud for notes, the transcript is sent there to write them. Your account and usage (minutes and counts, no meeting content) are stored on Shiyin Cloud."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录拾音云端时：选“用拾音云端转录”才会把录音上传到拾音云端转录和识别说话者，转完就删，声纹不存在服务器；选拾音云端整理时，逐字稿送到拾音云端整理。账号、用量（分钟、次数，不含会议内容）存在拾音云端。"
+          }
+        }
+      }
+    },
     "目前不整理：錄音、轉錄、逐字稿全部留在這台電腦。": {
       "extractionState": "manual",
       "localizations": {
@@ -3018,6 +3664,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "继续录音（Ctrl+Shift+P）"
+          }
+        }
+      }
+    },
+    "繼續錄麥克風（Ctrl+Shift+M）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume microphone (Ctrl+Shift+M)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续录麦克风（Ctrl+Shift+M）"
           }
         }
       }
@@ -3183,6 +3846,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "词汇"
+          }
+        }
+      }
+    },
+    "詞彙表在主視窗側欄的「詞彙」：加入系統名、產品名、人名的正確寫法，這對專有名詞的正確率影響很大。在上面的框打字就能找，沒有的詞按 Enter 加入（可以一次貼上好幾個）；點一下選、Ctrl 或 Shift 點選好幾個一起加到群組或刪除，按兩下或 F2 直接改；匯入匯出在右上角的「⋯」。轉錄時會先放跟這場會議有關的詞。錄「麥克風＋電腦聲音」時，設定的「轉錄前消除喇叭的回音」會先扣掉麥克風錄到的對方聲音。設定的「詞彙表」頁有「打開詞彙表」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The glossary is under Glossary in the main window's sidebar: add the correct spelling of system names, product names and people's names, which greatly improves proper-noun accuracy. Type in the box at the top to find a term, and press Enter to add it if it isn't there (you can paste several at once). Click to select, Ctrl- or Shift-click to select several and add them to a group or delete them, and double-click or press F2 to edit; import and export are in the ⋯ at the top right. Transcription puts the terms related to each meeting first. When recording “Microphone + computer audio”, the “Remove speaker echo before transcribing” setting removes the other side's voice that the microphone picked up. The Glossary page in Settings has an Open Glossary button."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "词汇表在主窗口侧边栏的“词汇”：加入系统名、产品名、人名的正确写法，这对专有名词的正确率影响很大。在上面的框打字就能找，没有的词按 Enter 加入（可以一次粘贴好几个）；点一下选、Ctrl 或 Shift 点击好几个一起加到群组或删除，按两下或 F2 直接改；导入导出在右上角的“⋯”。转录时会先放跟这场会议有关的词。录“麦克风＋电脑声音”时，设置的“转录前消除扬声器的回音”会先扣掉麦克风录到的对方声音。设置的“词汇表”页有“打开词汇表”。"
           }
         }
       }
@@ -3459,6 +4139,23 @@
         }
       }
     },
+    "轉錄完會自動整理。「紀錄」分頁由上而下是摘要、決議、待辦、未決問題和依議題分段的討論；每一條後面的時間點點一下，就從錄音那裡開始播放。上方的「條列｜心智圖」可以把紀錄畫成心智圖，一眼看出有哪些議題。範本選單可以換成一對一、訪談、課堂／演講、腦力激盪等格式，換完從「更多 → 重新處理」選「重新整理會議紀錄」。想找某件事，可以在「提問」分頁直接問，回答先給結論，再條列重點，每一點後面的編號點了就從錄音那裡播放；側欄上方的提問按鈕可以一次問所有會議，問「上週決定了什麼」也會照日期找。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notes are generated automatically after transcription. The Notes tab runs top to bottom: summary, decisions, action items, open questions, then the discussion by topic; click the timestamp after any line to play the recording from there. Switch “List | Mind map” at the top to draw the notes as a mind map and see every topic at a glance. The template menu switches to formats such as one-on-one, interview, lecture or brainstorming; after changing it, choose More → Reprocess → Regenerate Notes. To find something, ask directly on the Ask tab. The answer starts with the conclusion, then lists the key points; click the number after a point to play the recording from there. The Ask button at the top of the sidebar searches every meeting at once, and questions like “What did we decide last week?” search by date."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转录完会自动整理。“记录”标签页由上而下是摘要、决议、待办、未决问题和依议题分段的讨论；每一条后面的时间点点一下，就从录音那里开始播放。上方的“条列｜心智图”可以把记录画成心智图，一眼看出有哪些议题。模板菜单可以换成一对一、访谈、课堂／演讲、脑力激荡等格式，换完从“更多 → 重新处理”选“重新整理会议记录”。想找某件事，可以在“提问”标签页直接问，回答先给结论，再条列重点，每一点后面的编号点了就从录音那里播放；侧边栏上方的提问按钮可以一次问所有会议，问“上周决定了什么”也会照日期找。"
+          }
+        }
+      }
+    },
     "轉錄完會自動整理。「紀錄」分頁由上而下是摘要、決議、待辦、未決問題和依議題分段的討論；每一條後面的時間點點一下，就從錄音那裡開始播放。上方的「條列｜心智圖」可以把紀錄畫成心智圖，一眼看出有哪些議題。範本選單可以換成一對一、訪談、課堂／演講、腦力激盪等格式，換完從「更多 → 重新處理」選「重新整理會議紀錄」。想找某件事，可以在「提問」分頁直接問，回答會附上時間點；側欄上方的提問按鈕可以一次問所有會議。": {
       "extractionState": "manual",
       "localizations": {
@@ -3561,6 +4258,23 @@
         }
       }
     },
+    "轉錄：選「用拾音雲端轉錄」時，錄音會送到拾音雲端，轉完就刪；說話者辨識也在拾音雲端做，聲紋只存在這台電腦。整理：選拾音雲端時，逐字稿送到拾音雲端整理，不會留著。帳號、用量（分鐘、次數，不含會議內容）存在拾音雲端。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcription: with \"Transcribe with Shiyin Cloud\" on, recordings are sent to Shiyin Cloud and deleted afterward; speakers are identified there too, and voiceprints stay on this PC. Notes: with Shiyin Cloud chosen, the transcript is sent there and not kept. Your account and usage (minutes and counts, no meeting content) are stored on Shiyin Cloud."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转录：选“用拾音云端转录”时，录音会送到拾音云端，转完就删；说话者识别也在拾音云端做，声纹只存在这台电脑。整理：选拾音云端时，逐字稿送到拾音云端整理，不会留着。账号、用量（分钟、次数，不含会议内容）存在拾音云端。"
+          }
+        }
+      }
+    },
     "轉錄：錄音會送到 %@（公司的伺服器），轉完就刪。說話者辨識也在伺服器上做，聲紋只存在這台電腦；筆記、會議紀錄不會因為轉錄送出。伺服器用的轉錄引擎：%@。": {
       "extractionState": "manual",
       "localizations": {
@@ -3595,6 +4309,23 @@
         }
       }
     },
+    "這 %lld 個都已經有了，按 Enter 選到它們": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All %lld are already in the glossary. Press Enter to select them"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这 %lld 个都已经有了，按 Enter 选到它们"
+          }
+        }
+      }
+    },
     "這個格式在這裡不能匯出": {
       "extractionState": "manual",
       "localizations": {
@@ -3625,6 +4356,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "这个版本没有更新密钥（开发版），不会检查更新。"
+          }
+        }
+      }
+    },
+    "這句和之後的逐字稿、錄音、標記重點變成新的一場，前面的留在這場；我的筆記、參考文件、提問留在這場。兩場都要重新整理會議紀錄。30 天內可以從「更多」還原。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This line and everything after it in the transcript, recording and bookmarks becomes a new meeting; everything before stays here, along with My Notes, documents and questions. Both meetings need their notes rewritten. You can restore it from More within 30 days."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这句和之后的逐字稿、录音、标记重点变成新的一场，前面的留在这场；我的笔记、参考文档、提问留在这场。两场都要重新整理会议记录。30 天内可以从“更多”还原。"
           }
         }
       }
@@ -3676,6 +4424,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台电脑找不到 Claude Code（命令行版）。Claude 桌面版不能直接用，请到设置 → 整理工具照说明安装 Claude Code；或改用 API（填 API key）、选“不整理”"
+          }
+        }
+      }
+    },
+    "這台電腦找不到 agy。沒有在用 Antigravity 的話，請到設定 → 整理工具改用 API（填 API key）或選「不整理」": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "agy wasn’t found on this PC. If you don’t use Antigravity, switch to an API (enter an API key) or choose Don’t Summarize in Settings → Summarizer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑找不到 agy。没有在用 Antigravity 的话，请到设置 → 整理工具改用 API（填 API key）或选“不整理”"
           }
         }
       }
@@ -3744,6 +4509,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台电脑没有安装 Claude Code（命令行版），安装方法在下面"
+          }
+        }
+      }
+    },
+    "這台電腦沒有安裝 agy：沒有在用 Antigravity 的話，請改選 API": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "agy isn't installed on this PC. If you don't use Antigravity, choose an API instead"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑没有安装 agy：没有在用 Antigravity 的话，请改选 API"
           }
         }
       }
@@ -3952,6 +4734,23 @@
         }
       }
     },
+    "還沒有詞彙。在上面的框打字按 Enter 加入；用詞修正時勾選「加進詞彙表」也會加到這裡。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No terms yet. Type in the box above and press Enter to add one. Terms you check “Add to glossary” for when fixing wording also show up here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有词汇。在上面的框打字按 Enter 加入；用词修正时勾选“加进词汇表”也会加到这里。"
+          }
+        }
+      }
+    },
     "還沒檢查：下一次正式轉錄時檢查。": {
       "extractionState": "manual",
       "localizations": {
@@ -4139,6 +4938,23 @@
         }
       }
     },
+    "錄音中截圖（Ctrl+Alt+Shift+S 在其他 app 裡也能按）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Take a screenshot while recording (Ctrl+Alt+Shift+S works from any app)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音中截图（Ctrl+Alt+Shift+S 在其他 app 里也能按）"
+          }
+        }
+      }
+    },
     "錄音中按 Ctrl+Alt+Shift+B 標記重點（在其他 app 裡也能用）": {
       "extractionState": "manual",
       "localizations": {
@@ -4152,6 +4968,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "录音中按 Ctrl+Alt+Shift+B 标记重点（在其他 app 里也能用）"
+          }
+        }
+      }
+    },
+    "錄音中按 Ctrl+Alt+Shift+M 暫停或繼續錄麥克風（在其他 app 裡也能用）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Press Ctrl+Alt+Shift+M while recording to pause or resume the microphone (works in other apps too)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音中按 Ctrl+Alt+Shift+M 暂停或继续录麦克风（在其他 app 里也能用）"
+          }
+        }
+      }
+    },
+    "錄音中暫停或繼續錄麥克風（Ctrl+Alt+Shift+M 在其他 app 裡也能按）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause or resume the microphone while recording (Ctrl+Alt+Shift+M works from any app)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音中暂停或继续录麦克风（Ctrl+Alt+Shift+M 在其他 app 里也能按）"
           }
         }
       }
@@ -4254,6 +5104,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "录音会送到 %@（公司的服务器）转录，转完就删；说话者识别也在服务器上做，声纹只存在这台电脑。会参考词汇表。连不上时会等，也可以改在这台电脑转录。"
+          }
+        }
+      }
+    },
+    "錄音會送到拾音雲端轉錄，轉完就刪，扣方案的雲端轉錄分鐘；說話者辨識也在伺服器上做，聲紋只存在這台電腦。會參考詞彙表。連不上時會等，也可以改在這台電腦轉錄。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recordings are sent to Shiyin Cloud for transcription and deleted afterward, using your plan's cloud transcription minutes. Speakers are also recognized on the server, and voiceprints stay on this computer. Uses the glossary. If it can't connect it waits, or you can transcribe on this computer instead."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音会送到拾音云端转录，转完就删，扣方案的云端转录分钟；说话者识别也在服务器上做，声纹只存在这台电脑。会参考词汇表。连不上时会等，也可以改在这台电脑转录。"
           }
         }
       }

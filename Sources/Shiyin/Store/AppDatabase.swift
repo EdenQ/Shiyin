@@ -76,7 +76,10 @@ final class AppDatabase: @unchecked Sendable {
         if !completed { throw ReadOnlyError.needsUpgrade }
     }
 
-    private static var migrator: DatabaseMigrator {
+    private static var migrator: DatabaseMigrator { makeMigrator() }
+
+    /// sidebarKeys：v18 要不要換 UserDefaults 裡側欄的鍵（標準答案在記憶體裡跑 migration 時不能動使用者的設定）
+    static func makeMigrator(sidebarKeys: Bool = true) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1") { db in
             try db.execute(sql: """
@@ -380,8 +383,170 @@ final class AppDatabase: @unchecked Sendable {
         migrator.registerMigration("v16") { db in
             try db.execute(sql: "ALTER TABLE documents ADD COLUMN at REAL")
         }
+        // 版本紀錄記下用的範本（R115、design §89）
+        migrator.registerMigration("v17") { db in
+            try db.execute(sql: "ALTER TABLE meetings ADD COLUMN notes_template TEXT")
+            try db.execute(sql: "ALTER TABLE notes_versions ADD COLUMN template_id TEXT")
+        }
+        // 資料夾用 id 辨識（R118、design §92.1、D200）：會議、條件記 folder_id，名字只在 folders；兩平台同一段 SQL
+        migrator.registerMigration("v18") { db in
+            try db.execute(sql: Self.folderIdsSQL)
+            let ids = try Row.fetchAll(db, sql: "SELECT id, name FROM folders")
+                .reduce(into: [String: Int64]()) { $0[$1["name"]] = $1["id"] }
+            if sidebarKeys && !ids.isEmpty { Self.replaceFolderKeys(ids) }
+        }
+        // 先轉錄這場（design §96.1、R122）：排隊的順序，大的先、一樣的照 id
+        migrator.registerMigration("v19") { db in
+            try db.execute(sql: Self.jobPrioritySQL)
+        }
+        // 詞彙表的群組（design §100.1、R126）：像標籤，一個詞可以在好幾組
+        migrator.registerMigration("v20") { db in
+            try db.execute(sql: Self.glossaryGroupsSQL)
+        }
+        // 透過企業伺服器分享會議（design §99.3、R125）：匯入的分享是誰分享的、這場分享過的 id
+        migrator.registerMigration("v21") { db in
+            try db.execute(sql: Self.meetingSharesSQL)
+        }
+        // 匯入的是哪一個分享（design §99.3、R125.5）：再匯入時找之前那份
+        migrator.registerMigration("v22") { db in
+            try db.execute(sql: Self.sharedIdSQL)
+        }
+        // 不要用這場這位說話者的聲音認人（design §104.1、R130）
+        migrator.registerMigration("v23") { db in
+            try db.execute(sql: Self.learnVoiceSQL)
+        }
+        // 麥克風暫停的時段（design §90.2、R116.7）：逐字稿標示用
+        migrator.registerMigration("v24") { db in
+            try db.execute(sql: Self.micPausesSQL)
+        }
         ForkMigrations.register(&migrator)   // MA-FORK(F2)：fork 的 migration 一律在上游的全部之後（fork design §F-DB.1）
         return migrator
+    }
+
+    /// migration v23 的 SQL（design §104.1；Windows 的 MigrationSql.V23 逐字相同）
+    nonisolated static let micPausesSQL = """
+        CREATE TABLE mic_pauses (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            start      REAL NOT NULL,
+            end        REAL NOT NULL
+        );
+        CREATE INDEX mic_pauses_meeting ON mic_pauses(meeting_id);
+        """
+
+    /// 這場麥克風暫停的時段（R116.7）：整場換掉
+    func setMicPauses(_ meetingId: Int64, _ pauses: [Recorder.MicPause]) throws {
+        try pool.write { db in
+            try db.execute(sql: "DELETE FROM mic_pauses WHERE meeting_id = ?", arguments: [meetingId])
+            for pause in pauses {
+                try db.execute(sql: "INSERT INTO mic_pauses (meeting_id, start, end) VALUES (?, ?, ?)",
+                               arguments: [meetingId, pause.start, pause.end ?? pause.start])
+            }
+        }
+    }
+
+    func micPauses(_ meetingId: Int64) throws -> [Recorder.MicPause] {
+        try pool.read { db in
+            try Row.fetchAll(db, sql: "SELECT start, end FROM mic_pauses WHERE meeting_id = ? ORDER BY start", arguments: [meetingId])
+                .map { Recorder.MicPause(start: $0["start"], end: $0["end"]) }
+        }
+    }
+
+    nonisolated static let learnVoiceSQL = """
+        ALTER TABLE speakers ADD COLUMN learn_voice INTEGER NOT NULL DEFAULT 1;
+        """
+
+    /// migration v21 的 SQL（design §99.3；Windows 的 MigrationSql.V21 逐字相同）
+    nonisolated static let meetingSharesSQL = """
+        ALTER TABLE meetings ADD COLUMN shared_from TEXT;
+        CREATE TABLE meeting_shares (
+          meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+          server     TEXT NOT NULL,
+          share_id   TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (server, share_id)
+        );
+        CREATE INDEX meeting_shares_meeting ON meeting_shares(meeting_id);
+        """
+
+    /// migration v22 的 SQL（design §99.3；Windows 的 MigrationSql.V22 逐字相同）
+    nonisolated static let sharedIdSQL = "ALTER TABLE meetings ADD COLUMN shared_id TEXT;"
+
+    /// migration v20 的 SQL（design §100.1；Windows 的 MigrationSql.V20 逐字相同）
+    nonisolated static let glossaryGroupsSQL = """
+        CREATE TABLE glossary_groups (
+          id         INTEGER PRIMARY KEY AUTOINCREMENT,
+          name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE glossary_group_terms (
+          group_id INTEGER NOT NULL REFERENCES glossary_groups(id) ON DELETE CASCADE,
+          term_id  INTEGER NOT NULL REFERENCES glossary(id) ON DELETE CASCADE,
+          PRIMARY KEY (group_id, term_id)
+        );
+        CREATE INDEX glossary_group_terms_term ON glossary_group_terms(term_id);
+        """
+
+    /// migration v19 的 SQL（design §96.1；Windows 的 MigrationSql.V19 逐字相同）
+    nonisolated static let jobPrioritySQL = "ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0"
+
+    /// migration v18 的 SQL（design §92.1；Windows 的 MigrationSql.V18 逐字相同）
+    nonisolated static let folderIdsSQL = """
+        ALTER TABLE folders RENAME TO folders_old;
+        ALTER TABLE folder_rules RENAME TO folder_rules_old;
+        CREATE TABLE folders (
+          id         INTEGER PRIMARY KEY AUTOINCREMENT,
+          name       TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL
+        );
+        -- id 的順序要兩平台一樣：先資料夾表，再會議用到的、條件的（照建立時間、名字）；用 NOT IN 跳過已經有的（INSERT OR IGNORE 會把 id 用掉，留下空號）
+        INSERT INTO folders (name, created_at) SELECT name, created_at FROM folders_old ORDER BY created_at, name;
+        INSERT INTO folders (name, created_at)
+          SELECT folder, MIN(created_at) FROM meetings WHERE folder <> '' AND folder NOT IN (SELECT name FROM folders)
+          GROUP BY folder ORDER BY MIN(created_at), folder;
+        INSERT INTO folders (name, created_at)
+          SELECT folder, created_at FROM folder_rules_old WHERE folder NOT IN (SELECT name FROM folders) ORDER BY created_at, folder;
+        CREATE TABLE folder_rules (
+          folder_id   INTEGER PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
+          keywords    TEXT NOT NULL DEFAULT '[]',
+          people      TEXT NOT NULL DEFAULT '[]',
+          template_id TEXT,
+          series_id   INTEGER REFERENCES series(id) ON DELETE SET NULL,
+          created_at  TEXT NOT NULL
+        );
+        INSERT INTO folder_rules (folder_id, keywords, people, template_id, series_id, created_at)
+          SELECT f.id, r.keywords, r.people, r.template_id, r.series_id, r.created_at FROM folder_rules_old r JOIN folders f ON f.name = r.folder;
+        ALTER TABLE meetings ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL;
+        UPDATE meetings SET folder_id = (SELECT id FROM folders WHERE name = meetings.folder) WHERE folder <> '';
+        ALTER TABLE meetings DROP COLUMN folder;
+        DROP TABLE folders_old;
+        DROP TABLE folder_rules_old;
+        CREATE INDEX meetings_folder ON meetings(folder_id);
+        """
+
+    /// 側欄展開、排序的鍵（UserDefaults）：folder:<名稱> 換成 folderid:<id>（migration v18、design §92.1）；
+    /// 找不到的名字留著不動（可能是別的 SHIYIN_HOME 的資料夾），換完重複的留前面的
+    nonisolated static func replaceFolderKeys(_ ids: [String: Int64]) {
+        let defaults = UserDefaults.standard
+        for key in [AppSettings.sidebarExpandedKey, AppSettings.sidebarOrderKey] {
+            guard let list = defaults.stringArray(forKey: key), list.contains(where: { $0.hasPrefix("folder:") }) else { continue }
+            var seen = Set<String>()
+            let replaced = list.map { item -> String in
+                guard item.hasPrefix("folder:"), let id = ids[String(item.dropFirst("folder:".count))] else { return item }
+                return "folderid:\(id)"
+            }.filter { seen.insert($0).inserted }
+            defaults.set(replaced, forKey: key)
+        }
+        // 依資料夾分組時每一組的收合（group:folder-<名稱> → group:folder-<id>；不在資料夾的那組 group:folder- → group:folder-none）
+        if let list = defaults.stringArray(forKey: AppSettings.sidebarCollapsedKey), list.contains(where: { $0.hasPrefix("group:folder-") }) {
+            let replaced = list.map { item -> String in
+                guard item.hasPrefix("group:folder-") else { return item }
+                let name = String(item.dropFirst("group:folder-".count))
+                if name.isEmpty { return "group:folder-none" }
+                return ids[name].map { "group:folder-\($0)" } ?? item
+            }
+            defaults.set(Array(Set(replaced)).sorted(), forKey: AppSettings.sidebarCollapsedKey)
+        }
     }
 
     /// 側欄展開、排序的鍵（UserDefaults）：series:<id> 換成 folder:<名稱>（migration v14）；換完跟原本的資料夾重複時留前面的
@@ -478,50 +643,66 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
-    /// 資料夾（R9.2）：資料夾就是 meetings.folder 的值，空字串表示不在任何資料夾
-    func setFolder(_ ids: [Int64], folder: String) throws {
+    /// 移進資料夾（R9.2）；folderId 是 nil 時移出資料夾
+    func setFolder(_ ids: [Int64], folderId: Int64?) throws {
         guard !ids.isEmpty else { return }
         try pool.write { db in
             for id in ids {
                 // 自己移進、移出資料夾後不再自動放、不再建議（design §72）
-                try db.execute(sql: "UPDATE meetings SET folder = ?, folder_decided = 1, updated_at = ? WHERE id = ?", arguments: [folder, Clock.now(), id])
-            }
-            if !folder.isEmpty {
-                try db.execute(sql: "INSERT OR IGNORE INTO folders (name, created_at) VALUES (?, ?)", arguments: [folder, Clock.now()])
+                try db.execute(sql: "UPDATE meetings SET folder_id = ?, folder_decided = 1, updated_at = ? WHERE id = ?", arguments: [folderId, Clock.now(), id])
             }
         }
     }
 
-    /// 建一個空的資料夾（R104）
-    func createFolder(_ name: String) throws {
-        try pool.write { db in
-            try db.execute(sql: "INSERT OR IGNORE INTO folders (name, created_at) VALUES (?, ?)", arguments: [name, Clock.now()])
+    /// 建一個資料夾（R104）：已經有這個名字就回傳那一個的 id
+    @discardableResult
+    func createFolder(_ name: String) throws -> Int64 {
+        try pool.write { db in try Self.folderId(db, creating: name) }
+    }
+
+    nonisolated static func folderId(_ db: Database, creating name: String) throws -> Int64 {
+        if let id = try Int64.fetchOne(db, sql: "SELECT id FROM folders WHERE name = ?", arguments: [name]) { return id }
+        try db.execute(sql: "INSERT INTO folders (name, created_at) VALUES (?, ?)", arguments: [name, Clock.now()])
+        return db.lastInsertedRowID
+    }
+
+    /// 資料夾的名字（MCP、背景工作用；畫面用 AppModel.folderName）；nil、找不到時 nil
+    func folderName(_ id: Int64?) throws -> String? {
+        guard let id else { return nil }
+        return try pool.read { db in try String.fetchOne(db, sql: "SELECT name FROM folders WHERE id = ?", arguments: [id]) }
+    }
+
+    /// 所有資料夾（會議都移走了也還在，R104）
+    func folders() throws -> [Folder] {
+        try pool.read { db in try Folder.order(Column("id")).fetchAll(db) }
+    }
+
+    /// 重新命名（design §92.2）：跟別的資料夾同名時合併進那一個（會議移過去；那一個沒有條件就帶過去，有就用它的），
+    /// 回傳最後留下的資料夾 id
+    @discardableResult
+    func renameFolder(_ id: Int64, to name: String) throws -> Int64 {
+        guard !name.isEmpty else { return id }
+        return try pool.write { db in
+            guard let target = try Int64.fetchOne(db, sql: "SELECT id FROM folders WHERE name = ? AND id <> ?", arguments: [name, id]) else {
+                try db.execute(sql: "UPDATE folders SET name = ? WHERE id = ?", arguments: [name, id])
+                return id
+            }
+            try db.execute(sql: "UPDATE meetings SET folder_id = ?, updated_at = ? WHERE folder_id = ?", arguments: [target, Clock.now(), id])
+            let targetHasRule = try Bool.fetchOne(db, sql: "SELECT 1 FROM folder_rules WHERE folder_id = ?", arguments: [target]) ?? false
+            if !targetHasRule {
+                try db.execute(sql: "UPDATE folder_rules SET folder_id = ? WHERE folder_id = ?", arguments: [target, id])
+            }
+            // 條件還掛在這個資料夾上的話跟著刪（ON DELETE CASCADE）
+            try db.execute(sql: "DELETE FROM folders WHERE id = ?", arguments: [id])
+            return target
         }
     }
 
-    /// 資料夾表裡的名字（會議都移走了也還在）
-    func folderNames() throws -> [String] {
-        try pool.read { db in try String.fetchAll(db, sql: "SELECT name FROM folders") }
-    }
-
-    /// 改名或刪除（newName 為空字串）一個資料夾，垃圾桶裡的會議也一起改
-    /// 改名時條件跟著改名；newName 是空的（刪除資料夾）時條件一起刪（design §72）
-    func renameFolder(_ old: String, to newName: String) throws {
+    /// 刪除資料夾：會議留著、移回「不在資料夾」（垃圾桶裡的也是），條件一起刪
+    func deleteFolder(_ id: Int64) throws {
         try pool.write { db in
-            try db.execute(sql: "UPDATE meetings SET folder = ?, updated_at = ? WHERE folder = ?", arguments: [newName, Clock.now(), old])
-            let targetHasRule = try Bool.fetchOne(db, sql: "SELECT 1 FROM folder_rules WHERE folder = ?", arguments: [newName]) ?? false
-            if newName.isEmpty || targetHasRule {
-                try db.execute(sql: "DELETE FROM folder_rules WHERE folder = ?", arguments: [old])
-            } else {
-                try db.execute(sql: "UPDATE folder_rules SET folder = ? WHERE folder = ?", arguments: [newName, old])
-            }
-            // 資料夾表（R104）：刪除、改成已經有的名字時拿掉舊的，不然改名
-            let targetExists = try Bool.fetchOne(db, sql: "SELECT 1 FROM folders WHERE name = ?", arguments: [newName]) ?? false
-            if newName.isEmpty || targetExists {
-                try db.execute(sql: "DELETE FROM folders WHERE name = ?", arguments: [old])
-            } else {
-                try db.execute(sql: "UPDATE folders SET name = ? WHERE name = ?", arguments: [newName, old])
-            }
+            try db.execute(sql: "UPDATE meetings SET folder_id = NULL, updated_at = ? WHERE folder_id = ?", arguments: [Clock.now(), id])
+            try db.execute(sql: "DELETE FROM folders WHERE id = ?", arguments: [id])
         }
     }
 
@@ -559,8 +740,11 @@ final class AppDatabase: @unchecked Sendable {
     /// 同上，在呼叫的人的交易裡（編輯會議套用時一起分，design §81.1）
     static func splitMeeting(_ db: Database, _ id: Int64, at cut: Double, title: String, audioExtension: String?) throws -> Meeting? {
         guard var original = try Meeting.fetchOne(db, key: id) else { return nil }
+        // 麥克風暫停的標示（design §90.2）：分成兩場後時間對不上，拿掉
+        try db.execute(sql: "DELETE FROM mic_pauses WHERE meeting_id = ?", arguments: [id])
         var meeting = original
         meeting.id = nil
+        meeting.sharedId = nil   // 分出來的是自己做的，再匯入時「取代」不碰它（design §99.4）
         meeting.title = title
         meeting.audioFile = ""
         meeting.notes = nil
@@ -714,6 +898,7 @@ final class AppDatabase: @unchecked Sendable {
                     speaker.name = old.name
                     speaker.nameSource = old.nameSource == "default" ? "manual" : old.nameSource
                     speaker.personId = old.personId
+                    speaker.learnVoice = old.learnVoice   // 「不要用這段聲音」跟著名字保留（design §104.1）
                 }
                 if let voice = voices[idx] {
                     speaker.embedding = Voiceprint.data(voice.embedding)
@@ -1020,13 +1205,15 @@ final class AppDatabase: @unchecked Sendable {
 
     /// 回傳是否取代了使用者改過的草稿（畫面要提示，design §21.3）
     @discardableResult
-    func saveNotes(_ meetingId: Int64, notes: MeetingNotes, by provider: String?, reason: String, source: NotesSource = .edit) throws -> Bool {
-        try pool.write { db in try Self.saveNotes(db, meetingId, notes: notes, by: provider, reason: reason, source: source) }
+    func saveNotes(_ meetingId: Int64, notes: MeetingNotes, by provider: String?, reason: String, source: NotesSource = .edit,
+                   template: String? = nil) throws -> Bool {
+        try pool.write { db in try Self.saveNotes(db, meetingId, notes: notes, by: provider, reason: reason, source: source, template: template) }
     }
 
+    /// template：整理、草稿用的範本（design §89），記在會議上；舊的那一版帶著它原本的範本存進版本紀錄
     @discardableResult
     static func saveNotes(_ db: Database, _ meetingId: Int64, notes: MeetingNotes, by provider: String?, reason: String,
-                                  source: NotesSource = .edit) throws -> Bool {
+                                  source: NotesSource = .edit, template: String? = nil) throws -> Bool {
         guard var m = try Meeting.fetchOne(db, key: meetingId) else { return false }
         let wasDraft = m.notesDraft
         var keepVersion = true
@@ -1043,9 +1230,10 @@ final class AppDatabase: @unchecked Sendable {
         case .revised: if wasDraft != 0 { m.notesDraft = 2 }
         }
         if keepVersion, let old = m.notes {
-            var version = NotesVersion(meetingId: meetingId, notes: old, reason: versionReason)
+            var version = NotesVersion(meetingId: meetingId, notes: old, reason: versionReason, templateId: m.notesTemplate)
             try version.insert(db)
         }
+        if source == .generated || source == .draft { m.notesTemplate = template }
         m.notes = notes.jsonString()
         if let provider { m.notesBy = provider }
         if !m.titleLocked && !notes.title.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -1058,6 +1246,66 @@ final class AppDatabase: @unchecked Sendable {
         return source == .generated && wasDraft == 2
     }
 
+    /// 版本紀錄（R115、design §89）：目前的在最前面，再來由新到舊。
+    /// notes_versions 的一列是「被換掉的那一版」，reason、created_at 是換掉它的那次存檔，
+    /// 所以每一版怎麼來的、什麼時候，看比它舊的那一列；最舊的一版不知道（nil）
+    func notesHistory(_ meetingId: Int64) throws -> [NotesHistoryEntry] {
+        try pool.read { db in
+            guard let meeting = try Meeting.fetchOne(db, key: meetingId), let current = meeting.decodedNotes else { return [] }
+            let rows = try NotesVersion.filter(Column("meeting_id") == meetingId).order(Column("id")).fetchAll(db)
+            var entries: [NotesHistoryEntry] = []
+            for (k, row) in rows.enumerated() {
+                guard let notes = try? JSONDecoder().decode(MeetingNotes.self, from: Data(row.notes.utf8)) else { continue }
+                entries.append(NotesHistoryEntry(versionId: row.id, notes: notes, templateId: row.templateId,
+                                                 origin: k > 0 ? rows[k - 1].reason : nil, time: k > 0 ? rows[k - 1].createdAt : nil))
+            }
+            entries.append(NotesHistoryEntry(versionId: nil, notes: current, templateId: meeting.notesTemplate,
+                                             origin: rows.last?.reason, time: rows.last?.createdAt))
+            return entries.reversed()
+        }
+    }
+
+    /// 改用以前的某一版（R115.3）：目前的存成一版（原因「改用以前的版本」），那一版變成目前的紀錄（不刪，可以再換回來）；
+    /// 會議的範本換成那一版的範本（範本還在的話）。回傳是否換了
+    @discardableResult
+    func useNotesVersion(_ meetingId: Int64, versionId: Int64) throws -> Bool {
+        try pool.write { db in
+            guard let version = try NotesVersion.fetchOne(db, key: versionId), version.meetingId == meetingId,
+                  var m = try Meeting.fetchOne(db, key: meetingId) else { return false }
+            if let old = m.notes {
+                var archived = NotesVersion(meetingId: meetingId, notes: old, reason: String(localized: "改用以前的版本"), templateId: m.notesTemplate)
+                try archived.insert(db)
+            }
+            m.notes = version.notes
+            m.notesTemplate = version.templateId
+            m.notesDraft = 0
+            if let template = version.templateId, try TemplateRecord.fetchOne(db, key: template) != nil { m.templateId = template }
+            if !m.titleLocked, let title = m.decodedNotes?.title.trimmingCharacters(in: .whitespaces), !title.isEmpty { m.title = title }
+            m.updatedAt = Clock.now()
+            try m.update(db)
+            try Self.index(db, meetingId: meetingId, kind: .notes, ref: 0, text: m.decodedNotes?.plainText ?? "")
+            try Self.index(db, meetingId: meetingId, kind: .title, ref: 0, text: m.displayTitle)
+            return true
+        }
+    }
+
+    /// 已經問過的待確認題目（design §88）：版本紀錄（舊到新）和目前紀錄的題目，去掉前後空白、去重複，最多最近的 60 題
+    func askedReviewQuestions(_ meetingId: Int64) throws -> [String] {
+        try pool.read { db in
+            let versions = try NotesVersion.filter(Column("meeting_id") == meetingId).order(Column("id")).fetchAll(db)
+            let current = try Meeting.fetchOne(db, key: meetingId)?.decodedNotes
+            var seen = Set<String>()
+            var asked: [String] = []
+            for notes in versions.compactMap({ try? JSONDecoder().decode(MeetingNotes.self, from: Data($0.notes.utf8)) }) + [current].compactMap({ $0 }) {
+                for item in notes.reviewItems {
+                    let question = item.question.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !question.isEmpty, seen.insert(MeetingNotes.questionKey(question)).inserted { asked.append(question) }
+                }
+            }
+            return Array(asked.suffix(60))
+        }
+    }
+
     /// 復原上一版：成功回傳 true
     func undoNotes(_ meetingId: Int64) throws -> Bool {
         try pool.write { db in try Self.undoNotes(db, meetingId) }
@@ -1067,6 +1315,7 @@ final class AppDatabase: @unchecked Sendable {
         guard let version = try NotesVersion.filter(Column("meeting_id") == meetingId).order(Column("id").desc).fetchOne(db),
               var m = try Meeting.fetchOne(db, key: meetingId) else { return false }
         m.notes = version.notes
+        m.notesTemplate = version.templateId
         m.notesDraft = 0   // 復原的是之前的某一版，不再當草稿自動更新
         if !m.titleLocked, let title = m.decodedNotes?.title, !title.isEmpty { m.title = title }
         m.updatedAt = Clock.now()
@@ -1280,17 +1529,50 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    /// 這條線排隊中的工作，照拿的順序：priority 大的先，一樣的照 id（design §96.1）
+    private static func queued(_ lane: JobLane) -> QueryInterfaceRequest<Job> {
+        let kinds = JobKind.allCases.filter { $0.lane == lane }.map(\.rawValue)
+        return Job.filter(Column("status") == JobStatus.queued.rawValue && kinds.contains(Column("kind")))
+            .order(Column("priority").desc, Column("id"))
+    }
+
     /// 取出下一個排隊的工作，改成 running。模型還沒下載好的語言也照樣轉錄（先用 macOS 內建辨識，design §21.17）
     func claimNext(lane: JobLane) throws -> Job? {
-        let kinds = JobKind.allCases.filter { $0.lane == lane }.map(\.rawValue)
-        return try pool.write { db in
-            guard var job = try Job.filter(Column("status") == JobStatus.queued.rawValue && kinds.contains(Column("kind")))
-                .order(Column("id")).fetchOne(db) else { return nil }
+        try pool.write { db in
+            guard var job = try Self.queued(lane).fetchOne(db) else { return nil }
             job.status = .running
             job.startedAt = Clock.now()
             try job.update(db)
             return job
         }
+    }
+
+    /// 轉錄線排隊中的工作（轉錄、壓縮、重新辨識說話者），照拿的順序（design §96.1）
+    func transcriptionQueue() throws -> [Job] {
+        try pool.read { db in try Self.queued(.transcribe).fetchAll(db) }
+    }
+
+    /// 先轉錄這場（design §96.1、R122）：這幾場會議排隊中的轉錄排到轉錄線最前面，彼此照原本的先後；
+    /// 執行中的不動。回傳挑出的工作 id（新的順序），沒有排隊的轉錄時是空的
+    @discardableResult
+    func prioritizeTranscription(_ meetingIds: [Int64]) throws -> [Int64] {
+        let wanted = Set(meetingIds)
+        return try pool.write { db in
+            let queue = try Self.queued(.transcribe).fetchAll(db)
+            let picked = queue.filter { $0.kind == .transcribe && wanted.contains($0.meetingId) }.compactMap(\.id)
+            guard !picked.isEmpty else { return [] }
+            let top = queue.map(\.priority).max() ?? 0
+            for (i, id) in picked.enumerated() {
+                try db.execute(sql: "UPDATE jobs SET priority = ? WHERE id = ?", arguments: [top + picked.count - i, id])
+            }
+            return picked
+        }
+    }
+
+    /// 執行中的工作改回排隊，排在所有排隊中的工作前面：下次打開先跑它（design §96.1、R122.4）
+    private static func requeue(_ db: Database) throws {
+        let top = try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(priority), 0) FROM jobs WHERE status = 'queued'") ?? 0
+        try db.execute(sql: "UPDATE jobs SET status = 'queued', started_at = NULL, priority = ? WHERE status = 'running'", arguments: [top + 1])
     }
 
     /// errorKind：錯誤的種類（Error.logSummary），回報問題時用，不含內容（design §21.9）
@@ -1316,15 +1598,13 @@ final class AppDatabase: @unchecked Sendable {
             try db.execute(sql: "UPDATE jobs SET crashes = crashes + 1 WHERE status = 'running'")
             try db.execute(sql: "UPDATE jobs SET status = 'failed', error = ?, finished_at = ? WHERE status = 'running' AND crashes >= 2",
                            arguments: [String(localized: "執行這個工作時拾音意外結束了 2 次，已經停止自動重試。可以按「重試」再試一次。"), Clock.now()])
-            try db.execute(sql: "UPDATE jobs SET status = 'queued', started_at = NULL WHERE status = 'running'")
+            try Self.requeue(db)
         }
     }
 
     /// 正常結束拾音時：執行中的工作改回排隊，下次開啟從頭重跑，不算意外結束（design §20.5）
     func releaseRunning() throws {
-        try pool.write { db in
-            try db.execute(sql: "UPDATE jobs SET status = 'queued', started_at = NULL WHERE status = 'running'")
-        }
+        try pool.write { db in try Self.requeue(db) }
     }
 
     /// 取消這場會議所有排隊中、執行中的工作，回傳原本執行中的工作 id
@@ -1374,6 +1654,33 @@ final class AppDatabase: @unchecked Sendable {
         try pool.read { db in try GlossaryTerm.order(Column("id")).fetchAll(db) }
     }
 
+    /// 轉錄排詞彙用的文字（R124、design §98.2）：這場、同資料夾之前最近 5 場、之前最近 10 場（不算垃圾桶）
+    func glossaryContext(_ meetingId: Int64) throws -> GlossaryContext {
+        try pool.read { db in
+            guard let meeting = try Meeting.fetchOne(db, key: meetingId) else { return GlossaryContext() }
+            var context = GlossaryContext(meeting: try Self.glossaryText(db, meeting))
+            let before = "deleted_at IS NULL AND id != ? AND (meeting_date < ? OR (meeting_date = ? AND id < ?))"
+            let arguments: [any DatabaseValueConvertible] = [meetingId, meeting.meetingDate, meeting.meetingDate, meetingId]
+            if let folderId = meeting.folderId {
+                context.folder = try Meeting.fetchAll(db, sql: "SELECT * FROM meetings WHERE \(before) AND folder_id = ? ORDER BY meeting_date DESC, id DESC LIMIT 5",
+                                                      arguments: StatementArguments(arguments + [folderId])).map { try Self.glossaryText(db, $0) }
+            }
+            context.recent = try Meeting.fetchAll(db, sql: "SELECT * FROM meetings WHERE \(before) ORDER BY meeting_date DESC, id DESC LIMIT 10",
+                                                  arguments: StatementArguments(arguments)).map { try Self.glossaryText(db, $0) }
+            return context
+        }
+    }
+
+    /// 一場會議的標題、參加者、筆記、會議紀錄、參考文件和畫面的字、即時和正式的逐字稿
+    private static func glossaryText(_ db: Database, _ meeting: Meeting) throws -> String {
+        var parts = [meeting.displayTitle, meeting.participants, meeting.userNotes, meeting.decodedNotes?.plainText ?? ""]
+        for pages in try String.fetchAll(db, sql: "SELECT pages FROM documents WHERE meeting_id = ? ORDER BY id", arguments: [meeting.id]) {
+            parts += (try? JSONDecoder().decode([String].self, from: Data(pages.utf8))) ?? []
+        }
+        parts += try String.fetchAll(db, sql: "SELECT text FROM segments WHERE meeting_id = ? ORDER BY kind, seq", arguments: [meeting.id])
+        return parts.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
     func addTerm(_ term: String) throws {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -1386,9 +1693,10 @@ final class AppDatabase: @unchecked Sendable {
         _ = try pool.write { db in try GlossaryTerm.deleteOne(db, key: id) }
     }
 
-    /// 一次加好幾個（R94.1）：回傳實際加進去的個數（已經有的跳過，不分大小寫）
+    /// 一次加好幾個（R94.1）：回傳實際加進去的個數（已經有的跳過，不分大小寫）。
+    /// group 不是 nil 時新加的和已經有的詞都放進這一組（R126.4、design §100.1）
     @discardableResult
-    func addTerms(_ terms: [String]) throws -> Int {
+    func addTerms(_ terms: [String], group: Int64? = nil) throws -> Int {
         try pool.write { db in
             var added = 0
             for term in terms {
@@ -1396,17 +1704,23 @@ final class AppDatabase: @unchecked Sendable {
                 guard !trimmed.isEmpty else { continue }
                 try db.execute(sql: "INSERT OR IGNORE INTO glossary (term, created_at) VALUES (?, ?)", arguments: [trimmed, Clock.now()])
                 added += db.changesCount
+                if let group {
+                    try db.execute(sql: "INSERT OR IGNORE INTO glossary_group_terms (group_id, term_id) SELECT ?, id FROM glossary WHERE term = ?",
+                                   arguments: [group, trimmed])
+                }
             }
             return added
         }
     }
 
-    /// 改一個詞（R100）：改成已經有的詞時合併（刪掉這一個）
+    /// 改一個詞（R100）：改成已經有的詞時合併（刪掉這一個，群組關係搬到留下的那個，R126.7）
     func renameTerm(_ id: Int64, to term: String) throws {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         try pool.write { db in
-            if try Int64.fetchOne(db, sql: "SELECT id FROM glossary WHERE term = ? AND id != ?", arguments: [trimmed, id]) != nil {
+            if let other = try Int64.fetchOne(db, sql: "SELECT id FROM glossary WHERE term = ? AND id != ?", arguments: [trimmed, id]) {
+                try db.execute(sql: "INSERT OR IGNORE INTO glossary_group_terms (group_id, term_id) SELECT group_id, ? FROM glossary_group_terms WHERE term_id = ? ORDER BY group_id",
+                               arguments: [other, id])
                 try db.execute(sql: "DELETE FROM glossary WHERE id = ?", arguments: [id])
             } else {
                 try db.execute(sql: "UPDATE glossary SET term = ? WHERE id = ?", arguments: [trimmed, id])
@@ -1417,6 +1731,99 @@ final class AppDatabase: @unchecked Sendable {
     /// 批次刪除（R94.3）
     func deleteTerms(_ ids: [Int64]) throws {
         _ = try pool.write { db in try GlossaryTerm.deleteAll(db, keys: ids) }
+    }
+
+    // MARK: 分享會議（design §99.3、R125）：名單、連結、期限以伺服器為準，這裡只記「這場分享過」
+
+    func recordShare(_ meetingId: Int64, server: String, shareId: String) throws {
+        try pool.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO meeting_shares (meeting_id, server, share_id, created_at) VALUES (?, ?, ?, ?)",
+                           arguments: [meetingId, server, shareId, Clock.now()])
+        }
+    }
+
+    /// 這場在這台伺服器分享過的（新的在前）
+    func shareIds(_ meetingId: Int64, server: String) throws -> [String] {
+        try pool.read { db in
+            try String.fetchAll(db, sql: "SELECT share_id FROM meeting_shares WHERE meeting_id = ? AND server = ? ORDER BY created_at DESC, rowid DESC",
+                                arguments: [meetingId, server])
+        }
+    }
+
+    func forgetShare(server: String, shareId: String) throws {
+        try pool.write { db in try db.execute(sql: "DELETE FROM meeting_shares WHERE server = ? AND share_id = ?", arguments: [server, shareId]) }
+    }
+
+    /// 匯入的分享是誰分享的（顯示用）
+    /// 從這個分享匯入、還不在垃圾桶裡的會議（再匯入時問要不要取代，R125.5）
+    func meetingsFromShare(_ shareId: String) throws -> [Int64] {
+        try pool.read { db in
+            try Int64.fetchAll(db, sql: "SELECT id FROM meetings WHERE shared_id = ? AND deleted_at IS NULL ORDER BY id", arguments: [shareId])
+        }
+    }
+
+    // MARK: 詞彙表的群組（design §100.1、R126）
+
+    func glossaryGroups() throws -> [GlossaryGroup] {
+        try pool.read { db in try GlossaryGroup.order(Column("id")).fetchAll(db) }
+    }
+
+    /// 詞的 id → 它在的群組 id（照群組 id 排）
+    func glossaryMemberships() throws -> [Int64: [Int64]] {
+        try pool.read { db in
+            try Row.fetchAll(db, sql: "SELECT term_id, group_id FROM glossary_group_terms ORDER BY term_id, group_id")
+                .reduce(into: [Int64: [Int64]]()) { $0[$1["term_id"], default: []].append($1["group_id"]) }
+        }
+    }
+
+    /// 轉錄排序用（design §100.2）：每個詞在哪些群組；自己的詞照完全相同的字對，公司的詞沒有群組
+    func glossaryGroups(of terms: [String]) throws -> [[Int64]] {
+        let ids = Dictionary(try glossary().compactMap { t in t.id.map { (t.term, $0) } }, uniquingKeysWith: { a, _ in a })
+        let memberships = try glossaryMemberships()
+        return terms.map { ids[$0].flatMap { memberships[$0] } ?? [] }
+    }
+
+    /// 同名（不分大小寫）的已經有就回傳那一個
+    @discardableResult
+    func createGlossaryGroup(_ name: String) throws -> Int64 {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try pool.write { db in
+            if let id = try Int64.fetchOne(db, sql: "SELECT id FROM glossary_groups WHERE name = ?", arguments: [trimmed]) { return id }
+            try db.execute(sql: "INSERT INTO glossary_groups (name, created_at) VALUES (?, ?)", arguments: [trimmed, Clock.now()])
+            return db.lastInsertedRowID
+        }
+    }
+
+    /// 跟別的群組同名（不分大小寫）時合併進那一組（同 §92.2 的資料夾），回傳留下的 id
+    @discardableResult
+    func renameGlossaryGroup(_ id: Int64, to name: String) throws -> Int64 {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return id }
+        return try pool.write { db in
+            if let other = try Int64.fetchOne(db, sql: "SELECT id FROM glossary_groups WHERE name = ? AND id != ?", arguments: [trimmed, id]) {
+                try db.execute(sql: "INSERT OR IGNORE INTO glossary_group_terms (group_id, term_id) SELECT ?, term_id FROM glossary_group_terms WHERE group_id = ? ORDER BY term_id",
+                               arguments: [other, id])
+                try db.execute(sql: "DELETE FROM glossary_groups WHERE id = ?", arguments: [id])
+                return other
+            }
+            try db.execute(sql: "UPDATE glossary_groups SET name = ? WHERE id = ?", arguments: [trimmed, id])
+            return id
+        }
+    }
+
+    /// 刪掉群組（詞不刪，關係跟著刪）
+    func deleteGlossaryGroup(_ id: Int64) throws {
+        try pool.write { db in try db.execute(sql: "DELETE FROM glossary_groups WHERE id = ?", arguments: [id]) }
+    }
+
+    /// 把詞加進（on）或移出一組
+    func setGroup(_ groupId: Int64, terms: [Int64], on: Bool) throws {
+        try pool.write { db in
+            for term in terms {
+                try db.execute(sql: on ? "INSERT OR IGNORE INTO glossary_group_terms (group_id, term_id) VALUES (?, ?)"
+                                       : "DELETE FROM glossary_group_terms WHERE group_id = ? AND term_id = ?", arguments: [groupId, term])
+            }
+        }
     }
 
     /// 詞彙表建議（design §17.5、R14.5）：從參加者、改過名字的說話者、接受過的校正、中文會議標題裡的英文詞找。

@@ -4,9 +4,9 @@
   "upstream": {
     "remote": "https://github.com/juinwei7/Shiyin.git",
     "base": {
-      "tag": "v5.1.1",
-      "sha": "edbd063",
-      "note": "5.1.2 一般 merge v5.1.1（ef3fbda）；之前：5.0.1 接回上游歷史（dab295f 合 4.8.1、f1fe30b merge v5.0.0）"
+      "tag": "v5.5.0",
+      "sha": "c7b8874d",
+      "note": "5.5.1 用 --merge-base=edbd063 合 v5.5.0（上游第二次重寫歷史，upstream-sync §2.3）；v5.5.1 起上游是 AGPL，只合到 v5.5.0。之前：5.1.2 一般 merge v5.1.1（舊 edbd063，ef3fbda）；5.0.1 接回上游歷史（dab295f 合 4.8.1、f1fe30b merge v5.0.0）"
     },
     "cherryPicked": [
       {
@@ -215,102 +215,107 @@
         },
         {
           "file": "Sources/Shiyin/IO/Package.swift",
-          "line": 99,
+          "line": 101,
           "hook": "try ForkSpeakerTags.writePackage(b.speakerTags, to: dir)"
         },
         {
           "file": "Sources/Shiyin/IO/Package.swift",
-          "line": 168,
+          "line": 180,
           "hook": "try ForkSpeakerTags.readPackage(dir, meetingId: id, db: db)"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
-          "line": 462,
+          "line": 511,
           "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId)"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
-          "line": 535,
+          "line": 584,
           "hook": "if let speaker = old.first(where: { $0.idx == o }), speaker.nameSource != \"default\", speaker.nameSource != \"tag\" {"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
-          "line": 546,
+          "line": 595,
           "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId)"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
-          "line": 579,
+          "line": 631,
           "hook": "let named = Dictionary(old.filter { $0.nameSource != \"default\" && $0.nameSource != \"tag\" }.map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })"
         },
         {
           "file": "Sources/Shiyin/Store/AppDatabase.swift",
-          "line": 383,
+          "line": 422,
           "hook": "ForkMigrations.register(&migrator)"
         },
         {
           "file": "Sources/Shiyin/Store/AppDatabase.swift",
-          "line": 620,
+          "line": 804,
           "hook": "try ForkSpeakerTags.split(db, from: id, to: newId, at: cut)"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 93,
+          "line": 95,
           "hook": "var forkTags = ForkSpeakerTags.DetailState()"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 149,
+          "line": 183,
           "hook": "forkTags.rebuild(segments)"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 661,
+          "line": 780,
           "hook": "loaded.speakerTags = (try? db.speakerTags(id)) ?? []"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1283,
+          "line": 1470,
           "hook": "func speakerEditProblem(_ id: Int64, transcript: Bool = false) -> String? {"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1329,
+          "line": 1516,
           "hook": "if AppSettings.voiceprints, source == \"manual\" || source == \"suggestion\" || source == \"tag\" {"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2033,
-          "hook": "let b = ForkSpeakerTags.attach(b, db: db, meetingId: meetingId)"
+          "line": 2311,
+          "hook": "return ForkSpeakerTags.attach(ExportBundle(meeting: meeting, segments: try db.segments(meetingId),"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2200,
+          "line": 2314,
+          "hook": "screens: try db.screens(meetingId), folderName: folderName(meeting.folderId)), db: db, meetingId: meetingId)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/AppModel.swift",
+          "line": 2572,
           "hook": "if parts.contains(.speakerTags) { updated.speakerTags = (try? db.speakerTags(id)) ?? [] }"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2211,
+          "line": 2583,
           "hook": "if !parts.isDisjoint(with: [.segments, .corrections, .speakerTags]) || !segmentIds.isEmpty { updated.buildIndexes() }"
         },
         {
           "file": "Sources/Shiyin/Store/MeetingEdits.swift",
-          "line": 128,
+          "line": 130,
           "hook": "if firstEdit { try ForkSpeakerTags.snapshot(db, meetingId: id) }"
         },
         {
           "file": "Sources/Shiyin/Store/MeetingEdits.swift",
-          "line": 158,
+          "line": 160,
           "hook": "try ForkSpeakerTags.remap(db, meetingId: id, plan: plan)"
         },
         {
           "file": "Sources/Shiyin/Store/MeetingEdits.swift",
-          "line": 200,
+          "line": 202,
           "hook": "try ForkSpeakerTags.copyForMerge(db, into: id, from: other, plan: plan)"
         },
         {
           "file": "Sources/Shiyin/Store/MeetingEdits.swift",
-          "line": 367,
+          "line": 371,
           "hook": "try ForkSpeakerTags.restore(db, meetingId: id)"
         },
         {
@@ -325,62 +330,62 @@
         },
         {
           "file": "Sources/Shiyin/Store/Voiceprints.swift",
-          "line": 142,
-          "hook": "guard try ForkSpeakerTags.remembersVoice(db, meetingId: meetingId, idx: idx, source: source), let speaker = try SpeakerName.filter(Column(\"meeting_id\") == meetingId && Column(\"idx\") == idx).fetchOne(db),"
+          "line": 143,
+          "hook": "if learn, try ForkSpeakerTags.remembersVoice(db, meetingId: meetingId, idx: idx, source: source) { try Self.storeVoiceprint(db, meetingId: meetingId, idx: idx, personId: personId) }"
         },
         {
           "file": "Sources/Shiyin/Views/MeetingDetailView.swift",
-          "line": 153,
+          "line": 175,
           "hook": "if let chip = ForkSpeakerChip(idx: idx, name: name, detail: detail) { chip } else if detail.speakerSources[idx] == \"voiceprint\" {"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 122,
+          "line": 149,
           "hook": ".forkSpeakerTagBar(detail)"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 160,
+          "line": 187,
           "hook": ".onAppear { model.refreshKnownPeople() }"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 265,
+          "line": 323,
           "hook": "let tagging = AppSettings.diarize, roster = detail.tagRoster"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 279,
-          "hook": "LiveLineRow(line: line, tagged: tagging ? detail.liveTag(start: line.start, end: line.end)?.name : nil, roster: roster, starred: starred.contains(line.id), tagging: tagging).id(line.id)"
+          "line": 345,
+          "hook": "LiveLineRow(line: line, tagged: tagging ? detail.liveTag(start: line.start, end: line.end)?.name : nil, roster: roster, starred: starred.contains(line.id), tagging: tagging, translation: translations[line.id], display: display).id(line.id)"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 287,
+          "line": 354,
           "hook": "if tagging { Color.clear.frame(width: 64 * scale, height: 0) }"
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 452,
+          "line": 563,
           "hook": "tagged: detail.speakerSources[idx] == \"tag\","
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 493,
+          "line": 620,
           "hook": "if let idx = segment.speaker { ForEach(detail.unappliedTags(on: segment.id)) { UnappliedTagLine(tag: $0, idx: idx, detail: detail) } }"
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 699,
+          "line": 857,
           "hook": "var tagged = false"
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 714,
+          "line": 874,
           "hook": "if tagged { ForkTaggedNameNote() } else if automatic {"
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 725,
+          "line": 893,
           "hook": "if automatic || tagged, let onReject {"
         }
       ],
@@ -429,7 +434,7 @@
         "TopicBlock",
         "TopicChips",
         "SectionCopyButton",
-        "FlowLayout",
+        "ForkFlowLayout",
         "ForkSubduedTimeButton",
         "NotesSectionScope",
         "TopicScrollRequest",
@@ -471,22 +476,22 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 219,
+          "line": 259,
           "hook": "fork.selectionChanged()"
         },
         {
           "file": "Sources/Shiyin/Views/NotesTabs.swift",
-          "line": 69,
+          "line": 120,
           "hook": "var symbol = \"•\", symbolColor: Color? = nil"
         },
         {
           "file": "Sources/Shiyin/Views/NotesTabs.swift",
-          "line": 81,
+          "line": 132,
           "hook": "NoteRow(item: item, symbol: symbol, symbolColor: symbolColor, ref: ref, detail: detail)"
         },
         {
           "file": "Sources/Shiyin/Views/NotesTabs.swift",
-          "line": 230,
+          "line": 281,
           "hook": "ForkNotesList(detail: detail, notes: notes, header: { header(notes) }, templateName: templateName)"
         },
         {
@@ -497,21 +502,21 @@
         {
           "file": "Sources/Shiyin/Views/PlayerBar.swift",
           "line": 29,
-          "hook": "onSeek: { seconds in player.seek(to: seconds, play: true) }, onTopic: { ForkTopics.tapped(model, branch: $0) })"
+          "hook": "card: topicCardInfo, onSeek: { seconds in player.seek(to: seconds, play: true) }, onTopic: { ForkTopics.tapped(model, branch: $0) })"
         },
         {
           "file": "Sources/Shiyin/Views/PlayerBar.swift",
-          "line": 67,
+          "line": 59,
           "hook": ".forkTrackTopic(topics, player: player, model: model)"
         },
         {
           "file": "Sources/Shiyin/Views/PlayerBar.swift",
-          "line": 90,
+          "line": 100,
           "hook": "var onTopic: ((Int) -> Void)? = nil"
         },
         {
           "file": "Sources/Shiyin/Views/PlayerBar.swift",
-          "line": 110,
+          "line": 161,
           "hook": "return Button { onSeek(range.start); onTopic?(range.branch) } label: {"
         }
       ],
@@ -596,32 +601,32 @@
         },
         {
           "file": "Sources/Shiyin/Views/IslandView.swift",
-          "line": 221,
+          "line": 239,
           "hook": "IslandButton(title: Brand.short(String(localized: \"打開拾音\")), symbol: \"macwindow\", iconOnly: iconOnly.contains(.open)) {"
         },
         {
           "file": "scripts/build-app.sh",
-          "line": 13,
+          "line": 14,
           "hook": "APP=\"$SCRATCH/app/Meeting Assistant.app\""
         },
         {
           "file": "scripts/build-app.sh",
-          "line": 85,
+          "line": 86,
           "hook": "/usr/bin/python3 scripts/fork/brand.py apply \"$APP\""
         },
         {
           "file": "scripts/build-app.sh",
-          "line": 135,
+          "line": 136,
           "hook": "rm -rf \"$HOME/Applications/Meeting Assistant.app\""
         },
         {
           "file": "scripts/build-app.sh",
-          "line": 136,
+          "line": 137,
           "hook": "cp -R \"$APP\" \"$HOME/Applications/Meeting Assistant.app\""
         },
         {
           "file": "scripts/build-app.sh",
-          "line": 137,
+          "line": 138,
           "hook": "echo \"已安裝：$HOME/Applications/Meeting Assistant.app\""
         },
         {
@@ -701,37 +706,37 @@
       "markers": [
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 117,
+          "line": 120,
           "hook": "private let uidState: LockedValue<String>, currentState = LockedValue<AudioDevices.Device?>(nil)"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 118,
+          "line": 121,
           "hook": "var deviceUID: String { get { uidState.value } set { uidState.value = newValue } }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 119,
-          "hook": "private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
           "line": 122,
+          "hook": "private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }"
+        },
+        {
+          "file": "Sources/Shiyin/Capture/AudioSources.swift",
+          "line": 125,
           "hook": "uidState = LockedValue(deviceUID)"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 273,
+          "line": 346,
           "hook": "private let uidState = LockedValue(\"\"), currentState = LockedValue<AudioDevices.Device?>(nil)"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 274,
+          "line": 347,
           "hook": "var deviceUID: String { get { uidState.value } set { uidState.value = newValue } }"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 275,
+          "line": 348,
           "hook": "private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }"
         }
       ],
@@ -809,37 +814,37 @@
         },
         {
           "file": "Sources/Shiyin/Debug/DebugControl.swift",
-          "line": 30,
+          "line": 37,
           "hook": "if ForkDebug.intercept(args, model: model) { return }"
         },
         {
           "file": "Sources/Shiyin/Debug/DebugControl.swift",
-          "line": 1299,
+          "line": 1714,
           "hook": "ForkDebug.augmentState(&out, model: model)"
         },
         {
           "file": "Sources/Shiyin/Services/Notifier.swift",
-          "line": 189,
+          "line": 204,
           "hook": "if ForkDebugPrompts.quiet { return }"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 276,
+          "line": 322,
           "hook": "let fork = ForkAppState()"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 496,
+          "line": 594,
           "hook": "ForkStartup.install(self)"
         },
         {
           "file": "Sources/Shiyin/Views/MeetingDetailView.swift",
-          "line": 562,
+          "line": 605,
           "hook": "ForkDetailBanners(detail: detail, active: !isRecording && !trashed)"
         },
         {
           "file": "Sources/Shiyin/Views/SettingsView.swift",
-          "line": 1289,
+          "line": 1226,
           "hook": "ForkRecordingSettingsRows()"
         }
       ],
@@ -894,7 +899,7 @@
       "markers": [
         {
           "file": "Sources/Shiyin/Views/SettingsView.swift",
-          "line": 1536,
+          "line": 1486,
           "hook": "ForkBackupSettingsSection()"
         }
       ],
@@ -1011,22 +1016,22 @@
       "markers": [
         {
           "file": "Sources/Shiyin/Store/AppDatabase.swift",
-          "line": 708,
+          "line": 892,
           "hook": "let named = try ForkRetranscribe.named(db, existing, voices: voices, count: speakerCount)"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 140,
+          "line": 174,
           "hook": "ForkVoiceScores.annotate(&self, rows)"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1625,
+          "line": 1871,
           "hook": "if ForkVoiceGuard.holds(self, meetingId: id, idx: idx, name: name, source: source) { return }"
         },
         {
           "file": "Sources/Shiyin/Views/PeopleViews.swift",
-          "line": 62,
+          "line": 71,
           "hook": "ForkPersonVoiceprints(personId: person.id)"
         }
       ],

@@ -34,8 +34,8 @@ public abstract record MeetingStatus
     static string Name(Transcribing t) =>
         t.Stage.Length == 0 || t.Stage == L.T("轉錄") ? L.T("轉錄中") : L.F("%@中", t.Stage);
 
-    /// <summary>在等企業伺服器（R50.5）：不接「中」、不顯示百分比</summary>
-    public static bool IsWaitingForServer(string stage) => stage == L.T("等企業伺服器");
+    /// <summary>在等企業伺服器、拾音雲端（R50.5）：不接「中」、不顯示百分比</summary>
+    public static bool IsWaitingForServer(string stage) => stage == L.T("等企業伺服器") || stage == L.T("等拾音雲端");
 
     public bool IsActive => this is Queued or Transcribing or Summarizing or Recording;
 }
@@ -82,6 +82,8 @@ public sealed class MeetingDetail
     public int? UntranscribedMinutes { get; set; }
     public Dictionary<int, string> Speakers { get; set; } = [];
     public List<Bookmark> Bookmarks { get; set; } = [];
+    /// <summary>麥克風暫停的時段（M§90.2、R116.7）：逐字稿在那段時間的位置插一列</summary>
+    public List<MicPause> MicPauses { get; set; } = [];
     /// <summary>逐字稿校正建議（M§17.4）</summary>
     public List<Correction> Corrections { get; set; } = [];
     /// <summary>會議的參考文件（M§39.1）和照長度分配後每一份用了多少（M§39.3，選單顯示「太長，只用前 N 頁」）</summary>
@@ -104,6 +106,8 @@ public sealed class MeetingDetail
     public Dictionary<int, string> SpeakerSources { get; private set; } = [];
     /// <summary>AI 猜的名字（M§21.5）、聲紋沒把握的（M§21.4、R33）：還是預設名稱的說話者才有</summary>
     public Dictionary<int, SpeakerNaming.Suggestion> SpeakerSuggestions { get; private set; } = [];
+    /// <summary>每位說話者的聲音能不能拿來認人（說話夠長、有聲紋）、要不要拿來認人（M§104.3、R130.1）</summary>
+    public Dictionary<int, SpeakerVoiceState> SpeakerVoice { get; private set; } = [];
     /// <summary>每位說話者最像的幾位認識的人（R33）：「是別人」的選單、待確認的「不是」</summary>
     public Dictionary<int, List<string>> SpeakerCandidates { get; set; } = [];
     /// <summary>「我」是哪一位說話者（M§58.2）：載入時算一次</summary>
@@ -169,15 +173,46 @@ public sealed class MeetingDetail
         return cards;
     }
 
-    /// <summary>待確認的題數：會議紀錄的待確認＋說話者的建議（R33.3）</summary>
-    public int ReviewCount => (Notes?.ReviewItems.Count ?? 0) + SpeakerSuggestions.Count;
+    /// <summary>待確認的題數：會議紀錄的待確認＋說話者的建議（R33.3），不算正在依回答修正的題目（R41.3）</summary>
+    public int ReviewCount => (Notes?.ReviewItems.Count ?? 0) - RevisingReviewItems.Count + SpeakerSuggestions.Count;
     /// <summary>待確認的題目對應到哪一條紀錄（R41.1、M§31.1）：載入時算一次（Windows 每次都整份重讀）</summary>
     public Dictionary<NoteItemRef, List<int>> ReviewLinks { get; private set; } = [];
+    /// <summary>送去依回答修正、整理工具還沒改好的題號（R41.3、M§31.2；GitHub #32）：題目要等改完才從紀錄移除，
+    /// 這段期間待確認不列、不標記、不算題數；工作失敗或取消就再出現</summary>
+    public HashSet<int> RevisingReviewItems { get; private set; } = [];
 
     /// <summary>這一條紀錄對到幾題待確認</summary>
     public int ReviewCountOf(NoteItemRef r) => ReviewLinks.TryGetValue(r, out var list) ? list.Count : 0;
 
-    public void LinkReviewItems() => ReviewLinks = Notes is null ? [] : Model.ReviewLinks.Compute(Notes);
+    /// <summary>畫面上的題號：跳過修正中的題目，待確認和卡片一致</summary>
+    public int ReviewNumber(int index) => index + 1 - RevisingReviewItems.Count(i => i < index);
+
+    /// <summary>載入時算（Windows 每次都整份重讀，最新的工作跟著換）</summary>
+    public void LinkReviewItems()
+    {
+        RevisingReviewItems = [];
+        if (LatestJob is { Kind: JobKind.Revise, Status: JobStatus.Queued or JobStatus.Running } job && Notes is { } notes
+            && JobRunner.Decode<RevisePayload>(job.Payload) is { } payload)
+        {
+            var asked = payload.Answers.Select(a => a.Question).ToHashSet();
+            RevisingReviewItems = Enumerable.Range(0, notes.ReviewItems.Count).Where(i => asked.Contains(notes.ReviewItems[i].Question)).ToHashSet();
+        }
+        var hidden = RevisingReviewItems;
+        ReviewLinks = Notes is null ? [] : Model.ReviewLinks.Compute(Notes)
+            .Select(p => (p.Key, Shown: p.Value.Where(i => !hidden.Contains(i)).ToList()))
+            .Where(p => p.Shown.Count > 0).ToDictionary(p => p.Key, p => p.Shown);
+    }
+
+    /// <summary>看以前的某一版會議紀錄時，畫面用的副本（R115.2、M§89）：紀錄換成那一版，不帶待確認的對應、說話者的建議</summary>
+    public MeetingDetail ShowingNotesVersion(MeetingNotes notes)
+    {
+        var copy = (MeetingDetail)MemberwiseClone();
+        copy.Notes = notes;
+        copy.ReviewLinks = [];
+        copy.RevisingReviewItems = [];
+        copy.SpeakerSuggestions = [];
+        return copy;
+    }
 
     public static MeetingDetail? Load(AppDatabase db, long id)
     {
@@ -185,7 +220,7 @@ public sealed class MeetingDetail
         var detail = new MeetingDetail
         {
             Meeting = meeting, Segments = db.Segments(id), Notes = meeting.DecodedNotes, VersionCount = db.VersionCount(id),
-            LatestJob = db.LatestJob(id), Bookmarks = db.Bookmarks(id), Corrections = db.Corrections(id),
+            LatestJob = db.LatestJob(id), Bookmarks = db.Bookmarks(id), MicPauses = db.MicPauses(id), Corrections = db.Corrections(id),
             SpeakerUndoLabel = db.SpeakerUndoLabel(id),
         };
         var speakers = db.Speakers(id);
@@ -207,6 +242,8 @@ public sealed class MeetingDetail
     {
         Speakers = rows.ToDictionary(r => r.Idx, r => r.Name);
         SpeakerSources = rows.ToDictionary(r => r.Idx, r => r.NameSource);
+        SpeakerVoice = rows.ToDictionary(r => r.Idx,
+            r => new SpeakerVoiceState(r.Embedding is not null && r.SpeechSeconds >= AppDatabase.VoiceprintMinimumSeconds, r.LearnVoice));
         SpeakerSuggestions = rows.Where(r => r.NameSource == "default" && r.SuggestedName is not null)
             .ToDictionary(r => r.Idx, r => new SpeakerNaming.Suggestion(r.Idx, r.SuggestedName!, r.SuggestionReason ?? "", r.SuggestionTime ?? ""));
     }
@@ -264,3 +301,6 @@ public sealed class MeetingDetail
         ? Speakers.TryGetValue(i, out var name) ? name : Meeting.MeetingLanguage.DefaultSpeaker(i)  // l10n-skip
         : null;
 }
+
+/// <summary>一位說話者的聲音能不能、要不要拿來認人（M§104.3、R130.1）：Learnable 說話夠長、有聲紋；Learn 使用者沒說不要（speakers.learn_voice）</summary>
+public readonly record struct SpeakerVoiceState(bool Learnable, bool Learn);

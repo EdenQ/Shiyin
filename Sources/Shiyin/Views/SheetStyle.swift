@@ -65,6 +65,27 @@ struct SheetTextField: View {
     }
 }
 
+/// 小一號的輸入框（帳號的網址、連結的密碼）：做法同 SheetTextField（plain＋外框），提示字才是灰的；secure 是密碼
+struct SheetCompactField: View {
+    let placeholder: String
+    @Binding var text: String
+    var secure = false
+    var onSubmit: () -> Void = {}
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Group {
+            if secure { SecureField(placeholder, text: $text) } else { TextField(placeholder, text: $text) }
+        }
+        .textFieldStyle(.plain)
+        .font(.system(size: 13))
+        .focused($focused)
+        .focusEffectDisabled()
+        .onSubmit(onSubmit)
+        .sheetFieldBox(focused: focused, compact: true)
+    }
+}
+
 /// 就地編輯、頁面裡的輸入框（逐字稿改句子、待確認的回答、提問）用同一種框：`.textFieldStyle(.sheet)`；
 /// compact 是放在清單裡、小一號的
 struct SheetFieldStyle: TextFieldStyle {
@@ -78,6 +99,36 @@ struct SheetFieldStyle: TextFieldStyle {
 extension TextFieldStyle where Self == SheetFieldStyle {
     static var sheet: SheetFieldStyle { SheetFieldStyle() }
     static var sheetCompact: SheetFieldStyle { SheetFieldStyle(compact: true) }
+}
+
+/// 多行的輸入框（範本的說明、指示，design §86）：Return 換行，同一種框（小一號），高度固定、超過的捲動；
+/// 沒有字時左上角灰字的例子
+struct SheetTextEditor: View {
+    let placeholder: String
+    @Binding var text: String
+    var height: CGFloat = 72
+    @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        TextEditor(text: $text)
+            .font(.body)
+            .scrollContentBackground(.hidden)
+            .focused($focused)
+            .focusEffectDisabled()
+            .opacity(isEnabled ? 1 : 0.55)
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    // TextEditor 的字左邊有 5 點的行內距
+                    Text(placeholder).font(.body).foregroundStyle(.tertiary).padding(.leading, 5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(height: height)
+            .sheetFieldBox(focused: focused, compact: true)
+            .accessibilityHint(Text(placeholder))
+    }
 }
 
 private struct FocusedFieldBox<Content: View>: View {

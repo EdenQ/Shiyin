@@ -19,7 +19,12 @@ public static class MeetingPackage
         public static PackageException TooNew(int version) => new(L.F("這個封包是新版拾音匯出的（格式 %lld），請先更新拾音再匯入", version));
     }
 
-    public static void Export(ExportBundle b, string destination, ShiyinPaths paths, string appVersion)
+    /// <summary>
+    /// progress：完成的比例（R120、design-windows §11.53）：錄音一段一段放進 zip（每 1 MB），照寫了多少位元組回報；
+    /// 取消時停下來、刪掉寫到一半的檔案（丟 OperationCanceledException）
+    /// </summary>
+    public static void Export(ExportBundle b, string destination, ShiyinPaths paths, string appVersion,
+        IProgress<double>? progress = null, CancellationToken cancel = default)
     {
         var m = b.Meeting;
         string? audioName = paths.HasAudio(m) ? "audio." + Importer.Extension(m.AudioFile) : null;
@@ -31,12 +36,14 @@ public static class MeetingPackage
                 Add(zip, "manifest.json", PackageJson.Write(new PackageJson.Manifest(PackageJson.FormatVersion, appVersion, Clock.Now(), audioName)));
                 Add(zip, "meeting.json", PackageJson.Write(new PackageJson.MeetingInfo(
                     m.Title, m.TitleLocked, m.MeetingDate, m.Participants, m.SourceFilename, m.DurationSeconds, m.TemplateId, m.UserNotes,
-                    m.Channels, m.Folder, m.Language, b.Notes, m.NotesBy,
+                    m.Channels, b.FolderName, m.Language, b.Notes, m.NotesBy,
                     b.Speakers.Select(s => (s.Key, s.Value)).ToList(), b.Bookmarks.Select(x => (x.Time, x.Label)).ToList())));
                 Add(zip, "transcript.json", PackageJson.Write(b.Segments.Select(s =>
                     new PackageJson.SegmentInfo(s.Start, s.End, s.Text, s.LowConfidence, s.Speaker))));
-                // 錄音已經壓縮過，不再壓
-                if (audioName is not null) zip.CreateEntryFromFile(paths.AudioPath(m), audioName, CompressionLevel.NoCompression);
+                // 錄音已經壓縮過，不再壓；自己一段一段複製，才回報得了進度、取消得了
+                progress?.Report(0.05);
+                if (audioName is not null) CopyIntoZip(zip, paths.AudioPath(m), audioName, progress, cancel);
+                cancel.ThrowIfCancellationRequested();
                 // 參考文件（M§39.5）：原始檔不在了的那份不放（不然匯入時會被當成壞掉的封包）
                 var documents = b.Documents.Where(d => File.Exists(paths.DocumentPath(d))).ToList();
                 if (documents.Count > 0)
@@ -47,13 +54,40 @@ public static class MeetingPackage
                     Add(zip, "documents.json", PackageJson.Write(entries));
                 }
             }
+            cancel.ThrowIfCancellationRequested();
             File.Move(temp, destination, overwrite: true);
+            progress?.Report(1);
         }
         finally
         {
             if (File.Exists(temp)) File.Delete(temp);
         }
     }
+
+    /// <summary>錄音放進 zip（不壓縮）：每 1 MB 回報 5～95%、看一次取消</summary>
+    static void CopyIntoZip(ZipArchive zip, string source, string name, IProgress<double>? progress, CancellationToken cancel)
+    {
+        var entry = zip.CreateEntry(name, CompressionLevel.NoCompression);
+        entry.LastWriteTime = ZipTime(File.GetLastWriteTime(source));
+        using var input = File.OpenRead(source);
+        using var output = entry.Open();
+        var buffer = new byte[1 << 20];
+        long done = 0, total = Math.Max(1, input.Length);
+        int n;
+        while ((n = input.Read(buffer)) > 0)
+        {
+            cancel.ThrowIfCancellationRequested();
+            output.Write(buffer, 0, n);
+            done += n;
+            progress?.Report(0.05 + 0.9 * done / total);
+        }
+    }
+
+    /// <summary>
+    /// zip 記的修改時間只能是 1980～2107 年，超出的設下去會丟例外：換成 1980-01-01（同 .NET 的 CreateEntryFromFile，
+    /// 改成自己複製之前就是這樣）
+    /// </summary>
+    static DateTime ZipTime(DateTime time) => time.Year is < 1980 or > 2107 ? new DateTime(1980, 1, 1, 0, 0, 0) : time;
 
     static void Add(ZipArchive zip, string name, string text)
     {
@@ -62,10 +96,11 @@ public static class MeetingPackage
     }
 
     /// <summary>
-    /// folder：封包沒帶資料夾時放進的資料夾（目前正在看的那個）。在背景執行（M§21.13）。
-    /// 只讀根目錄的這幾個檔案，不解開整個 zip：封包可能來自別人，裡面的路徑可以指到這台電腦上的任何地方
+    /// folder：封包沒帶資料夾時放進的資料夾（目前正在看的那個）；封包帶的是資料夾的名字，用名字找（沒有就建）那個資料夾（R118、M§92.4）。
+    /// 在背景執行（M§21.13）。只讀根目錄的這幾個檔案，不解開整個 zip：封包可能來自別人，裡面的路徑可以指到這台電腦上的任何地方。
+    /// sharedFrom、sharedId：從企業伺服器的分享匯入時的分享者和分享 id（M§99.4），跟會議一起寫進去
     /// </summary>
-    public static Meeting Import(string path, AppDatabase db, ShiyinPaths paths, string folder = "")
+    public static Meeting Import(string path, AppDatabase db, ShiyinPaths paths, long? folder = null, string? sharedFrom = null, string? sharedId = null)
     {
         ZipArchive zip;
         try { zip = ZipFile.OpenRead(path); }
@@ -107,7 +142,8 @@ public static class MeetingPackage
                 Title = info.Title, TitleLocked = info.TitleLocked, MeetingDate = info.MeetingDate, Participants = info.Participants,
                 SourceFilename = info.SourceFilename, DurationSeconds = info.DurationSeconds, NotesBy = info.NotesBy,
                 TemplateId = info.TemplateId, UserNotes = info.UserNotes, Source = "package", Channels = info.Channels,
-                Folder = string.IsNullOrEmpty(info.Folder) ? folder : info.Folder, Language = info.Language ?? "zh",
+                FolderId = string.IsNullOrEmpty(info.Folder) ? folder : db.CreateFolder(info.Folder), Language = info.Language ?? "zh",
+                SharedFrom = sharedFrom, SharedId = sharedId,
             }, audio is null ? null : ImportRules.SafeExtension(audio.Name));
             var id = meeting.Id!.Value;
             try

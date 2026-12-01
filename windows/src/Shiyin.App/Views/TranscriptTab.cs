@@ -20,6 +20,10 @@ public sealed class TranscriptTab
     readonly Grid root = new();
     readonly TextBox search = new() { PlaceholderText = L.T("搜尋逐字稿"), MinWidth = 120 };
     readonly TextBlock matchLabel = Ui.Text("", 12, color: null, wrap: false);
+    /// <summary>上一個、下一個（R111.1、design-windows §11.44）：有搜尋字時才顯示</summary>
+    readonly Button previousMatch = MatchButton("\uE70E", L.T("上一個"), L.T("上一個（Shift+Enter）"));
+    readonly Button nextMatch = MatchButton("\uE70D", L.T("下一個"), L.T("下一個（Enter）"));
+    readonly StackPanel matchButtons = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     readonly ComboBox speakerFilter = new() { Width = 160 };
     /// <summary>原文｜精簡（R96、M§70、design-windows §11.29）：存在設定的 transcriptView</summary>
     readonly SelectorBar viewBar = new();
@@ -32,6 +36,9 @@ public sealed class TranscriptTab
     readonly DispatcherTimer draftTimer = new() { Interval = TimeSpan.FromMilliseconds(800) };
     MeetingDetail? detail;
     List<Segment> visible = [];
+    /// <summary>麥克風暫停的時段（R116.7、M§90.2）：放在哪一段的前面、最後一段的後面；只放在原文（精簡不放，同 Mac）</summary>
+    Dictionary<Segment, List<MicPause>> pausesBefore = new(ReferenceEqualityComparer.Instance);
+    List<MicPause> pausesAfter = [];
     List<long> matches = [];
     int matchCursor;
     int? filter;
@@ -65,6 +72,7 @@ public sealed class TranscriptTab
         {
             if (updating || viewBar.SelectedItem?.Tag is not string code || code == host.Settings.TranscriptView) return;
             host.Settings.Set(AppSettings.TranscriptViewKey, code);
+            Ui.QuietTabs(viewBar);
             if (detail is not null) Rebind();
         };
         root.Children.Add(top);
@@ -89,11 +97,15 @@ public sealed class TranscriptTab
         search.TextChanged += (_, _) => { matchCursor = 0; UpdateMatches(); RefreshRows(); ScrollToMatch(); };
         search.KeyDown += (_, e) =>
         {
-            if (e.Key != Windows.System.VirtualKey.Enter || matches.Count == 0) return;
-            matchCursor = (matchCursor + 1) % matches.Count;
-            UpdateMatchLabel();
-            ScrollToMatch();
+            if (e.Key != Windows.System.VirtualKey.Enter) return;
+            // Shift+Enter 是上一個（R111.2）
+            var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            Step(shift ? -1 : 1);
         };
+        matchButtons.Children.Add(previousMatch);
+        matchButtons.Children.Add(nextMatch);
+        previousMatch.Click += (_, _) => Step(-1);
+        nextMatch.Click += (_, _) => Step(1);
         speakerFilter.SelectionChanged += (_, _) =>
         {
             if (updating || detail is null) return;
@@ -106,6 +118,25 @@ public sealed class TranscriptTab
     }
 
     public void FocusSearch() => search.Focus(FocusState.Programmatic);
+
+    /// <summary>跳到上一個（-1）、下一個（1）符合的段落，到頭繞回（R111.1）；F3、Shift+F3 也走這裡</summary>
+    public void Step(int delta)
+    {
+        if (matches.Count == 0) return;
+        matchCursor = ((matchCursor + delta) % matches.Count + matches.Count) % matches.Count;
+        UpdateMatchLabel();
+        RefreshRows();
+        ScrollToMatch();
+    }
+
+    static Button MatchButton(string glyph, string name, string tooltip)
+    {
+        var b = Ui.Borderless(new Button { Content = new FontIcon { Glyph = glyph, FontSize = 11 }, Padding = new Thickness(6) }, Ui.Secondary);
+        ToolTipService.SetToolTip(b, tooltip);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, name);
+        b.VerticalAlignment = VerticalAlignment.Center;
+        return b;
+    }
 
     /// <summary>文字大小改了（R59）：看得到的那幾段重建；其他的捲到時才建，本來就會用新的大小</summary>
     public void Rescale()
@@ -157,6 +188,7 @@ public sealed class TranscriptTab
         searchRow.ColumnDefinitions.Clear();
         AddToSearchRow(search, new GridLength(1, GridUnitType.Star), 300);
         AddToSearchRow(matchLabel, GridLength.Auto);
+        AddToSearchRow(matchButtons, GridLength.Auto);
         if (detail!.Speakers.Count > 0)
         {
             updating = true;
@@ -173,6 +205,7 @@ public sealed class TranscriptTab
         }
         updating = true;
         foreach (var item in viewBar.Items) if ((string)item.Tag == host.Settings.TranscriptView) viewBar.SelectedItem = item;
+        Ui.QuietTabs(viewBar);   // 同「條列｜心智圖｜人物」的文字按鈕樣子（R128.6）
         updating = false;
         viewBar.IsEnabled = detail.Segments.Count > 0;
         AddToSearchRow(viewBar, GridLength.Auto);
@@ -244,6 +277,9 @@ public sealed class TranscriptTab
         // 精簡：整句都是贅字的那句不顯示（R96.1）
         var segments = CleanShown ? d.Segments.Where(s => s.Id is not long id || !d.CleanLines.TryGetValue(id, out var t) || t.Length > 0).ToList() : d.Segments;
         visible = filter is int f ? segments.Where(s => s.Speaker == f).ToList() : segments;
+        var (before, after) = MicPausePlacement.Place(Clean ? [] : d.MicPauses, [.. visible.Select(s => s.Start)]);
+        pausesBefore = new(before.Select(p => KeyValuePair.Create(visible[p.Key], p.Value)), ReferenceEqualityComparer.Instance);
+        pausesAfter = after;
         UpdateMatches();
         cleanKey = null;
         if (d.Segments.Count == 0)
@@ -327,6 +363,8 @@ public sealed class TranscriptTab
     {
         matchLabel.Foreground = Ui.Secondary;
         matchLabel.Text = search.Text.Trim().Length == 0 ? "" : matches.Count == 0 ? L.T("找不到") : L.F("%lld／%lld 段", Math.Min(matchCursor + 1, matches.Count), matches.Count);
+        previousMatch.Visibility = nextMatch.Visibility = search.Text.Trim().Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        previousMatch.IsEnabled = nextMatch.IsEnabled = matches.Count > 0;
     }
 
     void ScrollToMatch()
@@ -349,7 +387,7 @@ public sealed class TranscriptTab
     /// <summary>一列的內容，加上螢幕閱讀器、UI Automation 讀的名稱（沒設時是資料的型別名稱「Shiyin.Model.Segment」）</summary>
     void Bind(Microsoft.UI.Xaml.Controls.Primitives.SelectorItem container, ContentControl slot, Segment segment)
     {
-        slot.Content = Row(segment);
+        slot.Content = WithPauses(segment, Row(segment));
         var speaker = segment.Speaker is int idx ? detail?.SpeakerName(idx) : null;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(container,
             string.Join(" ", new[] { TimeFormat.String(segment.Start), speaker, DisplayText(segment) }.Where(t => !string.IsNullOrEmpty(t))));
@@ -386,6 +424,19 @@ public sealed class TranscriptTab
 
     // MARK: 一段
 
+    /// <summary>這一段前面（最後一段還有後面）的麥克風暫停（R116.7）：時間欄跟段落對齊</summary>
+    FrameworkElement WithPauses(Segment segment, FrameworkElement row)
+    {
+        var before = pausesBefore.GetValueOrDefault(segment) ?? [];
+        var after = visible.Count > 0 && ReferenceEquals(segment, visible[^1]) ? pausesAfter : [];
+        if (before.Count == 0 && after.Count == 0) return row;
+        var panel = new StackPanel();
+        foreach (var pause in before) panel.Children.Add(MicPauseRow.Make(pause, 58, 14, new Thickness(10, 4, 10, 4)));
+        panel.Children.Add(row);
+        foreach (var pause in after) panel.Children.Add(MicPauseRow.Make(pause, 58, 14, new Thickness(10, 4, 10, 4)));
+        return panel;
+    }
+
     FrameworkElement Row(Segment segment)
     {
         var d = detail!;
@@ -409,7 +460,9 @@ public sealed class TranscriptTab
             grid.BorderBrush = segment.Id == currentId ? Ui.Celadon : Ui.Primary;
             grid.BorderThickness = new Thickness(segment.LowConfidence ? 3 : 2, 2, 2, 2);
         }
-        var time = (FrameworkElement)Ui.Time(TimeFormat.String(segment.Start), host.Player.IsLoaded ? s => host.Player.Seek(s) : null, segment.Start, Ui.C(13));
+        // 正在播放的那一段，時間點用強調色（M§101.2、R127.4）；其他段灰字
+        var time = (FrameworkElement)Ui.Time(TimeFormat.String(segment.Start), host.Player.IsLoaded ? s => host.Player.Seek(s) : null, segment.Start, Ui.C(13),
+            active: segment.Id == currentId);
         time.HorizontalAlignment = HorizontalAlignment.Right;
         // 時間、說話者對齊第一行（同 Mac 的 firstTextBaseline）：預設是上下置中，長的段落、有校正建議時會對不齊
         time.VerticalAlignment = VerticalAlignment.Top;
@@ -454,9 +507,11 @@ public sealed class TranscriptTab
             if (at >= 0) text.TextHighlighters.Add(Highlighter(at, c.Original.Length, Microsoft.UI.ColorHelper.FromArgb(52, 0xB9, 0x7F, 0x06)));
         }
         var q = clean is null ? search.Text.Trim() : "";
+        // 目前跳到的那一段底色深一點（R111.3）
+        var current = segment.Id is long sid && matchCursor < matches.Count && matches[matchCursor] == sid;
         if (q.Length > 0)
             for (var at = segment.Text.IndexOf(q, StringComparison.CurrentCultureIgnoreCase); at >= 0; at = segment.Text.IndexOf(q, at + q.Length, StringComparison.CurrentCultureIgnoreCase))
-                text.TextHighlighters.Add(Highlighter(at, q.Length, Microsoft.UI.ColorHelper.FromArgb(90, 0xB9, 0x7F, 0x06)));
+                text.TextHighlighters.Add(Highlighter(at, q.Length, Microsoft.UI.ColorHelper.FromArgb((byte)(current ? 170 : 90), 0xB9, 0x7F, 0x06)));
         text.DoubleTapped += (_, _) => StartEdit(segment);
         var panel = Ui.Column(4, text);
         foreach (var c in corrections) panel.Children.Add(CorrectionLine(c));
@@ -539,16 +594,31 @@ public sealed class TranscriptTab
         var flyout = new Flyout();
         // 同彈窗的元件（R106.4、design-windows §11.39）：標題粗體、同一種框、圓角按鈕
         var name = Sheet.TextField(d.SpeakerName(idx) ?? "", L.T("例如：小明"));
+        // 「用這段聲音認得他」（R130.1）：顯示的時候上面的說明不寫「記住這個人的聲音」（同 Mac 的 RenameSpeakerForm）
+        var learn = new LearnVoiceToggle(d.SpeakerVoice.TryGetValue(idx, out var voice) ? voice : null);
         void Save()
         {
             flyout.Hide();
-            host.Controller.RenameSpeaker(meeting, idx, name.Text);
+            host.Controller.RenameSpeaker(meeting, idx, name.Text, learnVoice: learn.Value);
         }
         name.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) Save(); };
         var panel = Ui.Column(12, Ui.Text(L.T("說話者名字"), 18, bold: true), name);
         var automatic = d.SpeakerSources.GetValueOrDefault(idx) == "voiceprint";
         if (automatic) panel.Children.Add(Ui.Caption(L.T("這個名字是拾音認出聲音後自動帶入的。不對的話直接改名，或按「不是他」。")));
-        panel.Children.Add(Ui.Caption(L.T("整場逐字稿和之後的會議紀錄都會用這個名字；拾音也會記住這個人的聲音，之後的會議自動帶入。")));
+        var plain = Ui.Caption(L.T("整場逐字稿和之後的會議紀錄都會用這個名字。"));
+        var remember = Ui.Caption(L.T("整場逐字稿和之後的會議紀錄都會用這個名字；拾音也會記住這個人的聲音，之後的會議自動帶入。"));
+        void UpdateLearn()
+        {
+            learn.Update(name.Text);
+            var shown = learn.IsShown(name.Text);
+            plain.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+            remember.Visibility = shown ? Visibility.Collapsed : Visibility.Visible;
+        }
+        name.TextChanged += (_, _) => UpdateLearn();
+        UpdateLearn();
+        panel.Children.Add(plain);
+        panel.Children.Add(remember);
+        panel.Children.Add(learn.View);
         var buttons = Ui.Row(8);
         if (automatic) buttons.Children.Add(Sheet.Pill(L.T("不是他"), click: () => { flyout.Hide(); host.Controller.RejectVoiceprintMatch(meeting, idx); }));
         var others = d.Speakers.Keys.Order().Where(k => k != idx).ToList();

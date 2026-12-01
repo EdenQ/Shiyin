@@ -18,6 +18,7 @@ public sealed class AppSettings
     public const string CompressAudioKey = "compressAudio";
     public const string DiarizeKey = "diarize";
     public const string SplitChannelsKey = "splitChannels";
+    public const string EchoCancellationKey = "echoCancellation";
     public const string CorrectTranscriptKey = "correctTranscript";
     public const string LiveTranscriptionKey = "liveTranscription";
     public const string AutoDetectLanguageKey = "autoDetectLanguage";
@@ -30,6 +31,8 @@ public sealed class AppSettings
     public const string VoiceprintsKey = "voiceprints";
     public const string MeetingDetectionKey = "meetingDetection";
     public const string BookmarkHotKeyKey = "bookmarkHotKey";
+    /// <summary>錄音中 Ctrl+Alt+Shift+M 暫停或繼續錄麥克風（R116.6）：同 Mac 的 micHotKey</summary>
+    public const string MicHotKeyKey = "micHotKey";
     /// <summary>很久沒人說話時提醒，30 分鐘後自動停止（M§35、R48.5）</summary>
     public const string IdleStopKey = "idleStop";
     /// <summary>NVIDIA 顯示卡加速已經自動下載過（R27 R4.6）：只自動一次，使用者刪掉後不再下載</summary>
@@ -58,6 +61,8 @@ public sealed class AppSettings
     public const string AutoStopOnMeetingEndKey = "autoStopOnMeetingEnd";
     /// <summary>逐字稿：original（原文）／clean（精簡，R96、M§70）</summary>
     public const string TranscriptViewKey = "transcriptView";
+    /// <summary>詞彙表的排序（R126.5、M§100.3）：added（加入順序）／recent（最近加入）／alpha（字母順序）</summary>
+    public const string GlossarySortKey = "glossarySort";
     /// <summary>會議列表的排序、分組（R97、M§71、design-windows §11.30）：dateDesc／dateAsc／title／duration、none／month／folder（以前存的 series 讀成不分組）</summary>
     public const string MeetingSortKey = "meetingSort";
     public const string MeetingGroupingKey = "meetingGrouping";
@@ -218,7 +223,7 @@ public sealed class AppSettings
 
     /// <summary>使用者選過的整理工具；沒選過（或不是認得的值）是 null（R35）</summary>
     public LLMProvider? ChosenProvider => LLMProviders.Parse(String(ProviderKey));
-    /// <summary>找這台電腦上的 CLI（先 claude 再 codex）：App 用 WindowsToolLocator 給（快取 30 秒，design-windows §10）；沒給就是找不到</summary>
+    /// <summary>找這台電腦上的 CLI（先 claude、再 codex、最後 agy，R121.3）：App 用 WindowsToolLocator 給（快取 30 秒，design-windows §10）；沒給就是找不到</summary>
     public Func<LLMProvider?> DetectCli { get; set; } = () => null;
     /// <summary>沒選過時自動用找得到的 CLI，都沒有就先不整理（R35.1、M§19.6）</summary>
     public LLMProvider DetectedProvider => DetectCli() ?? LLMProvider.None;
@@ -233,7 +238,7 @@ public sealed class AppSettings
     public Func<string, bool> HasTool { get; set; } = _ => true;
     /// <summary>認證管理員有沒有這個 key（只看有沒有，不讀出來）；沒給當作有</summary>
     public Func<string, bool> HasKey { get; set; } = _ => true;
-    /// <summary>claude、codex 的登入狀態快取（App 的 CliLogin 給）；null 是還沒查或看不出來，當作準備好</summary>
+    /// <summary>claude、codex、agy 的登入狀態快取（App 的 CliLogin 給）；null 是還沒查或看不出來，當作準備好</summary>
     public Func<LLMProvider, bool?> CliLoggedIn { get; set; } = _ => null;
     /// <summary>存或刪 key 的次數（只在記憶體）：整理工具設定的指紋，換了 key 就解除暫停</summary>
     public int KeyGeneration { get; private set; }
@@ -287,8 +292,8 @@ public sealed class AppSettings
             switch (provider)
             {
                 case LLMProvider.None: return new(SummarizerProblemKind.Off, provider);
-                case LLMProvider.Claude or LLMProvider.Codex:
-                    if (!HasTool(provider == LLMProvider.Claude ? "claude" : "codex")) return new(SummarizerProblemKind.NotInstalled, provider);
+                case LLMProvider.Claude or LLMProvider.Codex or LLMProvider.Antigravity:
+                    if (!HasTool(provider.CliName()!)) return new(SummarizerProblemKind.NotInstalled, provider);
                     if (CliLoggedIn(provider) == false) return new(SummarizerProblemKind.NotLoggedIn, provider);
                     break;
                 case LLMProvider.Anthropic or LLMProvider.OpenAI or LLMProvider.Gemini:
@@ -319,6 +324,8 @@ public sealed class AppSettings
     public bool Diarize => Flag(DiarizeKey, true);
     /// <summary>線上會議的麥克風、電腦聲音分開轉錄（M§17.3）；還在評估，設定裡沒有開關</summary>
     public bool SplitChannels => Flag(SplitChannelsKey, false);
+    /// <summary>錄「麥克風＋電腦聲音」的會議，轉錄前消除喇叭的回音（M§97、R123）</summary>
+    public bool EchoCancellation => Flag(EchoCancellationKey, true);
     public bool CorrectTranscript => Flag(CorrectTranscriptKey, true);
     public bool LiveTranscription => Flag(LiveTranscriptionKey, true);
     public bool AutoDetectLanguage => Flag(AutoDetectLanguageKey, true);
@@ -343,10 +350,12 @@ public sealed class AppSettings
     public bool AutoStopOnMeetingEnd => Flag(AutoStopOnMeetingEndKey, true);
     /// <summary>逐字稿顯示原文還是精簡版（R96.1）</summary>
     public string TranscriptView => String(TranscriptViewKey) == "clean" ? "clean" : "original";
+    public string GlossarySort => String(GlossarySortKey) is "recent" or "alpha" ? String(GlossarySortKey)! : "added";
     /// <summary>會議列表的排序、分組（R97.2）：記住；認不得的值用預設</summary>
     public MeetingSort MeetingSort => MeetingSorts.Parse(String(MeetingSortKey)) ?? MeetingSort.DateDesc;
     public MeetingGrouping MeetingGrouping => MeetingGroupings.Parse(String(MeetingGroupingKey)) ?? MeetingGrouping.None;
     public bool BookmarkHotKey => Flag(BookmarkHotKeyKey, true);
+    public bool MicHotKey => Flag(MicHotKeyKey, true);
     public bool IdleStop => Flag(IdleStopKey, true);
     /// <summary>正式轉錄用快速辨識（Mac 的「macOS 內建」，D45）：設定值同 Mac 是 system</summary>
     public bool UseFastTranscriber => String(TranscriptionEngineKey) == "system";

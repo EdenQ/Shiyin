@@ -832,6 +832,19 @@
   }
  ],
  "askAllQuestion": "Redis 和 SendGrid 誰負責？",
+ "glossaryOrderCases": [
+  {"comment": "分層：這場、同資料夾（幾場出現過，多的先）、最近幾場、其他照原本的順序", "terms": ["Redis", "Kubernetes", "拾音", "SendGrid", "Lumio", "AI", "TTL"], "meeting": "今天討論 Lumio 的上線時程", "folder": ["Redis 快取還在測", "Redis 跟 SendGrid 的費用", "kubernetes 部署"], "recent": ["TTL 設 100%", "寄信改用 SendGrid"]},
+  {"comment": "英數字的邊界：前後是標點、空白、中文都算；C++、v3.6 頭尾不是英數字的那一邊不檢查；中文照字比對", "terms": ["AI", "Go", "C++", "v3.6", "拾音", "5G", "😀好"], "meeting": "He said the AI-based plan works. Go 跟 C++、v3.6 版的拾音器；45G 不是 5G。我同意😀好", "folder": [], "recent": []},
+  {"comment": "said 裡的 ai、Google 裡的 go、45G 裡的 5G 不算", "terms": ["AI", "Go", "5G", "C++"], "meeting": "He said Google has 45G and C+++", "folder": [], "recent": []},
+  {"comment": "只轉 ASCII 的大小寫：É、ß、全形字不轉", "terms": ["ÉCOLE", "Straße", "ＡＩ", "REDIS"], "meeting": "école strasse ａｉ redis", "folder": [], "recent": []},
+  {"comment": "沒有文字：順序不變", "terms": ["乙", "甲", "丙"], "meeting": "", "folder": [], "recent": []},
+  {"comment": "同資料夾排過的不再算進最近幾場；同一場出現很多次只算一場", "terms": ["A1", "B2", "C3"], "meeting": "", "folder": ["C3 C3 C3 C3", "x"], "recent": ["B2", "B2 A1", "C3"]},
+  {"comment": "分數一樣照原本的順序", "terms": ["丙", "乙", "甲"], "meeting": "", "folder": ["甲乙丙"], "recent": []},
+  {"comment": "空的詞、比文字長的詞不算出現", "terms": ["", "很長的一個詞彙", "詞"], "meeting": "詞", "folder": ["詞彙"], "recent": []}
+,
+  {"comment": "同一組的詞排在這場出現過的後面、同資料夾的前面（R126.6）", "terms": ["Redis", "Kubernetes", "Lumio", "Grafana", "TTL"], "meeting": "今天看 Lumio", "folder": ["Redis"], "recent": [], "groups": [[1], [2], [2], [2, 3], []]},
+  {"comment": "一個詞在好幾組：碰到任何一組都往前；沒有群組的不受影響", "terms": ["A1", "B2", "C3", "D4"], "meeting": "D4", "folder": [], "recent": ["A1"], "groups": [[1], [1, 2], [], [2]]}
+ ],
  "whisperGlossaries": [
   [],
   [
@@ -1427,6 +1440,33 @@
    "voicedTo": 56.0,
    "loud": 0.05,
    "quiet": 0.002
+  }
+ ],
+ "echoCancelSignal": [
+  {
+   "name": "speaker",
+   "seed": 2027,
+   "seconds": 40,
+   "delay": 1234,
+   "jumpAt": 24,
+   "jump": 600,
+   "gain": 0.6,
+   "taps": [
+    [0, 1.0],
+    [37, -0.4],
+    [113, 0.25],
+    [401, 0.1]
+   ]
+  },
+  {
+   "name": "headphones",
+   "seed": 2028,
+   "seconds": 20,
+   "delay": 0,
+   "jumpAt": 0,
+   "jump": 0,
+   "gain": 0.0,
+   "taps": []
   }
  ],
  "chunkSignal": {
@@ -2042,6 +2082,20 @@
     "jobs"
    ]
   },
+  {"op": "enqueue", "key": "zh", "kind": "transcribe", "comment": "先轉錄這場（design §96）：三場排轉錄、一個壓縮，拿走第一場之後插隊"},
+  {"op": "enqueue", "key": "en", "kind": "transcribe"},
+  {"op": "enqueue", "key": "ja", "kind": "transcribe"},
+  {"op": "enqueue", "key": "en", "kind": "compress"},
+  {"op": "claimNext", "lane": "transcribe", "file": "db/31a-claim.json"},
+  {"op": "prioritizeTranscription", "keys": ["ja"], "file": "db/31b-prioritize.json", "comment": "排在最後的日文排到最前面"},
+  {"op": "transcriptionQueue", "file": "db/31c-queue.json"},
+  {"op": "prioritizeTranscription", "keys": ["en", "ja", "zh"], "file": "db/31d-prioritize.json", "comment": "一次選三場：中文在執行中不動，日文、英文照原本的先後（日文先）"},
+  {"op": "prioritizeTranscription", "keys": ["en"], "file": "db/31e-prioritize.json", "comment": "後按的排到更前面"},
+  {"op": "prioritizeTranscription", "keys": ["zh"], "file": "db/31f-prioritize-running.json", "comment": "執行中的不在排隊裡：空的"},
+  {"op": "requeueRunning", "comment": "執行中的放回排隊，排在最前面"},
+  {"op": "transcriptionQueue", "file": "db/31g-queue.json"},
+  {"op": "claimNext", "lane": "transcribe", "file": "db/31h-claim.json"},
+  {"op": "dumpTables", "file": "db/31i-jobs.json", "tables": ["jobs"]},
   {"op": "enrollVoiceprint", "name": "陳美玲", "embedding": [0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2], "comment": "人物頁（design §60.1）：錄過「我的聲音」的人排第一，還沒有一起開過會議"},
   {"op": "peopleOverview", "file": "db/43-people.json"},
   {"op": "personMeetings", "file": "db/44-person-meetings.json"},
@@ -2105,6 +2159,44 @@
   {"op": "dumpTables", "file": "db/59-edit-split.json", "tables": ["meetings", "segments", "bookmarks", "speakers", "notes_versions", "corrections", "clean_lines", "meeting_edits", "search"]},
   {"op": "restoreEdit", "key": "en", "file": "db/60-unsplit-result.json"},
   {"op": "dumpTables", "file": "db/61-unsplit.json", "tables": ["meetings", "segments", "bookmarks", "speakers", "notes_versions", "corrections", "clean_lines", "meeting_edits", "search"]}
+,
+  {"op": "importFixture", "key": "yue", "comment": "轉錄時詞彙的順序（R124、M§98.5）：日文會議刪掉了、編輯會議分出來的那場在垃圾桶，都不該算"},
+  {"op": "importFixture", "key": "ko"},
+  {"op": "addTerm", "term": "Alice"},
+  {"op": "addTerm", "term": "TTL"},
+  {"op": "addTerm", "term": "還原步驟"},
+  {"op": "addTerm", "term": "롤백"},
+  {"op": "addTerm", "term": "AI"},
+  {"op": "setTrashed", "key": "en", "trashed": true, "comment": "英文會議（Alice 只在這場）移到垃圾桶：不該算"},
+  {"op": "setFolder", "key": "ko", "folder": "專案 A", "comment": "韓文會議移到中文會議的資料夾"},
+  {"op": "appendLiveSegment", "key": "ko", "text": "SendGrid 도 확인해 주세요"},
+  {"op": "transcriptionGlossary", "key": "ko", "file": "db/62-transcription-glossary.json", "comment": "這場（含即時逐字稿）、同資料夾的中文會議、之前的粵語會議（同一天、先建的）"},
+  {"op": "transcriptionGlossary", "key": "yue", "file": "db/63-transcription-glossary.json", "comment": "不在資料夾；韓文會議同一天但比較晚建，不算"},
+  {"op": "transcriptionGlossary", "key": "zh", "file": "db/64-transcription-glossary.json", "comment": "最早的一場：前面沒有會議"}
+,
+  {"op": "createGlossaryGroup", "name": "研發", "file": "db/65-glossary-group.json", "comment": "詞彙表的群組（R126、M§100.1）：像標籤，一個詞可以在好幾組"},
+  {"op": "createGlossaryGroup", "name": "Ops"},
+  {"op": "createGlossaryGroup", "name": "ops", "file": "db/66-glossary-group-same.json", "comment": "同名（不分大小寫）回傳已經有的那一組"},
+  {"op": "createGlossaryGroup", "name": "  產品  "},
+  {"op": "setGlossaryGroup", "group": "研發", "terms": ["Redis", "Kubernetes", "TTL"], "on": true},
+  {"op": "setGlossaryGroup", "group": "Ops", "terms": ["Kubernetes", "Valkey"], "on": true},
+  {"op": "setGlossaryGroup", "group": "研發", "terms": ["TTL"], "on": false},
+  {"op": "addTermsInGroup", "group": "產品", "terms": ["Lumio", "Roadmap", "  Beta  "], "file": "db/67-add-in-group.json", "comment": "已經有的 Lumio 也放進這一組；Roadmap、Beta 是新的"},
+  {"op": "dumpTables", "file": "db/68-glossary-groups.json", "tables": ["glossary", "glossary_groups", "glossary_group_terms"]},
+  {"op": "transcriptionGlossary", "key": "en", "file": "db/69-transcription-glossary-groups.json", "comment": "英文會議講到 Beta、Roadmap（產品組）：同組的 Lumio 往前；Valkey 跟 Kubernetes 同組，但這場沒講到 Kubernetes"},
+  {"op": "renameGlossaryGroup", "group": "Ops", "to": "研發", "file": "db/70-rename-group-merge.json", "comment": "改成已經有的名字：合併進那一組"},
+  {"op": "renameTerm", "from": "Valkey", "to": "Redis", "comment": "詞改名成已經有的詞：群組合在一起"},
+  {"op": "deleteGlossaryGroup", "group": "產品", "comment": "刪群組不刪詞"},
+  {"op": "dumpTables", "file": "db/71-glossary-groups.json", "tables": ["glossary", "glossary_groups", "glossary_group_terms"]},
+  {"op": "learnVoiceprint", "key": "zh", "idx": 2, "name": "陳美玲", "learn": false, "comment": "取名時不勾「用這段聲音認得他」：連到人、不存聲紋、learn_voice = 0（R130.2）"},
+  {"op": "dumpTables", "file": "db/72-learn-voice-off.json", "tables": ["speakers", "voiceprints", "people"]},
+  {"op": "setMeetingVoice", "key": "zh", "person": "王小明", "on": false, "comment": "人物頁「不要用這場的聲音認他」（R130.4）"},
+  {"op": "dumpTables", "file": "db/73-meeting-voice-off.json", "tables": ["speakers", "voiceprints"]},
+  {"op": "setMeetingVoice", "key": "zh", "person": "王小明", "on": true, "comment": "再打開：重新存一份"},
+  {"op": "setMeetingVoice", "key": "zh", "person": "陳美玲", "on": true, "comment": "取名時沒勾的那位，事後打開"},
+  {"op": "dumpTables", "file": "db/74-meeting-voice-on.json", "tables": ["speakers", "voiceprints"]},
+  {"op": "peopleOverview", "file": "db/75-people-voices.json"},
+  {"op": "personMeetings", "file": "db/76-person-meetings-voices.json"}
  ],
  "editPlanCases": [
   {"key": "trim-and-delete", "pieces": [[1, 2, 20], [1, 30, 55]],
@@ -3241,5 +3333,2017 @@
   "yue": [{"at": 20.0, "text": "上線時間表\n11 月 5 號正式上線"}],
   "ko": [{"at": 20.0, "text": "출시 일정\n11월 5일 정식 출시"}]
  },
- "screenPickCounts": [1, 20, 21, 45]
+ "screenPickCounts": [1, 20, 21, 45],
+ "migrateV18": {
+  "comment": "資料夾用 id 辨識（R118、design §92.1）：在 v17 的結構上放這些資料再跑 v18，輸出 db/migrate-v18.json",
+  "folders": [
+   {"name": "專案 A", "created_at": "2026-10-02T09:00:00Z"},
+   {"name": "2026", "created_at": "2026-10-01T09:00:00Z"},
+   {"name": "空的資料夾", "created_at": "2026-10-03T09:00:00Z"}
+  ],
+  "meetings": [
+   {"title": "週會", "folder": "專案 A", "created_at": "2026-10-05T01:00:00Z", "deleted_at": null},
+   {"title": "客戶訪談", "folder": "只在會議", "created_at": "2026-10-06T01:00:00Z", "deleted_at": null},
+   {"title": "沒有資料夾", "folder": "", "created_at": "2026-10-07T01:00:00Z", "deleted_at": null},
+   {"title": "垃圾桶裡的", "folder": "2026", "created_at": "2026-10-08T01:00:00Z", "deleted_at": "2026-11-01T01:00:00Z"},
+   {"title": "大小寫", "folder": "專案 a", "created_at": "2026-10-04T01:00:00Z", "deleted_at": null}
+  ],
+  "folder_rules": [
+   {"folder": "只有條件", "keywords": "[\"站會\"]", "people": "[]", "template_id": null, "created_at": "2026-10-09T01:00:00Z"},
+   {"folder": "專案 A", "keywords": "[]", "people": "[\"王大明\"]", "template_id": "general", "created_at": "2026-10-10T01:00:00Z"}
+  ]
+ },
+ "cloud": {
+  "account": [
+   {
+    "email": "amy@example.com",
+    "name": "Amy",
+    "workspaces": [
+     {
+      "id": "12",
+      "kind": "personal",
+      "name": "Amy",
+      "role": "owner"
+     },
+     {
+      "id": 34,
+      "kind": "team",
+      "name": "設計部",
+      "role": "member"
+     },
+     {
+      "kind": "team",
+      "name": "沒有 id"
+     }
+    ],
+    "workspace": "34",
+    "plan": {
+     "id": "free",
+     "name": "Free"
+    },
+    "usage": {
+     "resetsAt": "2026-12-01T00:00:00+08:00",
+     "transcribeMinutes": {
+      "used": 12,
+      "limit": 60
+     },
+     "summaries": {
+      "used": 3,
+      "limit": null
+     }
+    },
+    "links": {
+     "pricing": "https://cloud.example.com/pricing",
+     "account": "javascript:alert(1)"
+    }
+   },
+   {
+    "email": "bob@example.com",
+    "plan": {
+     "id": "pro"
+    },
+    "usage": {
+     "transcribeMinutes": {
+      "used": -1,
+      "limit": 60
+     },
+     "summaries": {
+      "used": 2.5,
+      "limit": 10
+     }
+    }
+   },
+   {
+    "email": "",
+    "plan": {
+     "id": "free"
+    }
+   },
+   {
+    "name": "沒有信箱"
+   },
+   "不是物件"
+  ],
+  "errors": [
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "quota_exceeded",
+      "message": "這個月的雲端轉錄用完了",
+      "limit": "transcribeMinutes",
+      "used": 60,
+      "max": 60,
+      "resetsAt": "2026-12-01T00:00:00+08:00"
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "quota_exceeded",
+      "message": "用完了",
+      "limit": "transcribeMinutes"
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "quota_exceeded",
+      "message": "用完了",
+      "limit": "summaries"
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "quota_exceeded",
+      "message": "用完了",
+      "limit": "maxMeetingMinutes",
+      "max": 120
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "quota_exceeded",
+      "message": "分享的空間用完了",
+      "limit": "shareGB",
+      "used": 5,
+      "max": 5
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "forbidden",
+      "message": "帳號被停用"
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "workspace_forbidden",
+      "message": "不是成員"
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "password_required",
+      "message": "要密碼"
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "wrong_password",
+      "message": "密碼不對"
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {
+     "error": {
+      "kind": "view_only",
+      "message": "只能看"
+     }
+    }
+   },
+   {
+    "status": 403,
+    "body": {}
+   },
+   {
+    "status": 401,
+    "body": {
+     "error": {
+      "kind": "unauthorized",
+      "message": "要登入"
+     }
+    }
+   },
+   {
+    "status": 404,
+    "body": {
+     "error": {
+      "kind": "not_found",
+      "message": "找不到"
+     }
+    }
+   }
+  ]
+ },
+ "shares": {
+  "create": [
+   {"meeting": {"title": "只能看的週會", "meetingDate": "2026-11-29", "durationSeconds": 600, "language": "zh"}, "contents": {"audio": true, "userNotes": false, "documents": true}, "bytes": 1024, "sha256": "ab", "expiresInDays": 7, "viewOnly": true},
+   {
+    "meeting": {
+     "title": "週會",
+     "meetingDate": "2026-11-20T09:00:00+08:00",
+     "durationSeconds": 3600,
+     "language": "zh"
+    },
+    "contents": {
+     "audio": true,
+     "userNotes": false,
+     "documents": true
+    },
+    "bytes": 123456789,
+    "sha256": "abababababababababababababababababababababababababababababababab",
+    "expiresInDays": 30
+   },
+   {
+    "meeting": {
+     "title": "Planning",
+     "meetingDate": "2026-11-21T14:00:00Z",
+     "language": "en"
+    },
+    "contents": {
+     "audio": false,
+     "userNotes": true,
+     "documents": false
+    },
+    "bytes": 2048,
+    "sha256": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+   }
+  ],
+  "sharing": [
+   {"enabled": true, "publicLinks": true, "maxDays": 30, "maxBytes": 1073741824, "linkAccess": ["team", "password", "public", "weird", 3], "viewOnly": true},
+   {"enabled": true, "publicLinks": false, "linkAccess": [], "viewOnly": false},
+   {
+    "enabled": true,
+    "publicLinks": true,
+    "maxDays": 30,
+    "maxBytes": 2147483648
+   },
+   {
+    "enabled": true
+   },
+   {
+    "enabled": false,
+    "publicLinks": true,
+    "maxDays": 30
+   },
+   {
+    "enabled": "true"
+   },
+   {
+    "enabled": true,
+    "publicLinks": "yes",
+    "maxDays": 0,
+    "maxBytes": -5
+   },
+   {
+    "enabled": true,
+    "maxDays": 7.5,
+    "maxBytes": true
+   },
+   null,
+   "on"
+  ],
+  "detail": [
+   {"id": "a5e7e310b4ea9ff95109b5b46dab6b74", "status": "ready", "version": 2, "meeting": {"title": "週會"}, "contents": {}, "bytes": 10, "recipients": [], "link": {"url": "https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA", "access": "password", "createdAt": "2026-11-29T00:00:00Z"}, "viewOnly": true},
+   {"id": "a5e7e310b4ea9ff95109b5b46dab6b74", "status": "ready", "link": {"url": "https://shiyin.example.com/s/x", "access": "team"}},
+   {
+    "id": "a5e7e310b4ea9ff95109b5b46dab6b74",
+    "status": "ready",
+    "version": 3,
+    "expiresAt": "2026-12-04T05:01:50.971Z",
+    "meeting": {
+     "title": "Lumio 下一版進度",
+     "meetingDate": "2026-11-27",
+     "durationSeconds": 79,
+     "language": "zh"
+    },
+    "contents": {
+     "audio": true,
+     "userNotes": false,
+     "documents": true
+    },
+    "bytes": 234123,
+    "uploading": false,
+    "recipients": [
+     {
+      "email": "bob@example.com",
+      "name": "Bob",
+      "openedAt": "2026-11-27T05:03:00Z",
+      "importedAt": "2026-11-27T05:04:00Z",
+      "importedVersion": 1
+     },
+     {
+      "email": "carol@example.com"
+     },
+     {
+      "name": "沒有信箱"
+     },
+     {
+      "email": ""
+     }
+    ],
+    "link": {
+     "url": "https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA",
+     "access": "company"
+    }
+   },
+   {
+    "id": "b5e7e310b4ea9ff95109b5b46dab6b74",
+    "status": "uploading",
+    "version": "2",
+    "bytes": "many",
+    "uploading": true,
+    "expiresAt": null,
+    "meeting": "週會",
+    "contents": {
+     "audio": "no"
+    },
+    "recipients": "bob@example.com",
+    "link": {
+     "url": "ftp://x/s/1",
+     "access": "company"
+    }
+   },
+   {
+    "id": "c5e7e310b4ea9ff95109b5b46dab6b74",
+    "status": "ready",
+    "version": -1,
+    "bytes": 1.5,
+    "link": {
+     "url": "https://x/s/1",
+     "access": "everyone"
+    },
+    "recipients": [
+     {
+      "email": "p0@example.com"
+     },
+     {
+      "email": "p1@example.com"
+     },
+     {
+      "email": "p2@example.com"
+     },
+     {
+      "email": "p3@example.com"
+     },
+     {
+      "email": "p4@example.com"
+     },
+     {
+      "email": "p5@example.com"
+     },
+     {
+      "email": "p6@example.com"
+     },
+     {
+      "email": "p7@example.com"
+     },
+     {
+      "email": "p8@example.com"
+     },
+     {
+      "email": "p9@example.com"
+     },
+     {
+      "email": "p10@example.com"
+     },
+     {
+      "email": "p11@example.com"
+     },
+     {
+      "email": "p12@example.com"
+     },
+     {
+      "email": "p13@example.com"
+     },
+     {
+      "email": "p14@example.com"
+     },
+     {
+      "email": "p15@example.com"
+     },
+     {
+      "email": "p16@example.com"
+     },
+     {
+      "email": "p17@example.com"
+     },
+     {
+      "email": "p18@example.com"
+     },
+     {
+      "email": "p19@example.com"
+     },
+     {
+      "email": "p20@example.com"
+     },
+     {
+      "email": "p21@example.com"
+     },
+     {
+      "email": "p22@example.com"
+     },
+     {
+      "email": "p23@example.com"
+     },
+     {
+      "email": "p24@example.com"
+     },
+     {
+      "email": "p25@example.com"
+     },
+     {
+      "email": "p26@example.com"
+     },
+     {
+      "email": "p27@example.com"
+     },
+     {
+      "email": "p28@example.com"
+     },
+     {
+      "email": "p29@example.com"
+     },
+     {
+      "email": "p30@example.com"
+     },
+     {
+      "email": "p31@example.com"
+     },
+     {
+      "email": "p32@example.com"
+     },
+     {
+      "email": "p33@example.com"
+     },
+     {
+      "email": "p34@example.com"
+     },
+     {
+      "email": "p35@example.com"
+     },
+     {
+      "email": "p36@example.com"
+     },
+     {
+      "email": "p37@example.com"
+     },
+     {
+      "email": "p38@example.com"
+     },
+     {
+      "email": "p39@example.com"
+     },
+     {
+      "email": "p40@example.com"
+     },
+     {
+      "email": "p41@example.com"
+     },
+     {
+      "email": "p42@example.com"
+     },
+     {
+      "email": "p43@example.com"
+     },
+     {
+      "email": "p44@example.com"
+     },
+     {
+      "email": "p45@example.com"
+     },
+     {
+      "email": "p46@example.com"
+     },
+     {
+      "email": "p47@example.com"
+     },
+     {
+      "email": "p48@example.com"
+     },
+     {
+      "email": "p49@example.com"
+     },
+     {
+      "email": "p50@example.com"
+     },
+     {
+      "email": "p51@example.com"
+     },
+     {
+      "email": "p52@example.com"
+     },
+     {
+      "email": "p53@example.com"
+     },
+     {
+      "email": "p54@example.com"
+     },
+     {
+      "email": "p55@example.com"
+     },
+     {
+      "email": "p56@example.com"
+     },
+     {
+      "email": "p57@example.com"
+     },
+     {
+      "email": "p58@example.com"
+     },
+     {
+      "email": "p59@example.com"
+     },
+     {
+      "email": "p60@example.com"
+     },
+     {
+      "email": "p61@example.com"
+     },
+     {
+      "email": "p62@example.com"
+     },
+     {
+      "email": "p63@example.com"
+     },
+     {
+      "email": "p64@example.com"
+     },
+     {
+      "email": "p65@example.com"
+     },
+     {
+      "email": "p66@example.com"
+     },
+     {
+      "email": "p67@example.com"
+     },
+     {
+      "email": "p68@example.com"
+     },
+     {
+      "email": "p69@example.com"
+     },
+     {
+      "email": "p70@example.com"
+     },
+     {
+      "email": "p71@example.com"
+     },
+     {
+      "email": "p72@example.com"
+     },
+     {
+      "email": "p73@example.com"
+     },
+     {
+      "email": "p74@example.com"
+     },
+     {
+      "email": "p75@example.com"
+     },
+     {
+      "email": "p76@example.com"
+     },
+     {
+      "email": "p77@example.com"
+     },
+     {
+      "email": "p78@example.com"
+     },
+     {
+      "email": "p79@example.com"
+     },
+     {
+      "email": "p80@example.com"
+     },
+     {
+      "email": "p81@example.com"
+     },
+     {
+      "email": "p82@example.com"
+     },
+     {
+      "email": "p83@example.com"
+     },
+     {
+      "email": "p84@example.com"
+     },
+     {
+      "email": "p85@example.com"
+     },
+     {
+      "email": "p86@example.com"
+     },
+     {
+      "email": "p87@example.com"
+     },
+     {
+      "email": "p88@example.com"
+     },
+     {
+      "email": "p89@example.com"
+     },
+     {
+      "email": "p90@example.com"
+     },
+     {
+      "email": "p91@example.com"
+     },
+     {
+      "email": "p92@example.com"
+     },
+     {
+      "email": "p93@example.com"
+     },
+     {
+      "email": "p94@example.com"
+     },
+     {
+      "email": "p95@example.com"
+     },
+     {
+      "email": "p96@example.com"
+     },
+     {
+      "email": "p97@example.com"
+     },
+     {
+      "email": "p98@example.com"
+     },
+     {
+      "email": "p99@example.com"
+     },
+     {
+      "email": "p100@example.com"
+     },
+     {
+      "email": "p101@example.com"
+     },
+     {
+      "email": "p102@example.com"
+     },
+     {
+      "email": "p103@example.com"
+     },
+     {
+      "email": "p104@example.com"
+     },
+     {
+      "email": "p105@example.com"
+     },
+     {
+      "email": "p106@example.com"
+     },
+     {
+      "email": "p107@example.com"
+     },
+     {
+      "email": "p108@example.com"
+     },
+     {
+      "email": "p109@example.com"
+     },
+     {
+      "email": "p110@example.com"
+     },
+     {
+      "email": "p111@example.com"
+     },
+     {
+      "email": "p112@example.com"
+     },
+     {
+      "email": "p113@example.com"
+     },
+     {
+      "email": "p114@example.com"
+     },
+     {
+      "email": "p115@example.com"
+     },
+     {
+      "email": "p116@example.com"
+     },
+     {
+      "email": "p117@example.com"
+     },
+     {
+      "email": "p118@example.com"
+     },
+     {
+      "email": "p119@example.com"
+     },
+     {
+      "email": "p120@example.com"
+     },
+     {
+      "email": "p121@example.com"
+     },
+     {
+      "email": "p122@example.com"
+     },
+     {
+      "email": "p123@example.com"
+     },
+     {
+      "email": "p124@example.com"
+     },
+     {
+      "email": "p125@example.com"
+     },
+     {
+      "email": "p126@example.com"
+     },
+     {
+      "email": "p127@example.com"
+     },
+     {
+      "email": "p128@example.com"
+     },
+     {
+      "email": "p129@example.com"
+     },
+     {
+      "email": "p130@example.com"
+     },
+     {
+      "email": "p131@example.com"
+     },
+     {
+      "email": "p132@example.com"
+     },
+     {
+      "email": "p133@example.com"
+     },
+     {
+      "email": "p134@example.com"
+     },
+     {
+      "email": "p135@example.com"
+     },
+     {
+      "email": "p136@example.com"
+     },
+     {
+      "email": "p137@example.com"
+     },
+     {
+      "email": "p138@example.com"
+     },
+     {
+      "email": "p139@example.com"
+     },
+     {
+      "email": "p140@example.com"
+     },
+     {
+      "email": "p141@example.com"
+     },
+     {
+      "email": "p142@example.com"
+     },
+     {
+      "email": "p143@example.com"
+     },
+     {
+      "email": "p144@example.com"
+     },
+     {
+      "email": "p145@example.com"
+     },
+     {
+      "email": "p146@example.com"
+     },
+     {
+      "email": "p147@example.com"
+     },
+     {
+      "email": "p148@example.com"
+     },
+     {
+      "email": "p149@example.com"
+     },
+     {
+      "email": "p150@example.com"
+     },
+     {
+      "email": "p151@example.com"
+     },
+     {
+      "email": "p152@example.com"
+     },
+     {
+      "email": "p153@example.com"
+     },
+     {
+      "email": "p154@example.com"
+     },
+     {
+      "email": "p155@example.com"
+     },
+     {
+      "email": "p156@example.com"
+     },
+     {
+      "email": "p157@example.com"
+     },
+     {
+      "email": "p158@example.com"
+     },
+     {
+      "email": "p159@example.com"
+     },
+     {
+      "email": "p160@example.com"
+     },
+     {
+      "email": "p161@example.com"
+     },
+     {
+      "email": "p162@example.com"
+     },
+     {
+      "email": "p163@example.com"
+     },
+     {
+      "email": "p164@example.com"
+     },
+     {
+      "email": "p165@example.com"
+     },
+     {
+      "email": "p166@example.com"
+     },
+     {
+      "email": "p167@example.com"
+     },
+     {
+      "email": "p168@example.com"
+     },
+     {
+      "email": "p169@example.com"
+     },
+     {
+      "email": "p170@example.com"
+     },
+     {
+      "email": "p171@example.com"
+     },
+     {
+      "email": "p172@example.com"
+     },
+     {
+      "email": "p173@example.com"
+     },
+     {
+      "email": "p174@example.com"
+     },
+     {
+      "email": "p175@example.com"
+     },
+     {
+      "email": "p176@example.com"
+     },
+     {
+      "email": "p177@example.com"
+     },
+     {
+      "email": "p178@example.com"
+     },
+     {
+      "email": "p179@example.com"
+     },
+     {
+      "email": "p180@example.com"
+     },
+     {
+      "email": "p181@example.com"
+     },
+     {
+      "email": "p182@example.com"
+     },
+     {
+      "email": "p183@example.com"
+     },
+     {
+      "email": "p184@example.com"
+     },
+     {
+      "email": "p185@example.com"
+     },
+     {
+      "email": "p186@example.com"
+     },
+     {
+      "email": "p187@example.com"
+     },
+     {
+      "email": "p188@example.com"
+     },
+     {
+      "email": "p189@example.com"
+     },
+     {
+      "email": "p190@example.com"
+     },
+     {
+      "email": "p191@example.com"
+     },
+     {
+      "email": "p192@example.com"
+     },
+     {
+      "email": "p193@example.com"
+     },
+     {
+      "email": "p194@example.com"
+     },
+     {
+      "email": "p195@example.com"
+     },
+     {
+      "email": "p196@example.com"
+     },
+     {
+      "email": "p197@example.com"
+     },
+     {
+      "email": "p198@example.com"
+     },
+     {
+      "email": "p199@example.com"
+     },
+     {
+      "email": "p200@example.com"
+     },
+     {
+      "email": "p201@example.com"
+     },
+     {
+      "email": "p202@example.com"
+     },
+     {
+      "email": "p203@example.com"
+     },
+     {
+      "email": "p204@example.com"
+     },
+     {
+      "email": "p205@example.com"
+     },
+     {
+      "email": "p206@example.com"
+     },
+     {
+      "email": "p207@example.com"
+     },
+     {
+      "email": "p208@example.com"
+     },
+     {
+      "email": "p209@example.com"
+     },
+     {
+      "email": "p210@example.com"
+     },
+     {
+      "email": "p211@example.com"
+     },
+     {
+      "email": "p212@example.com"
+     },
+     {
+      "email": "p213@example.com"
+     },
+     {
+      "email": "p214@example.com"
+     },
+     {
+      "email": "p215@example.com"
+     },
+     {
+      "email": "p216@example.com"
+     },
+     {
+      "email": "p217@example.com"
+     },
+     {
+      "email": "p218@example.com"
+     },
+     {
+      "email": "p219@example.com"
+     },
+     {
+      "email": "p220@example.com"
+     },
+     {
+      "email": "p221@example.com"
+     },
+     {
+      "email": "p222@example.com"
+     },
+     {
+      "email": "p223@example.com"
+     },
+     {
+      "email": "p224@example.com"
+     },
+     {
+      "email": "p225@example.com"
+     },
+     {
+      "email": "p226@example.com"
+     },
+     {
+      "email": "p227@example.com"
+     },
+     {
+      "email": "p228@example.com"
+     },
+     {
+      "email": "p229@example.com"
+     },
+     {
+      "email": "p230@example.com"
+     },
+     {
+      "email": "p231@example.com"
+     },
+     {
+      "email": "p232@example.com"
+     },
+     {
+      "email": "p233@example.com"
+     },
+     {
+      "email": "p234@example.com"
+     },
+     {
+      "email": "p235@example.com"
+     },
+     {
+      "email": "p236@example.com"
+     },
+     {
+      "email": "p237@example.com"
+     },
+     {
+      "email": "p238@example.com"
+     },
+     {
+      "email": "p239@example.com"
+     },
+     {
+      "email": "p240@example.com"
+     },
+     {
+      "email": "p241@example.com"
+     },
+     {
+      "email": "p242@example.com"
+     },
+     {
+      "email": "p243@example.com"
+     },
+     {
+      "email": "p244@example.com"
+     },
+     {
+      "email": "p245@example.com"
+     },
+     {
+      "email": "p246@example.com"
+     },
+     {
+      "email": "p247@example.com"
+     },
+     {
+      "email": "p248@example.com"
+     },
+     {
+      "email": "p249@example.com"
+     },
+     {
+      "email": "p250@example.com"
+     },
+     {
+      "email": "p251@example.com"
+     },
+     {
+      "email": "p252@example.com"
+     },
+     {
+      "email": "p253@example.com"
+     },
+     {
+      "email": "p254@example.com"
+     },
+     {
+      "email": "p255@example.com"
+     },
+     {
+      "email": "p256@example.com"
+     },
+     {
+      "email": "p257@example.com"
+     },
+     {
+      "email": "p258@example.com"
+     },
+     {
+      "email": "p259@example.com"
+     },
+     {
+      "email": "p260@example.com"
+     },
+     {
+      "email": "p261@example.com"
+     },
+     {
+      "email": "p262@example.com"
+     },
+     {
+      "email": "p263@example.com"
+     },
+     {
+      "email": "p264@example.com"
+     },
+     {
+      "email": "p265@example.com"
+     },
+     {
+      "email": "p266@example.com"
+     },
+     {
+      "email": "p267@example.com"
+     },
+     {
+      "email": "p268@example.com"
+     },
+     {
+      "email": "p269@example.com"
+     },
+     {
+      "email": "p270@example.com"
+     },
+     {
+      "email": "p271@example.com"
+     },
+     {
+      "email": "p272@example.com"
+     },
+     {
+      "email": "p273@example.com"
+     },
+     {
+      "email": "p274@example.com"
+     },
+     {
+      "email": "p275@example.com"
+     },
+     {
+      "email": "p276@example.com"
+     },
+     {
+      "email": "p277@example.com"
+     },
+     {
+      "email": "p278@example.com"
+     },
+     {
+      "email": "p279@example.com"
+     },
+     {
+      "email": "p280@example.com"
+     },
+     {
+      "email": "p281@example.com"
+     },
+     {
+      "email": "p282@example.com"
+     },
+     {
+      "email": "p283@example.com"
+     },
+     {
+      "email": "p284@example.com"
+     },
+     {
+      "email": "p285@example.com"
+     },
+     {
+      "email": "p286@example.com"
+     },
+     {
+      "email": "p287@example.com"
+     },
+     {
+      "email": "p288@example.com"
+     },
+     {
+      "email": "p289@example.com"
+     },
+     {
+      "email": "p290@example.com"
+     },
+     {
+      "email": "p291@example.com"
+     },
+     {
+      "email": "p292@example.com"
+     },
+     {
+      "email": "p293@example.com"
+     },
+     {
+      "email": "p294@example.com"
+     },
+     {
+      "email": "p295@example.com"
+     },
+     {
+      "email": "p296@example.com"
+     },
+     {
+      "email": "p297@example.com"
+     },
+     {
+      "email": "p298@example.com"
+     },
+     {
+      "email": "p299@example.com"
+     },
+     {
+      "email": "p300@example.com"
+     },
+     {
+      "email": "p301@example.com"
+     },
+     {
+      "email": "p302@example.com"
+     },
+     {
+      "email": "p303@example.com"
+     },
+     {
+      "email": "p304@example.com"
+     },
+     {
+      "email": "p305@example.com"
+     },
+     {
+      "email": "p306@example.com"
+     },
+     {
+      "email": "p307@example.com"
+     },
+     {
+      "email": "p308@example.com"
+     },
+     {
+      "email": "p309@example.com"
+     },
+     {
+      "email": "p310@example.com"
+     },
+     {
+      "email": "p311@example.com"
+     },
+     {
+      "email": "p312@example.com"
+     },
+     {
+      "email": "p313@example.com"
+     },
+     {
+      "email": "p314@example.com"
+     },
+     {
+      "email": "p315@example.com"
+     },
+     {
+      "email": "p316@example.com"
+     },
+     {
+      "email": "p317@example.com"
+     },
+     {
+      "email": "p318@example.com"
+     },
+     {
+      "email": "p319@example.com"
+     },
+     {
+      "email": "p320@example.com"
+     },
+     {
+      "email": "p321@example.com"
+     },
+     {
+      "email": "p322@example.com"
+     },
+     {
+      "email": "p323@example.com"
+     },
+     {
+      "email": "p324@example.com"
+     },
+     {
+      "email": "p325@example.com"
+     },
+     {
+      "email": "p326@example.com"
+     },
+     {
+      "email": "p327@example.com"
+     },
+     {
+      "email": "p328@example.com"
+     },
+     {
+      "email": "p329@example.com"
+     },
+     {
+      "email": "p330@example.com"
+     },
+     {
+      "email": "p331@example.com"
+     },
+     {
+      "email": "p332@example.com"
+     },
+     {
+      "email": "p333@example.com"
+     },
+     {
+      "email": "p334@example.com"
+     },
+     {
+      "email": "p335@example.com"
+     },
+     {
+      "email": "p336@example.com"
+     },
+     {
+      "email": "p337@example.com"
+     },
+     {
+      "email": "p338@example.com"
+     },
+     {
+      "email": "p339@example.com"
+     },
+     {
+      "email": "p340@example.com"
+     },
+     {
+      "email": "p341@example.com"
+     },
+     {
+      "email": "p342@example.com"
+     },
+     {
+      "email": "p343@example.com"
+     },
+     {
+      "email": "p344@example.com"
+     },
+     {
+      "email": "p345@example.com"
+     },
+     {
+      "email": "p346@example.com"
+     },
+     {
+      "email": "p347@example.com"
+     },
+     {
+      "email": "p348@example.com"
+     },
+     {
+      "email": "p349@example.com"
+     },
+     {
+      "email": "p350@example.com"
+     },
+     {
+      "email": "p351@example.com"
+     },
+     {
+      "email": "p352@example.com"
+     },
+     {
+      "email": "p353@example.com"
+     },
+     {
+      "email": "p354@example.com"
+     },
+     {
+      "email": "p355@example.com"
+     },
+     {
+      "email": "p356@example.com"
+     },
+     {
+      "email": "p357@example.com"
+     },
+     {
+      "email": "p358@example.com"
+     },
+     {
+      "email": "p359@example.com"
+     },
+     {
+      "email": "p360@example.com"
+     },
+     {
+      "email": "p361@example.com"
+     },
+     {
+      "email": "p362@example.com"
+     },
+     {
+      "email": "p363@example.com"
+     },
+     {
+      "email": "p364@example.com"
+     },
+     {
+      "email": "p365@example.com"
+     },
+     {
+      "email": "p366@example.com"
+     },
+     {
+      "email": "p367@example.com"
+     },
+     {
+      "email": "p368@example.com"
+     },
+     {
+      "email": "p369@example.com"
+     },
+     {
+      "email": "p370@example.com"
+     },
+     {
+      "email": "p371@example.com"
+     },
+     {
+      "email": "p372@example.com"
+     },
+     {
+      "email": "p373@example.com"
+     },
+     {
+      "email": "p374@example.com"
+     },
+     {
+      "email": "p375@example.com"
+     },
+     {
+      "email": "p376@example.com"
+     },
+     {
+      "email": "p377@example.com"
+     },
+     {
+      "email": "p378@example.com"
+     },
+     {
+      "email": "p379@example.com"
+     },
+     {
+      "email": "p380@example.com"
+     },
+     {
+      "email": "p381@example.com"
+     },
+     {
+      "email": "p382@example.com"
+     },
+     {
+      "email": "p383@example.com"
+     },
+     {
+      "email": "p384@example.com"
+     },
+     {
+      "email": "p385@example.com"
+     },
+     {
+      "email": "p386@example.com"
+     },
+     {
+      "email": "p387@example.com"
+     },
+     {
+      "email": "p388@example.com"
+     },
+     {
+      "email": "p389@example.com"
+     },
+     {
+      "email": "p390@example.com"
+     },
+     {
+      "email": "p391@example.com"
+     },
+     {
+      "email": "p392@example.com"
+     },
+     {
+      "email": "p393@example.com"
+     },
+     {
+      "email": "p394@example.com"
+     },
+     {
+      "email": "p395@example.com"
+     },
+     {
+      "email": "p396@example.com"
+     },
+     {
+      "email": "p397@example.com"
+     },
+     {
+      "email": "p398@example.com"
+     },
+     {
+      "email": "p399@example.com"
+     },
+     {
+      "email": "p400@example.com"
+     },
+     {
+      "email": "p401@example.com"
+     },
+     {
+      "email": "p402@example.com"
+     },
+     {
+      "email": "p403@example.com"
+     },
+     {
+      "email": "p404@example.com"
+     },
+     {
+      "email": "p405@example.com"
+     },
+     {
+      "email": "p406@example.com"
+     },
+     {
+      "email": "p407@example.com"
+     },
+     {
+      "email": "p408@example.com"
+     },
+     {
+      "email": "p409@example.com"
+     },
+     {
+      "email": "p410@example.com"
+     },
+     {
+      "email": "p411@example.com"
+     },
+     {
+      "email": "p412@example.com"
+     },
+     {
+      "email": "p413@example.com"
+     },
+     {
+      "email": "p414@example.com"
+     },
+     {
+      "email": "p415@example.com"
+     },
+     {
+      "email": "p416@example.com"
+     },
+     {
+      "email": "p417@example.com"
+     },
+     {
+      "email": "p418@example.com"
+     },
+     {
+      "email": "p419@example.com"
+     },
+     {
+      "email": "p420@example.com"
+     },
+     {
+      "email": "p421@example.com"
+     },
+     {
+      "email": "p422@example.com"
+     },
+     {
+      "email": "p423@example.com"
+     },
+     {
+      "email": "p424@example.com"
+     },
+     {
+      "email": "p425@example.com"
+     },
+     {
+      "email": "p426@example.com"
+     },
+     {
+      "email": "p427@example.com"
+     },
+     {
+      "email": "p428@example.com"
+     },
+     {
+      "email": "p429@example.com"
+     },
+     {
+      "email": "p430@example.com"
+     },
+     {
+      "email": "p431@example.com"
+     },
+     {
+      "email": "p432@example.com"
+     },
+     {
+      "email": "p433@example.com"
+     },
+     {
+      "email": "p434@example.com"
+     },
+     {
+      "email": "p435@example.com"
+     },
+     {
+      "email": "p436@example.com"
+     },
+     {
+      "email": "p437@example.com"
+     },
+     {
+      "email": "p438@example.com"
+     },
+     {
+      "email": "p439@example.com"
+     },
+     {
+      "email": "p440@example.com"
+     },
+     {
+      "email": "p441@example.com"
+     },
+     {
+      "email": "p442@example.com"
+     },
+     {
+      "email": "p443@example.com"
+     },
+     {
+      "email": "p444@example.com"
+     },
+     {
+      "email": "p445@example.com"
+     },
+     {
+      "email": "p446@example.com"
+     },
+     {
+      "email": "p447@example.com"
+     },
+     {
+      "email": "p448@example.com"
+     },
+     {
+      "email": "p449@example.com"
+     },
+     {
+      "email": "p450@example.com"
+     },
+     {
+      "email": "p451@example.com"
+     },
+     {
+      "email": "p452@example.com"
+     },
+     {
+      "email": "p453@example.com"
+     },
+     {
+      "email": "p454@example.com"
+     },
+     {
+      "email": "p455@example.com"
+     },
+     {
+      "email": "p456@example.com"
+     },
+     {
+      "email": "p457@example.com"
+     },
+     {
+      "email": "p458@example.com"
+     },
+     {
+      "email": "p459@example.com"
+     },
+     {
+      "email": "p460@example.com"
+     },
+     {
+      "email": "p461@example.com"
+     },
+     {
+      "email": "p462@example.com"
+     },
+     {
+      "email": "p463@example.com"
+     },
+     {
+      "email": "p464@example.com"
+     },
+     {
+      "email": "p465@example.com"
+     },
+     {
+      "email": "p466@example.com"
+     },
+     {
+      "email": "p467@example.com"
+     },
+     {
+      "email": "p468@example.com"
+     },
+     {
+      "email": "p469@example.com"
+     },
+     {
+      "email": "p470@example.com"
+     },
+     {
+      "email": "p471@example.com"
+     },
+     {
+      "email": "p472@example.com"
+     },
+     {
+      "email": "p473@example.com"
+     },
+     {
+      "email": "p474@example.com"
+     },
+     {
+      "email": "p475@example.com"
+     },
+     {
+      "email": "p476@example.com"
+     },
+     {
+      "email": "p477@example.com"
+     },
+     {
+      "email": "p478@example.com"
+     },
+     {
+      "email": "p479@example.com"
+     },
+     {
+      "email": "p480@example.com"
+     },
+     {
+      "email": "p481@example.com"
+     },
+     {
+      "email": "p482@example.com"
+     },
+     {
+      "email": "p483@example.com"
+     },
+     {
+      "email": "p484@example.com"
+     },
+     {
+      "email": "p485@example.com"
+     },
+     {
+      "email": "p486@example.com"
+     },
+     {
+      "email": "p487@example.com"
+     },
+     {
+      "email": "p488@example.com"
+     },
+     {
+      "email": "p489@example.com"
+     },
+     {
+      "email": "p490@example.com"
+     },
+     {
+      "email": "p491@example.com"
+     },
+     {
+      "email": "p492@example.com"
+     },
+     {
+      "email": "p493@example.com"
+     },
+     {
+      "email": "p494@example.com"
+     },
+     {
+      "email": "p495@example.com"
+     },
+     {
+      "email": "p496@example.com"
+     },
+     {
+      "email": "p497@example.com"
+     },
+     {
+      "email": "p498@example.com"
+     },
+     {
+      "email": "p499@example.com"
+     },
+     {
+      "email": "p500@example.com"
+     },
+     {
+      "email": "p501@example.com"
+     },
+     {
+      "email": "p502@example.com"
+     }
+    ]
+   },
+   {
+    "id": "d5e7e310b4ea9ff95109b5b46dab6b74",
+    "status": "deleted"
+   },
+   {
+    "status": "ready"
+   },
+   []
+  ],
+  "sharedWithMe": [
+   {"shares": [{"id": "a5e7e310b4ea9ff95109b5b46dab6b74", "from": {"email": "amy@example.com"}, "meeting": {"title": "只能看"}, "contents": {}, "bytes": 5, "version": 1, "updatedAt": "2026-11-29T00:00:00Z", "viewOnly": true}]},
+   {
+    "shares": [
+     {
+      "id": "a5e7e310b4ea9ff95109b5b46dab6b74",
+      "from": {
+       "email": "amy@example.com",
+       "name": "Amy"
+      },
+      "meeting": {
+       "title": "週會",
+       "meetingDate": "2026-11-20",
+       "durationSeconds": 3600,
+       "language": "zh"
+      },
+      "contents": {
+       "audio": true,
+       "userNotes": true,
+       "documents": false
+      },
+      "bytes": 5000,
+      "version": 2,
+      "updatedAt": "2026-11-27T05:10:00Z",
+      "expiresAt": "2026-12-04T05:01:50Z",
+      "importedVersion": 1
+     },
+     {
+      "id": "b5e7e310b4ea9ff95109b5b46dab6b74",
+      "from": {
+       "email": "amy@example.com"
+      },
+      "meeting": {
+       "title": "",
+       "meetingDate": "2026-11-21",
+       "language": "en"
+      },
+      "version": 1,
+      "updatedAt": "2026-11-27T05:00:00Z",
+      "importedVersion": 1
+     },
+     {
+      "id": "c5e7e310b4ea9ff95109b5b46dab6b74",
+      "from": {
+       "email": "amy@example.com",
+       "name": ""
+      },
+      "version": "x",
+      "importedVersion": null
+     },
+     {
+      "id": "d5e7e310b4ea9ff95109b5b46dab6b74",
+      "from": {
+       "name": "沒有信箱"
+      }
+     },
+     {
+      "from": {
+       "email": "amy@example.com"
+      }
+     },
+     "壞掉的一列"
+    ]
+   },
+   {
+    "shares": "none"
+   },
+   {}
+  ],
+  "summary": [
+   {"from": {"email": "amy@example.com", "name": "Amy"}, "meeting": {"title": "週會"}, "contents": {}, "bytes": 10, "version": 1, "viewOnly": true},
+   {
+    "from": {
+     "email": "amy@example.com",
+     "name": "Amy"
+    },
+    "meeting": {
+     "title": "週會",
+     "meetingDate": "2026-11-20",
+     "durationSeconds": 3600,
+     "language": "zh"
+    },
+    "contents": {
+     "audio": false
+    },
+    "bytes": 5000,
+    "version": 2,
+    "expiresAt": null
+   },
+   {
+    "from": {
+     "email": ""
+    },
+    "meeting": {
+     "title": "週會"
+    }
+   },
+   {
+    "meeting": {
+     "title": "週會"
+    }
+   }
+  ],
+  "links": [
+   "shiyin://share?server=https://shiyin.example.com&id=A5E7E310B4EA9FF95109B5B46DAB6B74&t=bcnu09ilcvISEpiTA8jtIA",
+   "shiyin://share?server=https%3A%2F%2Fshiyin.example.com%2F&id=a5e7e310b4ea9ff95109b5b46dab6b74",
+   "shiyin://share?server=https://shiyin.example.com&id=a5e7e310b4ea9ff95109b5b46dab6b74&t=",
+   "shiyin://share?server=http://evil.example.com&id=a5e7e310b4ea9ff95109b5b46dab6b74",
+   "shiyin://share?server=https://shiyin.example.com&id=a5e7e310",
+   "shiyin://share?server=https://shiyin.example.com&id=g5e7e310b4ea9ff95109b5b46dab6b74",
+   "shiyin://share?id=a5e7e310b4ea9ff95109b5b46dab6b74",
+   "shiyin://join?server=https://shiyin.example.com&id=a5e7e310b4ea9ff95109b5b46dab6b74",
+   "SHIYIN://SHARE?server=https://shiyin.example.com&id=a5e7e310b4ea9ff95109b5b46dab6b74"
+  ],
+  "pastedLinks": [
+   "https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA",
+   "https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA/",
+   "王小明分享了「週會」給你：https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA。",
+   "（https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA）",
+   "連結 (https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA).",
+   "https://shiyin.example.com/shares/A5E7E310B4EA9FF95109B5B46DAB6B74",
+   "https://shiyin.example.com/shiyin/s/bcnu09ilcvISEpiTA8jtIA?utm=line#top",
+   "HTTPS://Shiyin.Example.COM:443/S/bcnu09ilcvISEpiTA8jtIA",
+   "https://shiyin.example.com:8443/s/bcnu09ilcvISEpiTA8jtIA",
+   "看這個 https://example.com/other 或 https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA",
+   "shiyin://share?server=https%3A%2F%2Fshiyin.example.com&id=a5e7e310b4ea9ff95109b5b46dab6b74&t=bcnu09ilcvISEpiTA8jtIA",
+   "http://evil.example.com/s/bcnu09ilcvISEpiTA8jtIA",
+   "https://user:pw@shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA",
+   "https://shiyin.example.com/s/short",
+   "https://shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA/package",
+   "https://shiyin.example.com/shares/a5e7e310",
+   "https://shiyin.example.com/",
+   "shiyin.example.com/s/bcnu09ilcvISEpiTA8jtIA",
+   "週會的錄音在這裡",
+   ""
+  ]
+ }
 }

@@ -33,8 +33,21 @@ struct OnboardingView: View {
     /// startStep：DEBUG 的 preview 指令直接打開某一步（design §19.5）
     init(startStep: Int = 0) { _step = State(initialValue: startStep) }
 
-    /// 三步（R44.6、design §33.4、D111）：權限（開頭是原本歡迎頁的三句話）、整理工具（先問平常用哪個 AI）、開始（模型在背景下載）
-    private let titles = [String(localized: "歡迎使用拾音"), String(localized: "整理工具"), String(localized: "準備好了")]
+    /// 三步（R44.6、design §33.4、D111）：權限（開頭是原本歡迎頁的三句話）、整理工具（先問平常用哪個 AI）、開始（模型在背景下載）；
+    /// 整理工具前一步「帳號」（R136.3、R136.8、design §109.3）：拾音雲端還沒開放時也有，雲端那一格停用
+    private enum Page { case welcome, account, providers, done }
+    private let pages: [Page] = [.welcome, .account, .providers, .done]
+    private var titles: [String] {
+        pages.map {
+            switch $0 {
+            case .welcome: String(localized: "歡迎使用拾音")
+            case .account: String(localized: "帳號")
+            case .providers: String(localized: "整理工具")
+            case .done: String(localized: "準備好了")
+            }
+        }
+    }
+    @State private var signIn = AccountSignIn()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -47,10 +60,11 @@ struct OnboardingView: View {
             Text(titles[step]).font(.songti(28))
                 .padding(.bottom, 12)
             Group {
-                switch step {
-                case 0: permissions
-                case 1: providers
-                default: done
+                switch pages[min(step, pages.count - 1)] {
+                case .welcome: permissions
+                case .account: account
+                case .providers: providers
+                case .done: done
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -88,6 +102,14 @@ struct OnboardingView: View {
         }
     }
 
+    /// 帳號（R136.3）：拾音雲端、公司的伺服器、只用這台電腦三個一樣大
+    private var account: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("要不要登入？之後可以在「設定 → 帳號」改。").foregroundStyle(.secondary)
+            AccountChooser(mode: .onboarding, signIn: signIn) { step += 1 }
+        }
+    }
+
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 18) {
             // 原歡迎頁的重點，三行（R44.6）
@@ -121,7 +143,7 @@ struct OnboardingView: View {
             }
             // 「錄製系統音訊」不放按鈕（畫面檢視 O-2）：macOS 的清單要等拾音第一次錄電腦聲音之後才會出現拾音
             HStack(alignment: .top, spacing: 14) {
-                Image(systemName: "speaker.wave.2").font(.title2).foregroundStyle(Color.celadon).frame(width: 30)
+                Image(systemName: "speaker.wave.2").font(.title2).foregroundStyle(.secondary).frame(width: 30)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("錄製系統音訊").font(.headline)
                     Text("錄線上會議對方的聲音用。第一次選「麥克風＋電腦聲音」錄音時 macOS 會詢問，按允許就好。")
@@ -134,7 +156,7 @@ struct OnboardingView: View {
     private func permissionRow(icon: String, title: String, detail: String, status: String?,
                                buttonTitle: String = String(localized: "允許"), action: @escaping () -> Void) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon).font(.title2).foregroundStyle(Color.celadon).frame(width: 30)
+            Image(systemName: icon).font(.title2).foregroundStyle(.secondary).frame(width: 30)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -154,21 +176,18 @@ struct OnboardingView: View {
     /// 選了不等於設定好（R45.2）：準備好才寫進設定，寫進去時測一次
     private var providers: some View {
         _ = toolRecheck
-        let claude = Paths.findTool("claude"), codex = Paths.findTool("codex")
-        let usualValue = usual ?? guessedUsual(claude: claude, codex: codex)
-        let list = options(for: usualValue, claude: claude, codex: codex)
+        let claude = Paths.findTool("claude"), codex = Paths.findTool("codex"), agy = Paths.findTool("agy")
+        let usualValue = usual ?? guessedUsual(claude: claude, codex: codex, agy: agy)
+        let list = options(for: usualValue, claude: claude, codex: codex, agy: agy)
         let shown = pending ?? shownProvider(in: list)
         return VStack(alignment: .leading, spacing: 14) {
             Text("會議紀錄要用哪個 AI 整理？之後可以在設定裡更改。").foregroundStyle(.secondary)
-            Picker("你平常用哪個 AI？", selection: Binding(get: { usualValue }, set: { pick($0, claude: claude, codex: codex) })) {
-                Text("Claude").tag("claude")
-                Text("ChatGPT").tag("chatgpt")
-                Text("Gemini").tag("gemini")
-                Text("其他").tag("other")
-                Text("先不用").tag("none")
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            // 登入了拾音雲端、雲端有提供整理：排第一個（R136.6）
+            QuietSegmentedPicker(name: String(localized: "你平常用哪個 AI？"),
+                                 options: (cloudLLM ? [("cloud", String(localized: "拾音雲端"))] : [])
+                                    + [("claude", "Claude"), ("chatgpt", "ChatGPT"), ("gemini", "Gemini"),
+                                       ("other", String(localized: "其他")), ("none", String(localized: "先不用"))],
+                                 selection: Binding(get: { usualValue }, set: { pick($0, claude: claude, codex: codex, agy: agy) }))
             // 只有 Claude 桌面版：說明怎麼裝 Claude Code（R56.2）
             if usualValue == "claude" && claude == nil && DesktopApps.hasClaude {
                 ClaudeCodeInstallHint {
@@ -214,8 +233,8 @@ struct OnboardingView: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let url = provider.apiKeyURL { Link("取得 API key", destination: url) }
-        } else if provider == .claude || provider == .codex {
-            let name = provider == .codex ? "Codex" : "Claude Code"
+        } else if provider.isCLI {
+            let name = provider.cliProductName
             if state == .checkingLogin {
                 Text("檢查登入狀態…").foregroundStyle(.secondary)
             } else if state == .notLoggedIn {
@@ -246,11 +265,15 @@ struct OnboardingView: View {
     private struct ProviderOption { var provider: LLMProvider; var title: String; var cost: String }
 
     /// 還沒選第一段時：照目前的整理工具推回去（有 claude CLI 就是 Claude…），沒有就「先不用」
-    private func guessedUsual(claude: URL?, codex: URL?) -> String {
-        switch LLMProvider(rawValue: storedProvider) ?? (claude != nil ? .claude : codex != nil ? .codex : .none) {
+    /// 登入了拾音雲端、雲端有提供整理
+    private var cloudLLM: Bool { EnterpriseServer.shared.kind == .cloud && EnterpriseServer.shared.account?.llm == true }
+
+    private func guessedUsual(claude: URL?, codex: URL?, agy: URL?) -> String {
+        if cloudLLM && (storedProvider.isEmpty || storedProvider == LLMProvider.enterprise.rawValue) { return "cloud" }
+        switch LLMProvider(rawValue: storedProvider) ?? (claude != nil ? .claude : codex != nil ? .codex : agy != nil ? .antigravity : .none) {
         case .claude, .anthropic: return "claude"
         case .codex, .openai: return "chatgpt"
-        case .gemini: return "gemini"
+        case .antigravity, .gemini: return "gemini"
         case .openaiCompatible, .enterprise: return "other"
         case .none: return "none"
         }
@@ -264,9 +287,9 @@ struct OnboardingView: View {
     }
 
     /// 選了第一段：只篩第二段的選項，第一個選項當作選了（不直接寫設定，R45.2）
-    private func pick(_ value: String, claude: URL?, codex: URL?) {
+    private func pick(_ value: String, claude: URL?, codex: URL?, agy: URL?) {
         usual = value
-        choose(options(for: value, claude: claude, codex: codex).first?.provider)
+        choose(options(for: value, claude: claude, codex: codex, agy: agy).first?.provider)
     }
 
     private func choose(_ provider: LLMProvider?) {
@@ -282,7 +305,7 @@ struct OnboardingView: View {
         switch provider {
         case .none:
             storedProvider = LLMProvider.none.rawValue
-        case .claude, .codex:
+        case .claude, .codex, .antigravity:
             setup = .checkingLogin
             let status = await CLILogin.refresh(provider)
             guard pending == provider else { return }
@@ -330,10 +353,12 @@ struct OnboardingView: View {
         else if keyError == nil && pending == nil { choose(provider) }
     }
 
-    private func options(for usual: String, claude: URL?, codex: URL?) -> [ProviderOption] {
+    private func options(for usual: String, claude: URL?, codex: URL?, agy: URL?) -> [ProviderOption] {
         let subscription = String(localized: "用你的訂閱，不另外收費")
         let api = String(localized: "要 API key，依用量計費，一小時的會議通常不到台幣 10 元（2026-10 估）")
         switch usual {
+        case "cloud":
+            return [.init(provider: .enterprise, title: String(localized: "拾音雲端"), cost: String(localized: "不用自己的 API key，扣方案的整理次數"))]
         case "claude":
             var list: [ProviderOption] = []
             if claude != nil { list.append(.init(provider: .claude, title: String(localized: "Claude Code（這台 Mac 已經裝了 claude CLI）"), cost: subscription)) }
@@ -350,10 +375,17 @@ struct OnboardingView: View {
             list.append(.init(provider: .openai, title: String(localized: "OpenAI API"), cost: api))
             return list
         case "gemini":
-            return [.init(provider: .gemini, title: String(localized: "Gemini API"), cost: api)]
+            // 裝了 agy 就排在 Gemini API 前面（R121.2）
+            var list: [ProviderOption] = []
+            if agy != nil {
+                list.append(.init(provider: .antigravity, title: String(localized: "Antigravity（這台 Mac 已經裝了 agy CLI）"),
+                                  cost: String(localized: "用你的 Google 帳號，不另外收費（每週有用量額度）")))
+            }
+            list.append(.init(provider: .gemini, title: String(localized: "Gemini API"), cost: api))
+            return list
         case "other":
             // 登入了企業伺服器、伺服器有提供整理：排第一個（R51.1）
-            let enterprise: [ProviderOption] = EnterpriseServer.shared.account?.llm == true
+            let enterprise: [ProviderOption] = EnterpriseServer.shared.kind == .company && EnterpriseServer.shared.account?.llm == true
                 ? [.init(provider: .enterprise, title: String(localized: "企業伺服器（\(EnterpriseServer.shared.account?.serverName ?? "")）"),
                          cost: String(localized: "公司提供，不用自己的 key"))] : []
             return enterprise + [.init(provider: .openaiCompatible, title: String(localized: "OpenAI 相容 API"), cost: String(localized: "Groq、OpenRouter、Ollama、LM Studio；網址和 key 到設定填"))]
@@ -368,7 +400,8 @@ struct OnboardingView: View {
                 .fixedSize(horizontal: false, vertical: true)
             // 模型在背景下載的狀態，一行（R44.6）
             if AppSettings.usesEnterpriseTranscription {
-                Label("正式轉錄用企業伺服器（\(EnterpriseServer.shared.account?.serverName ?? "")），這台 Mac 不用下載轉錄模型。", systemImage: "checkmark.circle.fill")
+                Label(EnterpriseServer.named(String(localized: "正式轉錄用企業伺服器（\(EnterpriseServer.shared.account?.serverName ?? "")），這台 Mac 不用下載轉錄模型。"),
+                                             cloud: String(localized: "正式轉錄用拾音雲端，這台 Mac 不用下載轉錄模型。")), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(Color.celadon).fixedSize(horizontal: false, vertical: true)
             } else if !AppSettings.useSystemTranscriber {
                 let state = model.models.combinedState(primaryModel)
@@ -389,6 +422,8 @@ struct OnboardingView: View {
 
     private func finish() {
         hasCompletedOnboarding = true
+        // 引導裡已經有帳號那一步：之後不用再跳舊用戶的彈窗（R136.4；雲端開放後沒看過的再跳一次，R136.8）
+        AppModel.markAccountPrompt()
         hasSeenGuide = true
         model.refreshEnvironment()
         openWindow(id: "guide")

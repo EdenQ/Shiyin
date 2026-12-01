@@ -44,7 +44,10 @@ Meeting Assistant is a fork of [Shiyin 拾音](https://github.com/juinwei7/Shiyi
 
 ![Mind map](../docs/images/en/mindmap.png)
 
-![Transcript and speakers](../docs/images/en/transcript.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/images/en/transcript-dark.png">
+  <img src="../docs/images/en/transcript.png" alt="Transcript and speakers">
+</picture>
 
 <sub>The demo recording in the transcript screenshot is from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (ES2004a, CC BY 4.0).</sub>
 

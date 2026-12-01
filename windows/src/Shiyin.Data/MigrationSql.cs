@@ -277,4 +277,92 @@ static class MigrationSql
 
     /// <summary>會議中的畫面（R109、M§83.1）：有錄音時間的文件</summary>
     public const string V16 = "ALTER TABLE documents ADD COLUMN at REAL";
+
+    /// <summary>版本紀錄記下用的範本（R115、M§89）</summary>
+    public static readonly string[] V17 = ["ALTER TABLE meetings ADD COLUMN notes_template TEXT", "ALTER TABLE notes_versions ADD COLUMN template_id TEXT"];
+
+    /// <summary>
+    /// 資料夾用 id 辨識（R118、M§92.1、D200）：folders 有自己的 id，會議、條件記 folder_id，meetings.folder 整欄拿掉。
+    /// id 的順序兩平台一樣：先資料夾表，再會議用到的、條件的（照建立時間、名字）。ALTER TABLE … DROP COLUMN 要 SQLite 3.35 以上
+    /// </summary>
+    public const string V18 = """
+        ALTER TABLE folders RENAME TO folders_old;
+        ALTER TABLE folder_rules RENAME TO folder_rules_old;
+        CREATE TABLE folders (
+          id         INTEGER PRIMARY KEY AUTOINCREMENT,
+          name       TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL
+        );
+        -- id 的順序要兩平台一樣：先資料夾表，再會議用到的、條件的（照建立時間、名字）；用 NOT IN 跳過已經有的（INSERT OR IGNORE 會把 id 用掉，留下空號）
+        INSERT INTO folders (name, created_at) SELECT name, created_at FROM folders_old ORDER BY created_at, name;
+        INSERT INTO folders (name, created_at)
+          SELECT folder, MIN(created_at) FROM meetings WHERE folder <> '' AND folder NOT IN (SELECT name FROM folders)
+          GROUP BY folder ORDER BY MIN(created_at), folder;
+        INSERT INTO folders (name, created_at)
+          SELECT folder, created_at FROM folder_rules_old WHERE folder NOT IN (SELECT name FROM folders) ORDER BY created_at, folder;
+        CREATE TABLE folder_rules (
+          folder_id   INTEGER PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
+          keywords    TEXT NOT NULL DEFAULT '[]',
+          people      TEXT NOT NULL DEFAULT '[]',
+          template_id TEXT,
+          series_id   INTEGER REFERENCES series(id) ON DELETE SET NULL,
+          created_at  TEXT NOT NULL
+        );
+        INSERT INTO folder_rules (folder_id, keywords, people, template_id, series_id, created_at)
+          SELECT f.id, r.keywords, r.people, r.template_id, r.series_id, r.created_at FROM folder_rules_old r JOIN folders f ON f.name = r.folder;
+        ALTER TABLE meetings ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL;
+        UPDATE meetings SET folder_id = (SELECT id FROM folders WHERE name = meetings.folder) WHERE folder <> '';
+        ALTER TABLE meetings DROP COLUMN folder;
+        DROP TABLE folders_old;
+        DROP TABLE folder_rules_old;
+        CREATE INDEX meetings_folder ON meetings(folder_id);
+        """;
+
+    /// <summary>先轉錄這場（R122、M§96.1、D205）：排隊的順序，大的先、一樣的照 id（同 Mac 的 AppDatabase.jobPrioritySQL）</summary>
+    public const string V19 = "ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0";
+
+    /// <summary>詞彙表的群組（R126、M§100.1、D213）：像標籤，一個詞可以在好幾組（同 Mac 的 AppDatabase.glossaryGroupsSQL）</summary>
+    public const string V20 = """
+        CREATE TABLE glossary_groups (
+          id         INTEGER PRIMARY KEY AUTOINCREMENT,
+          name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE glossary_group_terms (
+          group_id INTEGER NOT NULL REFERENCES glossary_groups(id) ON DELETE CASCADE,
+          term_id  INTEGER NOT NULL REFERENCES glossary(id) ON DELETE CASCADE,
+          PRIMARY KEY (group_id, term_id)
+        );
+        CREATE INDEX glossary_group_terms_term ON glossary_group_terms(term_id);
+        """;
+
+    /// <summary>透過企業伺服器分享會議（R125、M§99.3、D212）：匯入的分享是誰分享的、這場分享過的 id（同 Mac 的 AppDatabase.meetingSharesSQL）</summary>
+    public const string V21 = """
+        ALTER TABLE meetings ADD COLUMN shared_from TEXT;
+        CREATE TABLE meeting_shares (
+          meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+          server     TEXT NOT NULL,
+          share_id   TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (server, share_id)
+        );
+        CREATE INDEX meeting_shares_meeting ON meeting_shares(meeting_id);
+        """;
+
+    /// <summary>v22（M§99.3、R125.5）：匯入的是哪一個分享，再匯入時找之前那份；同 Mac 的 sharedIdSQL</summary>
+    public const string V22 = "ALTER TABLE meetings ADD COLUMN shared_id TEXT;";
+
+    /// <summary>v23（M§104.1、R130.2）：0 是使用者說不要用這場這位說話者的聲音認人；同 Mac 的 learnVoiceSQL</summary>
+    public const string V23 = "ALTER TABLE speakers ADD COLUMN learn_voice INTEGER NOT NULL DEFAULT 1;";
+
+    /// <summary>v24（M§90.2、R116.7）：麥克風暫停的時段，逐字稿標示用；同 Mac 的 micPausesSQL</summary>
+    public const string V24 = """
+        CREATE TABLE mic_pauses (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+            start      REAL NOT NULL,
+            end        REAL NOT NULL
+        );
+        CREATE INDEX mic_pauses_meeting ON mic_pauses(meeting_id);
+        """;
 }

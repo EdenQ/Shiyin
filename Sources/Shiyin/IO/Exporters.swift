@@ -15,6 +15,8 @@ struct ExportBundle {
     var speakerTags: [SpeakerTag] = []   // MA-FORK(F2)：.shiyin 封包帶錄音中的標記（F2.8）
     /// 會議中的畫面（design §83.6）：匯出的會議紀錄最後一節、逐字稿插在時間點、封包
     var screens: [MeetingDocument] = []
+    /// 會議所在資料夾的名字（R118：封包對外照舊寫名字）；不在資料夾是空字串
+    var folderName: String = ""
 
     func speakerName(_ idx: Int?) -> String? { idx.map { speakers[$0] ?? text.speaker($0) } }
 
@@ -88,20 +90,27 @@ enum ExportError: LocalizedError {
 // MARK: - 逐字稿（R7.2）
 
 enum TranscriptExporter {
-    /// screenFolder：md 旁邊放畫面的資料夾（design §83.6）；nil 時不放畫面（跟以前一字不差）
-    static func text(_ b: ExportBundle, format: String, times: Bool, speakers: Bool, screenFolder: String? = nil) -> String {
+    /// screenFolder：md 旁邊放畫面的資料夾（design §83.6）；nil 時不放畫面（跟以前一字不差）。
+    /// translations：附上翻譯（R132.10、design §106.7，原文 → 譯文）：每段後面一行譯文，字幕檔是雙語字幕；nil 時跟以前一字不差
+    static func text(_ b: ExportBundle, format: String, times: Bool, speakers: Bool, screenFolder: String? = nil,
+                     translations: [String: String]? = nil) -> String {
+        /// 這一段的文字後面接譯文（換行接在 separator 後面；md 用行尾兩個空白強制換行）
+        func withTranslation(_ text: String, _ s: Segment, separator: String = "\n") -> String {
+            guard let translated = translations?[s.text], !translated.isEmpty else { return text }
+            return text + separator + translated
+        }
         switch format {
         case "srt":
             return b.segments.enumerated().map { i, s in
-                "\(i + 1)\n\(TimeFormat.subtitle(s.start, separator: ",")) --> \(TimeFormat.subtitle(max(s.end, s.start + 0.5), separator: ","))\n\(line(b, s, times: false, speakers: speakers))\n"
+                "\(i + 1)\n\(TimeFormat.subtitle(s.start, separator: ",")) --> \(TimeFormat.subtitle(max(s.end, s.start + 0.5), separator: ","))\n\(withTranslation(line(b, s, times: false, speakers: speakers), s))\n"
             }.joined(separator: "\n")
         case "vtt":
             return "WEBVTT\n\n" + b.segments.map { s in
-                "\(TimeFormat.subtitle(s.start, separator: ".")) --> \(TimeFormat.subtitle(max(s.end, s.start + 0.5), separator: "."))\n\(line(b, s, times: false, speakers: speakers))\n"
+                "\(TimeFormat.subtitle(s.start, separator: ".")) --> \(TimeFormat.subtitle(max(s.end, s.start + 0.5), separator: "."))\n\(withTranslation(line(b, s, times: false, speakers: speakers), s))\n"
             }.joined(separator: "\n")
         case "md":
             let x = b.text
-            var blocks = b.segments.map { line(b, $0, times: times, speakers: speakers, markdown: true) }
+            var blocks = b.segments.map { withTranslation(line(b, $0, times: times, speakers: speakers, markdown: true), $0, separator: "  \n") }
             if let screenFolder, !b.screens.isEmpty {
                 blocks = interleave(blocks, starts: b.segments.map(\.start), b.screens) { index, screen in
                     "![\(TimeFormat.string(screen.at ?? 0))](\(markdownPath(screenFolder, ScreenExport.fileNames(b.screens)[index])))"
@@ -110,7 +119,7 @@ enum TranscriptExporter {
             return "# \(b.meeting.displayTitle)\(x.transcriptSuffix)\n\n- \(x.date)\(x.colon)\(x.dateLine(b.meeting.meetingDate))\n\n"
                 + blocks.joined(separator: "\n\n") + "\n"
         default:
-            return b.segments.map { line(b, $0, times: times, speakers: speakers) }.joined(separator: "\n") + "\n"
+            return b.segments.map { withTranslation(line(b, $0, times: times, speakers: speakers), $0) }.joined(separator: "\n") + "\n"
         }
     }
 
@@ -121,13 +130,16 @@ enum TranscriptExporter {
         return prefix + s.text
     }
 
-    /// screens：畫面在時間點放一段位置標記（design §83.6），簡繁轉換之後才換成圖片
-    static func html(_ b: ExportBundle, times: Bool, speakers: Bool, screens: Bool = false) -> String {
+    /// screens：畫面在時間點放一段位置標記（design §83.6），簡繁轉換之後才換成圖片。
+    /// translations：每段後面一段灰色、小一號的譯文（R132.10）；nil 時跟以前一字不差
+    static func html(_ b: ExportBundle, times: Bool, speakers: Bool, screens: Bool = false, translations: [String: String]? = nil) -> String {
         var paragraphs = b.segments.map { s -> String in
             var prefix = ""
             if times { prefix += "<span class=\"time\">\(TimeFormat.string(s.start))</span> " }
             if speakers, let name = b.speakerName(s.speaker) { prefix += "<b>\(HTML.escape(name))</b>\(b.text.colon)" }
-            return "<p>\(prefix)\(HTML.escape(s.text))</p>"
+            let paragraph = "<p>\(prefix)\(HTML.escape(s.text))</p>"
+            guard let translated = translations?[s.text], !translated.isEmpty else { return paragraph }
+            return paragraph + "\n<p style=\"color:#666666;font-size:90%\">\(HTML.escape(translated))</p>"
         }
         if screens && !b.screens.isEmpty {
             paragraphs = interleave(paragraphs, starts: b.segments.map(\.start), b.screens) { index, screen in
@@ -450,28 +462,84 @@ enum HTML {
     }
 }
 
+// MARK: - 先寫暫存檔、成功才換掉（R120.2）
+
+/// 錄音、封包先寫到同一個資料夾的隱藏暫存檔，寫完才換掉目的地：取消、失敗時，存檔時選了取代的原本那份照樣在（design §94）
+enum ExportFile {
+    static func temporary(for url: URL) -> URL {
+        url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.deletingPathExtension().lastPathComponent)-\(UUID().uuidString.prefix(8)).\(url.pathExtension)")
+    }
+
+    static func replacing(_ url: URL, write: (URL) async throws -> Void) async throws {
+        let temp = temporary(for: url)
+        do {
+            try await write(temp)
+            try Task.checkCancellation()
+            try finish(temp, to: url)
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
+    }
+
+    static func replacing(_ url: URL, write: (URL) throws -> Void) throws {
+        let temp = temporary(for: url)
+        do {
+            try write(temp)
+            try finish(temp, to: url)
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
+    }
+
+    private static func finish(_ temp: URL, to url: URL) throws {
+        if FileManager.default.fileExists(atPath: url.path) {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+        } else {
+            try FileManager.default.moveItem(at: temp, to: url)
+        }
+    }
+}
+
 // MARK: - 錄音（R7.1）
 
 enum AudioExporter {
-    static func export(_ b: ExportBundle, format: String, to url: URL) async throws {
+    /// progress：完成的比例 0～1（R120、design §94）；同格式直接複製時不回報
+    static func export(_ b: ExportBundle, format: String, to url: URL, progress: ((Double) -> Void)? = nil) async throws {
         guard b.meeting.hasAudio else { throw ExportError.noAudio }
         let source = b.meeting.audioURL
-        try? FileManager.default.removeItem(at: url)
+        try Task.checkCancellation()
         // 「麥克風＋電腦聲音」的錄音（design §49.1、R73.2）：m4a 兩個聲道混在一起、wav 混成單聲道，原檔是同一種格式也要重新轉
         let both = b.meeting.channels == "both"
         let asset = AVURLAsset(url: source)
         let mix = format == "m4a" && both ? await ChannelMix.audioMix(for: asset) : nil
-        if format == source.pathExtension.lowercased() && !both {
-            try FileManager.default.copyItem(at: source, to: url)
-        } else if format == "m4a" {
-            guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A)
-            else { throw ExportError.failed(String(localized: "無法建立轉檔")) }
-            session.audioMix = mix
-            try await session.export(to: url, as: .m4a)
-        } else {
-            // wav：解碼成 16 kHz 單聲道（轉錄用的格式，音質足夠聽清楚人聲）
-            let samples = try await AudioDecoder.decode(source)
-            try AudioDecoder.writeWAV(samples, to: url)
+        try await ExportFile.replacing(url) { url in
+            if format == source.pathExtension.lowercased() && !both {
+                try FileManager.default.copyItem(at: source, to: url)
+            } else if format == "m4a" {
+                guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A)
+                else { throw ExportError.failed(String(localized: "無法建立轉檔")) }
+                session.audioMix = mix
+                // 進度跟轉檔同時跑（design §94）；轉檔本身會跟著 Task 取消
+                let watcher = progress.map { report in
+                    Task {
+                        for await state in session.states(updateInterval: 0.2) {
+                            if case .exporting(let p) = state { report(p.fractionCompleted) }
+                        }
+                    }
+                }
+                defer { watcher?.cancel() }
+                try await session.export(to: url, as: .m4a)
+                progress?(1)
+            } else {
+                // wav：解碼成 16 kHz 單聲道（轉錄用的格式，音質足夠聽清楚人聲）
+                // 進度：解碼 0～70%、寫檔 70～100%（design §94）
+                let samples = try await AudioDecoder.decode(source, progress: progress.map { p in { p($0 * 0.7) } })
+                try AudioDecoder.writeWAV(samples, to: url, progress: progress.map { p in { p(0.7 + $0 * 0.3) } })
+                progress?(1)
+            }
         }
     }
 }

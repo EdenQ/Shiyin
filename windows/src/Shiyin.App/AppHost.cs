@@ -6,6 +6,7 @@ using Shiyin.Data;
 using Shiyin.LLM;
 using Shiyin.Localization;
 using Shiyin.Model;
+using Shiyin.Notes;
 using Shiyin.Platform;
 using Shiyin.Services;
 using Shiyin.Services.Capture;
@@ -56,6 +57,8 @@ public sealed class AppHost
 
     /// <summary>熱鍵、通知、偵測會議要開主視窗、提醒時呼叫（App 設定）</summary>
     public Action<long?>? ShowMain { get; set; }
+    /// <summary>打開「與我分享」的那一場（點了分享的通知，R125.5）</summary>
+    public Action<string>? ShowShared { get; set; }
     /// <summary>打開那場會議的逐字稿、從這個秒數開始（本地 MCP 的會議連結，M§44.5）</summary>
     public Action<long, double>? ShowMeetingAt { get; set; }
     public Action<MeetingDetector.Prompt>? ShowMeetingPrompt { get; set; }
@@ -85,6 +88,9 @@ public sealed class AppHost
         Db = new AppDatabase(Paths.Database, Paths.Backups, Paths.Documents);
         // 拿掉定期會議（D177）：migration v14 換成資料夾的定期會議，側欄展開、排序的鍵跟著換（同 Mac 的 replaceSeriesKeys）
         if (Db.MigratedSeries.Count > 0) SidebarCollapse.ReplaceSeriesKeys(Settings, Db.MigratedSeries);
+        // 資料夾改用 id（R118、M§92.1）：migration v18 之後側欄展開、排序、收合的鍵從名字換成 id（同 Mac 的 replaceFolderKeys）；
+        // 同一次升級跑了 v14 時，上一行換出來的 folder:名稱 也在這裡換掉
+        if (Db.MigratedFolders.Count > 0) SidebarCollapse.ReplaceFolderKeys(Settings, Db.MigratedFolders);
         Models = new ModelStore(Paths.Models, Http);
         // 顯示卡加速：NVIDIA 用官方的 CUDA 版（R27 R4.6）、AMD 用拾音的 Vulkan 版（R4.7）、只有 Intel 時也用 Vulkan 版但先檢查（R4.8），都只有 x64。
         // DEBUG 的 --set debugNvidia=YES、--set debugAmd=YES、--set debugIntel=YES 當作有那張顯示卡（虛擬機測自動下載）
@@ -99,7 +105,7 @@ public sealed class AppHost
         var children = new ChildProcesses();
         var runner = new ProcessRunner { OnStarted = children.Add };
         Processes = runner;
-        // 找 claude、codex：DEBUG 加 --set debugNoCli=YES 當成沒有安裝（M§19.6）；
+        // 找 claude、codex、agy：DEBUG 加 --set debugNoCli=YES 當成沒有安裝（M§19.6）；
         // debugOnlyDesktopCli、debugCodexApp、debugClaudeDesktop 測桌面版（R55、R56，M§37.4）
         Locator = new WindowsToolLocator
         {
@@ -118,7 +124,13 @@ public sealed class AppHost
             DebugUnreachable = Debug && Settings.Flag("debugEnterpriseUnreachable", false),
             // 公司詞彙表（R53）存在 SHIYIN_HOME
             Glossary = new CompanyGlossary(Path.Combine(Paths.Home, "enterprise-glossary.json")),
+            // DEBUG 的 --set cloudServerURL=<網址>：打開拾音雲端、接本機的假伺服器（M§109.6、design-windows §11.67）
+            CloudDebugUrl = Debug && Settings.String(CloudService.DebugUrlKey) is { Length: > 0 } cloudUrl ? EnterpriseServer.Normalized(cloudUrl, allowLocalHttp: true) : null,
         };
+        // 錯誤訊息、整理工具的名稱照登入的是哪一種寫（R136.9）
+        ServerNames.IsCloud = () => Enterprise.IsCloud;
+        // DEBUG 的 --set debugToday=2026-11-29：固定提問的「今天」（驗證日期範圍，M§111，同 Mac 的 -debugToday）
+        if (Debug && Settings.String("debugToday") is { } fixedToday && DateText.Date(fixedToday) is not null) AskPrompt.Today = () => fixedToday;
         Llm = new LLMClient(Keys, Tools, runner, Http) { CompatibleBaseUrl = () => Settings.CompatibleBaseUrl, Enterprise = Enterprise };
         Settings.EnterpriseSignedIn = () => Enterprise.IsSignedIn;
         Settings.EnterpriseHasModels = () => Enterprise.Account?.Llm == true;
@@ -150,7 +162,10 @@ public sealed class AppHost
             if (double.TryParse(Settings.String("stopTimerCountdownSeconds"), System.Globalization.CultureInfo.InvariantCulture, out var stopCountdown) && stopCountdown > 0)
                 Recorder.StopCountdownSeconds = stopCountdown;
         }
-        Controller = new AppController(Db, Settings, Paths, Models, Runner, Recorder, Decoder, new ExportPlatform(this), Version) { Usage = Usage, Ocr = new WindowsOcr(), AudioEditor = new MediaFoundationAudioEditor() };
+        Controller = new AppController(Db, Settings, Paths, Models, Runner, Recorder, Decoder, new ExportPlatform(this), Version)
+        {
+            Usage = Usage, Ocr = new WindowsOcr(), AudioEditor = new MediaFoundationAudioEditor(), Enterprise = Enterprise,
+        };
         Detector = new MeetingDetector(new ConsentStoreMicrophoneUsage(), Settings) { IsRecording = () => Recorder.IsRecording };
         // 會議結束的倒數（R95）：時間到時停止錄音，通知「會議結束，已自動停止錄音」（內文是會議標題，停止前先拿）
         MeetingEnd = new MeetingEndCountdown(() => Recorder.IsRecording ? Recorder.MeetingId : null, () => Detector.MeetingAppActive, id =>
@@ -179,8 +194,8 @@ public sealed class AppHost
     }
 
     /// <summary>
-    /// 瀏覽器登入完回到拾音（shiyin://auth?code=…&amp;state=…，design-windows §12.11）：換 token；登入後預設轉錄、整理都用企業伺服器（R49.3），
-    /// 設定頁可以再取消。state 對不上（網頁裡的連結、舊的登入）就忽略
+    /// 瀏覽器登入完回到拾音（shiyin://auth?code=…&amp;state=…，design-windows §12.11）：換 token；登入公司後預設轉錄、整理都用企業伺服器（R49.3），
+    /// 設定頁可以再取消；登入雲端時轉錄留在這台電腦、整理不動（R136.6）。state 對不上（網頁裡的連結、舊的登入、按了取消）就忽略
     /// </summary>
     public async Task CompleteEnterpriseSignIn(string url)
     {
@@ -203,12 +218,10 @@ public sealed class AppHost
         }
     }
 
-    /// <summary>登入後預設轉錄、整理都用企業伺服器（R49.3），設定頁可以再取消</summary>
+    /// <summary>登入之後：公司預設轉錄、整理都用企業伺服器（R49.3），設定頁可以再取消；雲端讓使用者自己選（R136.6，ServerUse.AfterSignIn）</summary>
     public void ApplyEnterpriseDefaults()
     {
-        Settings.Set(AppSettings.TranscriptionEngineKey, "server");
-        if (Enterprise.Account?.Llm == true) Settings.Set(AppSettings.ProviderKey, LLMProvider.Enterprise.Code());
-        Settings.NotifySummarizerChanged();
+        ServerUse.AfterSignIn(Settings, Enterprise);
         Runner.Wake();
     }
 
@@ -310,18 +323,36 @@ public sealed class AppHost
         Controller.Start();
         Detector.Prompted += p => Post(() => ShowMeetingPrompt?.Invoke(p));
         Detector.Start();
-        HotKeys.RecordPressed += () => Post(() => Controller.ToggleRecording(""));
+        HotKeys.RecordPressed += () => Post(() => Controller.ToggleRecording(null));
         HotKeys.BookmarkPressed += () => Post(() =>
         {
             if (Controller.BookmarkRecording()) Notifier.Notice(L.F("已標記 %@ 為重點", TimeFormat.String(Recorder.Elapsed)));
         });
-        Recorder.Started += () => Post(() => HotKeyError = HotKeys.SetBookmarkEnabled(Settings.BookmarkHotKey));
-        Recorder.Finished += _ => Post(() => HotKeys.SetBookmarkEnabled(false));
+        // 暫停或繼續錄麥克風（R116.6、design-windows §11.70）：有聲音回饋；只有一個音源時響錯誤提示音、不暫停
+        HotKeys.MicPressed += () => Post(() =>
+        {
+            if (!Recorder.IsRecording) return;
+            if (!Recorder.CanPauseMic) { GlobalHotKeys.Feedback(false); return; }
+            Recorder.SetMicPaused(!Recorder.MicPaused);
+            GlobalHotKeys.Feedback(true);
+        });
+        Recorder.Started += () => Post(() =>
+        {
+            HotKeyError = HotKeys.SetBookmarkEnabled(Settings.BookmarkHotKey);
+            HotKeys.SetMicEnabled(Settings.MicHotKey);
+        });
+        Recorder.Finished += _ => Post(() =>
+        {
+            HotKeys.SetBookmarkEnabled(false);
+            HotKeys.SetMicEnabled(false);
+        });
         HotKeyError = HotKeys.SetRecordEnabled(Settings.GlobalHotKey);
         Runner.Finished += (job, error) => Post(() => Notifier.JobFinished(job, error));
         // 企業伺服器連不上太久，自動改在這台電腦轉錄了（R93）
         Runner.ServerFallback += id => Post(() => Notifier.ServerFallback(id));
-        // claude、codex 的登入狀態（M§34.1）：沒登入時不自動整理
+        // 有人分享了會議、分享者更新過（R125.5）
+        Controller.SharedMeetingArrived += item => Post(() => Notifier.SharedMeeting(item));
+        // claude、codex、agy 的登入狀態（M§34.1）：沒登入時不自動整理
         Post(() => _ = CliLogin.RefreshIfStale());
         // 企業伺服器：公司在後台加了模型、改了設定，不用重新登入（R51.5）
         _ = Enterprise.RefreshInfo();
@@ -333,13 +364,13 @@ public sealed class AppHost
 
     /// <summary>找工具的本體：桌面版的快取、有沒有 Claude 桌面版（R55、R56）</summary>
     public WindowsToolLocator Locator { get; }
-    /// <summary>執行 claude、codex 等外部程式（子程序放進 Job Object）</summary>
+    /// <summary>執行 claude、codex、agy 等外部程式（子程序放進 Job Object）</summary>
     public ProcessRunner Processes { get; }
 
-    /// <summary>找 claude、codex（設定頁、引導、整理工具共用；DEBUG 的 debugNoCli 會換掉）</summary>
+    /// <summary>找 claude、codex、agy（設定頁、引導、整理工具共用；DEBUG 的 debugNoCli 會換掉）</summary>
     public IToolLocator Tools { get; }
 
-    /// <summary>找這台電腦上的 CLI，先 claude 再 codex（R35.1）；30 秒內不重找</summary>
+    /// <summary>找這台電腦上的 CLI，先 claude、再 codex、最後 agy（R35.1、R121.3）；30 秒內不重找</summary>
     static Func<LLMProvider?> CachedCliDetector(IToolLocator tools)
     {
         var gate = new object();
@@ -351,7 +382,7 @@ public sealed class AppHost
             {
                 if (DateTime.UtcNow - checkedAt > TimeSpan.FromSeconds(30))
                 {
-                    found = tools.Find("claude") is not null ? LLMProvider.Claude : tools.Find("codex") is not null ? LLMProvider.Codex : null;
+                    found = Detect(tools);
                     checkedAt = DateTime.UtcNow;
                 }
                 return found;
@@ -359,7 +390,15 @@ public sealed class AppHost
         };
     }
 
-    /// <summary>某個 CLI 在不在（claude、codex）；30 秒內不重找</summary>
+    /// <summary>找得到的第一個 CLI：claude、codex、agy 的順序（R35.1、R121.3）</summary>
+    static LLMProvider? Detect(IToolLocator tools)
+    {
+        foreach (var provider in new[] { LLMProvider.Claude, LLMProvider.Codex, LLMProvider.Antigravity })
+            if (tools.Find(provider.CliName()!) is not null) return provider;
+        return null;
+    }
+
+    /// <summary>某個 CLI 在不在（claude、codex、agy）；30 秒內不重找</summary>
     static Func<string, bool> CachedToolCheck(IToolLocator tools)
     {
         var gate = new object();
@@ -465,10 +504,10 @@ public sealed class AppHost
     }
 }
 
-/// <summary>當成沒有安裝 claude、codex（DEBUG 的 debugNoCli，M§19.6）</summary>
+/// <summary>當成沒有安裝 claude、codex、agy（DEBUG 的 debugNoCli，M§19.6）</summary>
 sealed class NoCliTools(IToolLocator inner) : IToolLocator
 {
-    public ToolCommand? Find(string name) => name is "claude" or "codex" ? null : inner.Find(name);
+    public ToolCommand? Find(string name) => name is "claude" or "codex" or "agy" ? null : inner.Find(name);
 }
 
 /// <summary>更新金鑰的公鑰（design-windows §14.2）：scripts/windows/update-key.cs keygen 產生（2026-10-22）；空的時候不檢查更新。

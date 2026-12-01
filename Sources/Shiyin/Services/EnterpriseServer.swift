@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// 企業伺服器（design §36、R49～R52）：網址、登入（伺服器的登入頁＋OAuth 授權碼＋PKCE，D121）、換 token、呼叫 API。
 /// 網址和帳號（信箱、名字、伺服器名稱，不是密鑰）存 UserDefaults，有帳號就算登入了；refresh token 只存在鑰匙圈（R49.6），
@@ -33,6 +34,10 @@ final class EnterpriseServer {
         var llm: Bool
         /// 公司讓不讓 AI 工具讀取會議（本地 MCP，R69.6）；沒有 = 允許
         var mcp: Bool?
+        /// 分享會議（R125、design §99.2）：關著、舊的伺服器沒有這段
+        var sharing: EnterpriseShares.Sharing?
+        /// 拾音雲端（R136、design §109.2）：公司版沒有這個欄位
+        var cloud: Bool?
     }
 
     /// 登入的帳號（不含密鑰）
@@ -46,7 +51,44 @@ final class EnterpriseServer {
         var serverVersion: String?
         /// 公司關掉本地 MCP 時是 false（R69.6）；沒有 = 允許
         var mcp: Bool?
+        /// 分享會議（R125）：伺服器沒開是 nil
+        var sharing: EnterpriseShares.Sharing?
+        /// 登入的是拾音雲端（R136）；公司的伺服器是 nil 或 false
+        var cloud: Bool?
     }
+
+    /// 帳號的種類（R136.1）：同時只能登入一個
+    enum Kind: Equatable { case none, company, cloud }
+
+    var kind: Kind { account.map { $0.cloud == true ? .cloud : .company } ?? .none }
+
+    /// 存著的帳號是拾音雲端（`Shiyin --mcp`、錯誤訊息這些地方不一定有 EnterpriseServer，直接讀存著的帳號）
+    /// 畫面上每一列都會問（named、狀態的字），存著的帳號沒變時用上次解出來的結果，不每次解碼
+    nonisolated static var isCloud: Bool {
+        guard let data = UserDefaults.standard.data(forKey: accountKey) else { return false }
+        return isCloudCache.withLock { cache in
+            if let cached = cache, cached.data == data { return cached.cloud }
+            let cloud = (try? JSONDecoder().decode(Account.self, from: data))?.cloud == true
+            cache = (data, cloud)
+            return cloud
+        }
+    }
+    private nonisolated static let isCloudCache = OSAllocatedUnfairLock<(data: Data, cloud: Bool)?>(initialState: nil)
+
+    /// 介面上的字照登入的是哪一種寫（R136.9）：公司的字一字不改，雲端另一句
+    nonisolated static func named(_ company: @autoclosure () -> String, cloud: @autoclosure () -> String) -> String {
+        isCloud ? cloud() : company()
+    }
+
+    /// 選項、設定裡的名稱：「拾音雲端」或「企業伺服器（公司名稱）」
+    var displayName: String {
+        guard let account else { return String(localized: "企業伺服器") }
+        return account.cloud == true ? String(localized: "拾音雲端") : String(localized: "企業伺服器（\(account.serverName)）")
+    }
+
+    /// 雲端的帳號、方案、用量（design §109.3）：只放記憶體，登入後、打開設定頁、用雲端的轉錄或整理完成後（AppModel.jobFinished）重拿
+    private(set) var cloudAccount: CloudAccount?
+    @ObservationIgnored private var cloudAccountFetched = Date.distantPast
 
     /// 公司的企業伺服器關掉了「讓 AI 工具讀取會議」（R69.6、design §44.1）。直接讀存著的帳號：`Shiyin --mcp` 不建 EnterpriseServer
     nonisolated static var mcpBlocked: Bool {
@@ -128,6 +170,11 @@ final class EnterpriseServer {
     }
 
     enum Failure: LocalizedError, Equatable {
+        /// 伺服器回的東西解不開（分享的 API 共用）
+        static var badResponse: Failure {
+            .server(kind: "bad_response", message: EnterpriseServer.named(String(localized: "企業伺服器的回應不對"), cloud: String(localized: "拾音雲端的回應不對")))
+        }
+
         case invalidURL
         case notShiyin
         case serverTooOld
@@ -138,21 +185,41 @@ final class EnterpriseServer {
         case forbidden(String)
         case denied(String)
         case server(kind: String, message: String)
+        /// 雲端的額度用完（R136.7、design §109.4）
+        case quotaExceeded(Quota)
         case cancelled
 
-        var errorDescription: String? {
+        var errorDescription: String? { text(cloud: EnterpriseServer.isCloud) }
+
+        /// cloud：用雲端的說法（登入雲端的過程中還沒有存著的帳號，不能看 isCloud）
+        func text(cloud: Bool) -> String {
+            func named(_ company: @autoclosure () -> String, cloud cloudText: @autoclosure () -> String) -> String { cloud ? cloudText() : company() }
             switch self {
             case .invalidURL: return String(localized: "網址不對：要以 https:// 開頭，例如 https://shiyin.example.com")
             case .notShiyin: return String(localized: "這個網址不是拾音的企業伺服器")
-            case .serverTooOld: return String(localized: "企業伺服器的版本太舊，請通知公司的管理者更新")
+            case .serverTooOld: return named(String(localized: "企業伺服器的版本太舊，請通知公司的管理者更新"), cloud: String(localized: "拾音雲端暫時不能用，請稍後再試"))
             case .appTooOld: return String(localized: "拾音的版本太舊，請先更新拾音")
-            case .unreachable(let detail): return String(localized: "連不到企業伺服器（\(detail)）。請確認網址，在公司外面要先連 VPN。")
-            case .untrusted: return String(localized: "企業伺服器的憑證不受這台 Mac 信任，請公司的管理者協助安裝憑證")
-            case .loginExpired: return String(localized: "企業伺服器的登入已失效，請重新登入")
+            case .unreachable(let detail): return named(String(localized: "連不到企業伺服器（\(detail)）。請確認網址，在公司外面要先連 VPN。"),
+                                                        cloud: String(localized: "連不到拾音雲端（\(detail)）。請確認網路連線。"))
+            case .untrusted: return named(String(localized: "企業伺服器的憑證不受這台 Mac 信任，請公司的管理者協助安裝憑證"),
+                                          cloud: String(localized: "拾音雲端的憑證不受這台 Mac 信任：所在的網路可能攔截了連線，換一個網路再試"))
+            case .loginExpired: return named(String(localized: "企業伺服器的登入已失效，請重新登入"), cloud: String(localized: "拾音雲端的登入已失效，請重新登入"))
             case .forbidden(let message), .denied(let message): return message
             case .server(_, let message): return message
+            case .quotaExceeded(let quota): return quota.text
             case .cancelled: return String(localized: "已取消")
             }
+        }
+
+        var isQuota: Bool {
+            if case .quotaExceeded = self { return true }
+            return false
+        }
+
+        /// 只有帳號被停用、不在允許的網域這類（kind forbidden）才是登入失效；額度用完、密碼不對不登出（D221）
+        var expiresLogin: Bool {
+            if case .forbidden = self { return true }
+            return false
         }
 
         /// 設定問題（登入失效、帳號被停用）：工作停著等，不算失敗（R49.4、R51.3）
@@ -169,6 +236,42 @@ final class EnterpriseServer {
             case .unreachable: return true
             case .server(let kind, _): return kind == "busy" || kind == "server_error"
             default: return false
+            }
+        }
+    }
+
+    /// 雲端的 403 quota_exceeded（design §109.2）：哪一項、用了多少、上限、哪天重算
+    struct Quota: Equatable {
+        var limit: String
+        var used: Int?
+        var max: Int?
+        var resetsAt: String?
+        var message: String
+
+        nonisolated static func parse(_ error: [String: Any]) -> Quota {
+            func count(_ value: Any?) -> Int? {
+                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue >= 0, number.doubleValue < 1e12 else { return nil }
+                return number.intValue
+            }
+            return Quota(limit: error["limit"] as? String ?? "", used: count(error["used"]), max: count(error["max"]),
+                         resetsAt: error["resetsAt"] as? String, message: error["message"] as? String ?? "")
+        }
+
+        /// R136.7 的字：認得的項目自己組（用了多少、哪天重算），其他用伺服器的訊息
+        var text: String {
+            let day = resetsAt.map { ShareDate.day($0) }
+            switch limit {
+            case "transcribeMinutes":
+                if let used, let max, let day { return String(localized: "這個月的雲端轉錄用完了（\(used)／\(max) 分鐘，\(day) 重算）。可以升級方案，或改在這台電腦轉錄。") }
+                return String(localized: "這個月的雲端轉錄用完了。可以升級方案，或改在這台電腦轉錄。")
+            case "summaries":
+                if let used, let max, let day { return String(localized: "這個月的雲端整理用完了（\(used)／\(max) 次，\(day) 重算）。可以升級方案，或改用其他整理工具。") }
+                return String(localized: "這個月的雲端整理用完了。可以升級方案，或改用其他整理工具。")
+            case "maxMeetingMinutes":
+                if let max { return String(localized: "這場會議比方案的單場上限（\(max) 分鐘）長。可以升級方案，或改在這台電腦轉錄。") }
+                return String(localized: "這場會議比方案的單場上限長。可以升級方案，或改在這台電腦轉錄。")
+            default:
+                return message.isEmpty ? String(localized: "拾音雲端的額度用完了。可以升級方案。") : message
             }
         }
     }
@@ -198,6 +301,8 @@ final class EnterpriseServer {
         updated.llm = info.llm
         updated.serverVersion = info.version
         updated.mcp = info.mcp
+        updated.sharing = info.sharing?.enabled == true ? info.sharing : nil
+        updated.cloud = info.cloud == true ? true : nil
         if updated != current {
             save(updated)
             NotificationCenter.default.post(name: .summarizerStateChanged, object: nil)
@@ -265,7 +370,7 @@ final class EnterpriseServer {
         // state 不是這次發的（網頁裡的連結、舊的登入）就忽略
         guard value("state") == attempt.state else { throw Failure.cancelled }
         if value("error") != nil {
-            throw Failure.denied(value("error_description") ?? String(localized: "企業伺服器拒絕了這次登入"))
+            throw Failure.denied(value("error_description") ?? (attempt.info.cloud == true ? String(localized: "拾音雲端拒絕了這次登入") : String(localized: "企業伺服器拒絕了這次登入")))
         }
         guard let code = value("code") else { throw Failure.cancelled }
         let tokens = try await tokenRequest(attempt.base, [
@@ -282,7 +387,11 @@ final class EnterpriseServer {
         UserDefaults.standard.set(attempt.base.absoluteString, forKey: Self.urlKey)
         let account = Account(email: tokens.email, name: tokens.name, serverName: attempt.info.name,
                               engine: attempt.info.transcription.engine, llm: attempt.info.llm, serverVersion: attempt.info.version,
-                              mcp: attempt.info.mcp)
+                              mcp: attempt.info.mcp, sharing: attempt.info.sharing?.enabled == true ? attempt.info.sharing : nil,
+                              cloud: attempt.info.cloud == true ? true : nil)
+        // 換了一台：上一台的工作區、帳號資料不能帶過去
+        UserDefaults.standard.removeObject(forKey: CloudService.workspaceKey)
+        cloudAccount = nil
         save(account)
         accessToken = tokens.accessToken
         accessExpires = Date().addingTimeInterval(TimeInterval(tokens.expiresIn) - 60)
@@ -305,11 +414,36 @@ final class EnterpriseServer {
         forgetLogin()
         CompanyGlossary.clear()
         UserDefaults.standard.removeObject(forKey: Self.accountKey)
+        UserDefaults.standard.removeObject(forKey: CloudService.workspaceKey)
         account = nil
+        cloudAccount = nil
         status = .signedOut
         Self.removeSaved(AppSettings.transcriptionEngineKey, ifEqual: "server")
         Self.removeSaved(AppSettings.providerKey, ifEqual: LLMProvider.enterprise.rawValue)
         log.info("enterprise server signed out")
+    }
+
+    // MARK: 雲端的帳號（design §109.3）
+
+    /// GET /api/v1/account：雲端才問；force 是 false 時 30 秒內不重拿。拿不到保留上次的
+    func refreshCloudAccount(force: Bool = false) async {
+        guard account?.cloud == true, isSignedIn, force || Date().timeIntervalSince(cloudAccountFetched) > 30 else { return }
+        cloudAccountFetched = Date()
+        guard let (data, response) = try? await call("GET", "api/v1/account", timeout: 15, expireOnForbidden: false), response.statusCode == 200,
+              let parsed = CloudAccount.parse(try? JSONSerialization.jsonObject(with: data)), account?.cloud == true else { return }
+        cloudAccount = parsed
+    }
+
+    /// 送給雲端的請求要帶的工作區（使用者選過才帶；公司的伺服器不帶）
+    var workspaceHeaders: [String: String] {
+        guard account?.cloud == true, let id = UserDefaults.standard.string(forKey: CloudService.workspaceKey) else { return [:] }
+        return ["X-Shiyin-Workspace": id]
+    }
+
+    /// 換工作區（個人、團隊）：之後的請求算在那裡
+    func selectWorkspace(_ id: String) async {
+        UserDefaults.standard.set(id, forKey: CloudService.workspaceKey)
+        await refreshCloudAccount(force: true)
     }
 
     /// 撤銷這台電腦在伺服器上的登入（POST /api/v1/auth/logout）；送不出去不管
@@ -412,21 +546,27 @@ final class EnterpriseServer {
 
     // MARK: API
 
-    /// 呼叫 API：帶 access token，401 時換一次 token 再送（R49.4）
+    /// 呼叫 API：帶 access token，401 時換一次 token 再送（R49.4）。
+    /// expireOnForbidden 是 false 時 403 不當成登入失效（分享的 403 是「公司關掉了分享」這類，design §99.2）
     func call(_ method: String, _ path: String, json: Any? = nil, body: Data? = nil, headers: [String: String] = [:],
-              timeout: TimeInterval = 60) async throws -> (Data, HTTPURLResponse) {
+              timeout: TimeInterval = 60, expireOnForbidden: Bool = true) async throws -> (Data, HTTPURLResponse) {
         guard let base = savedURL else { throw Failure.loginExpired }
         // 中途換了伺服器（加入連結，design §36.2）：新伺服器的 token 不能送到舊的伺服器、舊伺服器的回應不能動到新的登入；
         // 當成工作不在了（轉錄在新的伺服器重建）
         func switched() -> Bool { savedURL.map { !Self.sameServer($0, base) } ?? true }
-        for attempt in 0..<2 {
+        // 401 換 token、工作區被拒改用預設，各自最多重送一次（同 Windows 的兩個旗標）
+        var refreshed = false, workspaceDropped = false
+        while true {
             let token = try await validAccessToken()
             if switched() { throw Failure.server(kind: "not_found", message: "") }
-            var request = URLRequest(url: base.appending(path: path))
+            var request = URLRequest(url: Self.url(base, path))
             request.httpMethod = method
             request.timeoutInterval = timeout
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             Self.addLanguage(&request)
+            // 雲端：算在使用者選的工作區（design §109.2）
+            let workspace = workspaceHeaders["X-Shiyin-Workspace"]
+            if let workspace { request.setValue(workspace, forHTTPHeaderField: "X-Shiyin-Workspace") }
             for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
             if let json {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -436,7 +576,8 @@ final class EnterpriseServer {
             }
             let (data, response) = try await Self.send(request)
             if switched() { throw Failure.server(kind: "not_found", message: "") }
-            if response.statusCode == 401 && attempt == 0 {
+            if response.statusCode == 401 && !refreshed {
+                refreshed = true
                 accessToken = nil
                 accessExpires = .distantPast
                 continue
@@ -444,12 +585,29 @@ final class EnterpriseServer {
             if response.statusCode == 401 { markExpired(nil); throw Failure.loginExpired }
             if response.statusCode == 403 {
                 let failure = Self.failure(data, response)
-                markExpired(failure.errorDescription)
-                throw failure
+                // 不再是那個工作區的成員：改用帳號的預設，再送一次
+                if case .server(let kind, _) = failure, kind == "workspace_forbidden", workspace != nil, !workspaceDropped {
+                    workspaceDropped = true
+                    UserDefaults.standard.removeObject(forKey: CloudService.workspaceKey)
+                    continue
+                }
+                if expireOnForbidden {
+                    // 額度用完、密碼不對這類不是登入失效（D221）
+                    if failure.expiresLogin { markExpired(failure.errorDescription) }
+                    throw failure
+                }
             }
             return (data, response)
         }
-        throw Failure.loginExpired
+    }
+
+    /// 伺服器網址＋路徑；路徑裡的「?」後面當成查詢字串（appending(path:) 會把「?」編碼掉，分享的 people?q=、?t= 要用）
+    nonisolated static func url(_ base: URL, _ path: String) -> URL {
+        let parts = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, var components = URLComponents(url: base.appending(path: String(parts[0])), resolvingAgainstBaseURL: false)
+        else { return base.appending(path: path) }
+        components.percentEncodedQuery = String(parts[1])
+        return components.url ?? base.appending(path: String(parts[0]))
     }
 
     /// 企業伺服器專用的連線（design §36.2、D126）：不跟著轉址。URLSession.shared 會跟著 307、308 轉到別的主機，
@@ -477,16 +635,21 @@ final class EnterpriseServer {
 
     /// 伺服器要轉到別的網址：不跟著轉（D126），不是暫時的問題（轉錄的工作算失敗）
     nonisolated static func redirected(_ status: Int) -> Failure {
-        .server(kind: "redirect", message: String(localized: "企業伺服器要求轉到別的網址（HTTP \(status)），拾音不會跟著轉。請確認網址，或請公司的管理者檢查伺服器的設定。"))
+        .server(kind: "redirect", message: named(String(localized: "企業伺服器要求轉到別的網址（HTTP \(status)），拾音不會跟著轉。請確認網址，或請公司的管理者檢查伺服器的設定。"),
+                                                 cloud: String(localized: "拾音雲端要求轉到別的網址（HTTP \(status)），拾音不會跟著轉。所在的網路可能攔截了連線，換一個網路再試。")))
     }
 
     /// 伺服器的錯誤 {"error": {"kind", "message"}}（M§36.2）
     nonisolated static func failure(_ data: Data, _ response: HTTPURLResponse) -> Failure {
         let error = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? [String: Any]
         let kind = error?["kind"] as? String ?? (response.statusCode >= 500 ? "server_error" : "bad_request")
-        let message = error?["message"] as? String ?? String(localized: "企業伺服器回傳錯誤（HTTP \(response.statusCode)）")
+        let message = error?["message"] as? String ?? named(String(localized: "企業伺服器回傳錯誤（HTTP \(response.statusCode)）"),
+                                                            cloud: String(localized: "拾音雲端回傳錯誤（HTTP \(response.statusCode)）"))
         switch (response.statusCode, kind) {
         case (401, _), (_, "unauthorized"): return .loginExpired
+        case (_, "quota_exceeded"): return .quotaExceeded(Quota.parse(error ?? [:]))
+        // 不是登入失效的 403（D221）：照種類處理
+        case (403, "workspace_forbidden"), (403, "password_required"), (403, "wrong_password"), (403, "view_only"): return .server(kind: kind, message: message)
         case (403, _), (_, "forbidden"): return .forbidden(message)
         default: return .server(kind: kind, message: message)
         }
@@ -504,13 +667,28 @@ final class EnterpriseServer {
     func debugDevSignIn(_ text: String, email: String) async throws {
         let attempt = try await beginSignIn(text)
         _ = try await Self.send(URLRequest(url: attempt.loginURL))
-        var request = URLRequest(url: attempt.base.appending(path: "login/dev"))
+        try await debugSubmit(attempt, path: "login/dev", fields: ["email": email])
+    }
+
+    /// shiyinctl enterprise signup：雲端版的「建立帳號」（伺服器專案的 design §14.2）不經過瀏覽器：登入頁 → 建立帳號頁 → 送出，走一樣的 completeSignIn
+    func debugSignUp(_ text: String, email: String, password: String) async throws {
+        let attempt = try await beginSignIn(text)
+        _ = try await Self.send(URLRequest(url: attempt.loginURL))
+        var signup = URLComponents(url: attempt.loginURL, resolvingAgainstBaseURL: false)!
+        signup.path = attempt.base.appending(path: "signup").path
+        _ = try await Self.send(URLRequest(url: signup.url!))
+        try await debugSubmit(attempt, path: "signup", fields: ["email": email, "password": password, "confirm": password, "terms": "on"])
+    }
+
+    /// 送出登入頁的表單（帶著這次登入的 state、PKCE），從回應的網頁拿轉回 app 的網址、完成登入
+    private func debugSubmit(_ attempt: Attempt, path: String, fields: [String: String]) async throws {
+        var request = URLRequest(url: attempt.base.appending(path: path))
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         let challenge = URLComponents(url: attempt.loginURL, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "code_challenge" }?.value ?? ""
         var form = URLComponents()
-        form.queryItems = [URLQueryItem(name: "email", value: email), URLQueryItem(name: "state", value: attempt.state),
-                           URLQueryItem(name: "challenge", value: challenge)]
+        form.queryItems = fields.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+            + [URLQueryItem(name: "state", value: attempt.state), URLQueryItem(name: "challenge", value: challenge)]
         request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
         let (data, _) = try await Self.send(request)
         let html = String(decoding: data, as: UTF8.self)

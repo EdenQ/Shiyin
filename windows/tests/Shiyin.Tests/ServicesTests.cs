@@ -156,6 +156,65 @@ public sealed class ServicesTests : IDisposable
         Assert.True(changes >= 5);
     }
 
+    /// <summary>Antigravity（agy CLI，R121、M§95）：跟另外兩個 CLI 一樣的準備狀態、訊息、登入按鈕（R121.2）</summary>
+    [Fact]
+    public void AntigravityIsACliLikeTheOthers()
+    {
+        Assert.Equal(LLMProvider.Antigravity, LLMProviders.Parse("antigravity"));
+        Assert.Equal(("antigravity", "agy", true, "Antigravity", "Antigravity", "antigravityModel"),
+            (LLMProvider.Antigravity.Code(), LLMProvider.Antigravity.CliName(), LLMProvider.Antigravity.IsCli(),
+             LLMProvider.Antigravity.ShortLabel(), LLMProvider.Antigravity.CliProductName(), LLMProvider.Antigravity.ModelKey()));
+        Assert.Equal("Antigravity（agy CLI）", LLMProvider.Antigravity.Label());
+        Assert.Equal("", LLMProvider.Antigravity.DefaultModel());   // 不填用 agy 自己的預設（R121.6）
+        Assert.False(LLMProvider.Antigravity.UsesApiKey());
+        // 選單的順序：Codex 後面（同 Mac 的 allCases）
+        Assert.Equal(["claude", "codex", "antigravity", "anthropic"], LLMProviders.All.Take(4).Select(p => p.Code()));
+        Assert.Equal(["claude", "codex", "agy"], LLMProviders.All.Select(p => p.CliName()).OfType<string>());
+        Assert.Equal("Claude Code", LLMProvider.Claude.CliProductName());
+
+        var settings = AppSettings.InMemory();
+        var tools = new HashSet<string>();
+        bool? loggedIn = null;
+        settings.HasTool = tools.Contains;
+        settings.CliLoggedIn = p => p == LLMProvider.Antigravity ? loggedIn : null;
+        settings.Set(AppSettings.ProviderKey, "antigravity");
+        var problem = settings.SummarizerProblem!;
+        Assert.Equal(SummarizerProblemKind.NotInstalled, problem.Kind);
+        Assert.Equal("這台電腦找不到 agy。沒有在用 Antigravity 的話，請到設定 → 整理工具改用 API（填 API key）或選「不整理」", problem.Message);
+        Assert.Equal("打開設定", problem.ActionTitle);
+        tools.Add("agy");
+        Assert.True(settings.SummarizerReady);   // 看不出登入狀態：當作準備好（D112）
+        loggedIn = false;
+        problem = settings.SummarizerProblem!;
+        Assert.Equal(SummarizerProblemKind.NotLoggedIn, problem.Kind);
+        Assert.Equal("Antigravity 還沒登入，登入之後才能整理（終端機指令：agy）。", problem.Message);
+        Assert.Equal("登入 Antigravity", problem.ActionTitle);
+        loggedIn = true;
+        Assert.True(settings.SummarizerReady);
+        // 整理時發現沒登入（工作紀錄存的是拾音的說明，裡面沒有英文的登入字樣）：暫停、按鈕是登入
+        var notLoggedIn = LLMException.NotLoggedIn("agy");
+        Assert.Equal("Antigravity 還沒登入或登入已過期，請重新登入後再試一次（終端機指令：agy）。", notLoggedIn.Message);
+        Assert.Equal("LLMError.notLoggedIn(agy)", notLoggedIn.LogSummary);
+        Assert.False(LLMException.IsLoginProblem(notLoggedIn.Message));
+        Assert.True(LLMException.IsLoginMessage(notLoggedIn.Message));
+        settings.PauseSummarizer(LLMProvider.Antigravity, notLoggedIn.Message);
+        Assert.True(settings.SummarizerProblem!.OffersLogin);
+        Assert.Equal("登入 Antigravity", settings.SummarizerProblem!.ActionTitle);
+        settings.PauseSummarizer(LLMProvider.Antigravity, "invalid model selection: \"x\" is not recognized");
+        Assert.False(settings.SummarizerProblem!.OffersLogin);
+
+        // agy 自己的登入訊息（M§95.3）
+        foreach (var text in new[] { "Error: authentication required. Run 'agy' to log in, then retry.", "authentication failed or timed out",
+                     "Please sign in to view available models" })
+            Assert.True(LLMException.IsLoginProblem(text), text);
+        // 額度用完：說是 Antigravity、建議先換 Gemini API 或其他整理工具，下一行附原文（R62）
+        Assert.Equal("Antigravity 的用量額度用完了，等恢復後再試，或到設定 → 整理工具先換成 Gemini API 或其他整理工具。",
+            LLMException.CliLimited(LLMProvider.Antigravity, "").Message);
+        Assert.Equal("Antigravity 的用量額度用完了，等恢復後再試，或到設定 → 整理工具先換成 Gemini API 或其他整理工具。\n"
+            + "Antigravity 的訊息：429 Too Many Requests: quota exhausted",
+            LLMException.CliLimited(LLMProvider.Antigravity, "some log\n429 Too Many Requests: quota exhausted\n").Message);
+    }
+
     [Fact]
     public void LLMErrorKindsSeparateSetupProblems()
     {
@@ -809,9 +868,11 @@ public sealed class ServicesTests : IDisposable
         var settings = AppSettings.InMemory();
         var source = Path.Combine(home.Path, "週會 2026-08-27.wav");
         WriteWav(source, 1, 2);
-        var meeting = Importer.ImportFile(source, new ImportOptions { Title = "  週會  ", Folder = "專案", Language = MeetingLanguage.En, MinSpeakers = 3 },
+        var project = db.CreateFolder("專案");
+        var meeting = Importer.ImportFile(source, new ImportOptions { Title = "  週會  ", FolderId = project, Language = MeetingLanguage.En, MinSpeakers = 3 },
             db, paths, settings);
         Assert.Equal("週會", meeting.Title);
+        Assert.Equal(project, meeting.FolderId);
         Assert.True(meeting.TitleLocked);
         Assert.Equal("2026-08-27", meeting.MeetingDate);
         Assert.Equal("en", meeting.Language);
@@ -833,13 +894,13 @@ public sealed class ServicesTests : IDisposable
         var settings = AppSettings.InMemory(new Dictionary<string, string> { ["llmProvider"] = "none" });
         var file = Path.Combine(home.Path, "0827.srt");
         File.WriteAllText(file, "1\n00:00:01,000 --> 00:00:03,500\n大家好\n\n2\n00:00:04,000 --> 00:00:06,000\n開始吧\n");
-        var meeting = Importer.ImportTranscript(file, "", db, settings);
+        var meeting = Importer.ImportTranscript(file, null, db, settings);
         var segments = db.Segments(meeting.Id!.Value);
         Assert.Equal(["大家好", "開始吧"], segments.Select(s => s.Text));
         Assert.Equal(6, meeting.DurationSeconds);
         Assert.Null(db.LatestJob(meeting.Id!.Value));
         File.WriteAllText(file, "\n\n");
-        Assert.Throws<ImportException>(() => Importer.ImportTranscript(file, "", db, settings));
+        Assert.Throws<ImportException>(() => Importer.ImportTranscript(file, null, db, settings));
     }
 
     Meeting SampleMeeting(bool audio = true)
@@ -847,7 +908,7 @@ public sealed class ServicesTests : IDisposable
         var meeting = db.InsertMeeting(new Meeting
         {
             Title = "預算會議", TitleLocked = true, MeetingDate = "2026-10-01", Participants = "小明、小華", SourceFilename = "a.wav",
-            Folder = "財務", Language = "zh", UserNotes = "記得帶發票", Channels = "both",
+            FolderId = db.CreateFolder("財務"), Language = "zh", UserNotes = "記得帶發票", Channels = "both",
         }, audio ? "wav" : null);
         var id = meeting.Id!.Value;
         if (audio) WriteWav(paths.AudioPath(meeting), 2, 1);
@@ -863,7 +924,110 @@ public sealed class ServicesTests : IDisposable
     }
 
     ExportBundle Bundle(Meeting m) => new(m, db.Segments(m.Id!.Value), db.Speakers(m.Id!.Value).ToDictionary(s => s.Idx, s => s.Name),
-        db.Bookmarks(m.Id!.Value), m.DecodedNotes);
+        db.Bookmarks(m.Id!.Value), m.DecodedNotes) { FolderName = db.FolderName(m.FolderId) };
+
+    /// <summary>封包的進度（R120）：一路往前、最後是 1；中途取消時丟 OperationCanceledException、不留下檔案</summary>
+    [Fact]
+    public void PackageProgressAndCancel()
+    {
+        var original = SampleMeeting();
+        WriteWav(paths.AudioPath(original), 2, 60);   // 約 3.8 MB：錄音分好幾段放進 zip
+        var file = Path.Combine(home.Path, "進度.shiyin");
+        var values = new List<double>();
+        MeetingPackage.Export(Bundle(original), file, paths, "3.6.0", new Reporter(values.Add));
+        Assert.True(values.Count >= 4);
+        Assert.True(values.Zip(values.Skip(1)).All(p => p.Second >= p.First));
+        Assert.Equal(1, values[^1]);
+        Assert.True(File.Exists(file));
+
+        var cancelled = Path.Combine(home.Path, "取消.shiyin");
+        using var cancel = new CancellationTokenSource();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            MeetingPackage.Export(Bundle(original), cancelled, paths, "3.6.0", new Reporter(v => { if (v > 0.3) cancel.Cancel(); }), cancel.Token));
+        Assert.False(File.Exists(cancelled));
+        Assert.False(File.Exists(cancelled + ".tmp"));
+    }
+
+    sealed class Reporter(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
+    }
+
+    /// <summary>
+    /// 錄音的修改時間在 1980～2107 年以外（R120 起錄音自己一段一段放進 zip）：照 .NET 的 CreateEntryFromFile 記成 1980-01-01，
+    /// 不丟例外（丟了的話匯出對話框接不到，匯出就無聲無息地不見了）
+    /// </summary>
+    [Fact]
+    public void PackageClampsOddAudioTimestamp()
+    {
+        var original = SampleMeeting();
+        foreach (var year in new[] { 1975, 2110 })
+        {
+            File.SetLastWriteTime(paths.AudioPath(original), new DateTime(year, 6, 1, 12, 0, 0));
+            var file = Path.Combine(home.Path, $"{year}.shiyin");
+            MeetingPackage.Export(Bundle(original), file, paths, "5.3.0");
+            using var zip = ZipFile.OpenRead(file);
+            Assert.Equal(new DateTime(1980, 1, 1), zip.GetEntry("audio.wav")!.LastWriteTime.DateTime);
+        }
+        // 範圍內的照原本的時間（zip 只記到 2 秒）
+        File.SetLastWriteTime(paths.AudioPath(original), new DateTime(2026, 11, 27, 9, 30, 10));
+        var normal = Path.Combine(home.Path, "2026.shiyin");
+        MeetingPackage.Export(Bundle(original), normal, paths, "5.3.0");
+        using (var zip = ZipFile.OpenRead(normal))
+            Assert.Equal(new DateTime(2026, 11, 27, 9, 30, 10), zip.GetEntry("audio.wav")!.LastWriteTime.DateTime);
+    }
+
+    /// <summary>
+    /// 側欄下方匯出那一條的規則（R120、design-windows §11.53）：同時只有一個；上一次晚到的進度、結束不動這一次；
+    /// 只往前、變了 1% 以上或過了 0.2 秒才更新；按了取消換成「正在取消…」、之後的進度不算
+    /// </summary>
+    [Fact]
+    public void ExportProgressRules()
+    {
+        var time = new DateTime(2026, 11, 27, 9, 0, 0, DateTimeKind.Utc);
+        var exports = new ExportProgress(() => time);
+        using var firstCancel = new CancellationTokenSource();
+        var first = exports.TryStart("週會.m4a", firstCancel)!;
+        Assert.Equal("正在匯出 週會.m4a…", ExportProgress.Status(first));
+        // 第二個匯出：擋下來，目前的不變
+        using var otherCancel = new CancellationTokenSource();
+        Assert.Null(exports.TryStart("另一場.wav", otherCancel));
+        Assert.Same(first, exports.Current);
+
+        Assert.True(exports.Report(first.Id, 0.452));
+        Assert.Equal("正在匯出 週會.m4a… 45%", ExportProgress.Status(first));
+        Assert.False(exports.Report(first.Id, 0.455));   // 不到 1%、不到 0.2 秒
+        Assert.False(exports.Report(first.Id, 0.3));     // 往回的不算
+        Assert.Equal(0.452, first.Value);
+        time = time.AddSeconds(0.3);
+        Assert.True(exports.Report(first.Id, 0.455));    // 過了 0.2 秒
+        Assert.True(exports.Report(first.Id, 1.5));
+        Assert.Equal(1.0, first.Value);
+
+        // 取消：只取消一次，字換成「正在取消…」，之後的進度不算；還沒停下來前不能開始下一個
+        Assert.True(exports.Cancel(first.Id));
+        Assert.True(firstCancel.IsCancellationRequested);
+        Assert.False(exports.Cancel(first.Id));
+        Assert.Equal("正在取消…", ExportProgress.Status(first));
+        Assert.False(exports.Report(first.Id, 1));
+        Assert.Null(exports.TryStart("另一場.wav", otherCancel));
+        Assert.True(exports.End(first.Id));
+        Assert.Null(exports.Current);
+
+        // 下一次：編號不同，上一次晚到的進度、結束都不算
+        using var secondCancel = new CancellationTokenSource();
+        var second = exports.TryStart("另一場.wav", secondCancel)!;
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.False(exports.Report(first.Id, 0.9));
+        Assert.Null(second.Value);
+        Assert.False(exports.Cancel(first.Id));
+        Assert.False(secondCancel.IsCancellationRequested);
+        Assert.False(exports.End(first.Id));
+        Assert.Same(second, exports.Current);
+        Assert.True(exports.Report(second.Id, 0.05));
+        Assert.Equal("正在匯出 另一場.wav… 5%", ExportProgress.Status(second));
+        Assert.True(exports.End(second.Id));
+    }
 
     [Fact]
     public void PackageRoundTrip()
@@ -873,11 +1037,22 @@ public sealed class ServicesTests : IDisposable
         MeetingPackage.Export(Bundle(original), file, paths, "3.6.0");
         using (var zip = ZipFile.OpenRead(file))
             Assert.Equal(["audio.wav", "manifest.json", "meeting.json", "transcript.json"], zip.Entries.Select(e => e.FullName).Order(StringComparer.Ordinal));
-        var imported = MeetingPackage.Import(file, db, paths, "別的資料夾");
+        // 封包寫的是資料夾的名字（R118.4）；匯入時用名字找（已經有就是同一個），沒有就建
+        using (var zip = ZipFile.OpenRead(file))
+        using (var reader = new StreamReader(zip.GetEntry("meeting.json")!.Open()))
+            Assert.Equal("財務", IO.PackageJson.ReadMeeting(reader.ReadToEnd())!.Folder);
+        var other = db.CreateFolder("別的資料夾");
+        var imported = MeetingPackage.Import(file, db, paths, other);
         Assert.NotEqual(original.Id, imported.Id);
-        Assert.Equal(("預算會議", true, "2026-10-01", "小明、小華", "財務", "package", "both", "記得帶發票", "claude"),
-            (imported.Title, imported.TitleLocked, imported.MeetingDate, imported.Participants, imported.Folder, imported.Source, imported.Channels,
+        Assert.Equal(("預算會議", true, "2026-10-01", "小明、小華", original.FolderId, "package", "both", "記得帶發票", "claude"),
+            (imported.Title, imported.TitleLocked, imported.MeetingDate, imported.Participants, imported.FolderId, imported.Source, imported.Channels,
              imported.UserNotes, imported.NotesBy));
+        using (var fresh = new AppDatabase(Path.Combine(home.Path, "fresh.sqlite")))
+        {
+            var elsewhere = MeetingPackage.Import(file, fresh, paths);
+            Assert.Equal(["財務"], fresh.Folders().Select(f => f.Name));
+            Assert.Equal("財務", fresh.FolderName(elsewhere.FolderId));
+        }
         Assert.Equal(File.ReadAllBytes(paths.AudioPath(original)), File.ReadAllBytes(paths.AudioPath(imported)));
         var segments = db.Segments(imported.Id!.Value);
         Assert.Equal([("第一句", 1, false), ("第二句", 2, true)], segments.Select(s => (s.Text, s.Speaker ?? 0, s.LowConfidence)));
@@ -919,8 +1094,9 @@ public sealed class ServicesTests : IDisposable
         Assert.Equal(before, db.MeetingRows().Count);
         // 只有逐字稿的舊封包（沒有 language、folder）
         WriteZip(file, new() { ["manifest.json"] = """{"format":1,"app":"3.0.0","exportedAt":"x"}""", ["meeting.json"] = meeting });
-        var imported = MeetingPackage.Import(file, db, paths, "目前的資料夾");
-        Assert.Equal(("zh", "目前的資料夾", ""), (imported.Language, imported.Folder, imported.AudioFile));
+        var current = db.CreateFolder("目前的資料夾");
+        var imported = MeetingPackage.Import(file, db, paths, current);
+        Assert.Equal(("zh", (long?)current, ""), (imported.Language, imported.FolderId, imported.AudioFile));
     }
 
     // MARK: 轉錄流程
@@ -1183,7 +1359,7 @@ public sealed class ServicesTests : IDisposable
         var counted = JsonNode.Parse(usage.PreviewJson())!["usage"]!.AsObject();
         // 實際花的秒數看機器快慢，只確認有這一欄
         Assert.True(counted.Remove("transcribeWallSeconds"));
-        Assert.Equal("""{"diarizationRuns":1,"engines":{"breeze":9,"builtin":0,"qwen":0,"server":0,"whisperJa":0},"importedSeconds":9,"meetingLanguages":{"en":0,"ja":0,"zh":1},"meetingsImported":1,"meetingsRecorded":0,"questionsAsked":0,"recordedSeconds":0,"review":{"answered":0,"confirmed":0,"skipped":0},"summarizer":{"api":1,"claudeCode":0,"codex":0,"enterprise":0,"local":0},"transcribedSeconds":9}""",
+        Assert.Equal("""{"diarizationRuns":1,"engines":{"breeze":9,"builtin":0,"qwen":0,"server":0,"whisperJa":0},"importedSeconds":9,"meetingLanguages":{"en":0,"ja":0,"zh":1},"meetingsImported":1,"meetingsRecorded":0,"questionsAsked":0,"recordedSeconds":0,"review":{"answered":0,"confirmed":0,"skipped":0},"shares":{"imported":0,"linkImported":0,"shared":0,"stopped":0},"summarizer":{"antigravity":0,"api":1,"claudeCode":0,"codex":0,"enterprise":0,"local":0},"transcribedSeconds":9}""",
             counted.ToJsonString());
     }
 
@@ -1234,6 +1410,42 @@ public sealed class ServicesTests : IDisposable
             // 改過的那句不查（跟著原本的說話者 2）；第二句改成說話者 2（沒有再確認的話是 [2, 1, 2]）
             Assert.Equal([(3.0, 6.0), (6.0, 9.0)], engines.Embedded);
             Assert.Equal([2, 2, 2], db.Segments(id).Select(s => s.Speaker ?? 0));
+        }
+        finally { runner.TerminateAll(TimeSpan.FromSeconds(5)); }
+    }
+
+    /// <summary>重新辨識說話者之後沿用名字重新學聲紋時，取名時說過「不要用這段聲音」的照樣不學（R130.2、M§104.1，同 Mac b226d3a）</summary>
+    [Fact]
+    public async Task RediarizeKeepsDeclinedVoice()
+    {
+        var settings = AppSettings.InMemory(new Dictionary<string, string> { ["llmProvider"] = "none" });
+        var (runner, engines, _) = Runner(settings);
+        // 兩位都說得夠久（≥ 8 秒），聲音能拿來學
+        engines.Segments = [new(0, 10, "大家好", false), new(10, 20, "今天討論預算", false), new(20, 30, "好的", false)];
+        engines.Turns = [new(1, 0, 20), new(2, 20, 30)];
+        var source = Path.Combine(home.Path, "會議.wav");
+        WriteWav(source, 1, 30);
+        var id = Importer.ImportFile(source, new ImportOptions(), db, paths, settings).Id!.Value;
+        var rediarized = new TaskCompletionSource<int?>();
+        runner.Rediarized += (_, count, error) => { if (error is null) rediarized.TrySetResult(count); else rediarized.TrySetException(error); };
+        runner.Start();
+        try
+        {
+            await Until(() => db.Segments(id).Count == 3 && db.ActiveJobs().Count == 0);
+            db.RenameSpeaker(id, 1, "Alice");
+            db.LearnVoiceprint(id, 1, "Alice", learn: false);
+            db.RenameSpeaker(id, 2, "Bob");
+            db.LearnVoiceprint(id, 2, "Bob");
+            int Prints(string name) => db.PeopleOverview().FirstOrDefault(p => p.Name == name) is { } p ? db.PersonMeetings(p.Id).Count(m => m.UsesVoice) : -1;
+            Assert.Equal((0, 1), (Prints("Alice"), Prints("Bob")));
+            db.Enqueue(id, JobKind.Rediarize);
+            runner.Wake();
+            await rediarized.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            var speakers = db.Speakers(id);
+            Assert.False(speakers.Single(s => s.Name == "Alice").LearnVoice);
+            Assert.True(speakers.Single(s => s.Name == "Bob").LearnVoice);
+            // Alice 沒有偷偷學回去；Bob 用新的分群重新學
+            Assert.Equal((0, 1), (Prints("Alice"), Prints("Bob")));
         }
         finally { runner.TerminateAll(TimeSpan.FromSeconds(5)); }
     }
@@ -1456,6 +1668,69 @@ public sealed class ServicesTests : IDisposable
     }
 
     /// <summary>
+    /// 再找不確定的地方（R114、M§88）：提示詞的段落是空的、有目前的紀錄和問過的題目（版本紀錄舊到新、再來目前的）；
+    /// 整理完去掉空的、問過的（不管空白），新題目接在目前的待確認後面，其他段落不動，存一版「再找不確定的地方」，發 MoreReviewFound、不發通知。
+    /// 沒找到時不存
+    /// </summary>
+    [Fact]
+    public async Task MoreReviewAppendsOnlyNewQuestions()
+    {
+        var prompts = new List<string>();
+        var reply = """
+            {"title":"別的標題","summary":[{"text":"不該出現","time":""}],"people":[],"decisions":[],"actionItems":[],"openQuestions":[],"topics":[],"custom":[],
+             "reviewItems":[{"question":"預算 5 萬含稅嗎？","time":"00:02","yesNo":true},{"question":" 省 多少？","time":"00:01","yesNo":false},
+                            {"question":"  ","time":"","yesNo":false},{"question":"預算5萬含稅嗎？","time":"00:02","yesNo":true}]}
+            """;
+        server.Handle = async c =>
+        {
+            using var reader = new StreamReader(c.Request.InputStream);
+            var body = JsonNode.Parse(await reader.ReadToEndAsync())!;
+            lock (prompts) prompts.Add(body["messages"]![0]!["content"]!.GetValue<string>());
+            var answer = new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "tool_use", ["name"] = "save_meeting_notes", ["input"] = JsonNode.Parse(reply) }) };
+            var bytes = Encoding.UTF8.GetBytes(answer.ToJsonString());
+            c.Response.ContentType = "application/json";
+            await c.Response.OutputStream.WriteAsync(bytes);
+            c.Response.Close();
+        };
+        var settings = AppSettings.InMemory(new Dictionary<string, string> { ["llmProvider"] = "anthropic" });
+        var (runner, _, _) = Runner(settings);
+        var id = db.InsertMeeting(new Meeting { SourceFilename = "a", Title = "週會" }, null).Id!.Value;
+        db.SaveTranscript(id, [new Segment { MeetingId = id, Seq = 0, Start = 0, End = 2, Text = "預算抓五萬", Speaker = 1 }], 2, 1);
+        db.SaveNotes(id, new MeetingNotes { Title = "週會", ReviewItems = [new("00:00", "王小明是負責人嗎？", true)] }, "codex", "整理", NotesSource.Generated);
+        var before = new MeetingNotes { Title = "週會", Summary = [new("決定省錢", "00:01")], ReviewItems = [new("00:01", "省多少？")] };
+        db.SaveNotes(id, before, "codex", "整理", NotesSource.Generated);
+        var found = new List<(long, int)>();
+        runner.MoreReviewFound += (m, n) => { lock (found) found.Add((m, n)); };
+        var finished = new List<JobKind>();
+        runner.Finished += (job, _) => { lock (finished) finished.Add(job.Kind); };
+        db.Enqueue(id, JobKind.Summarize, JobRunner.Encode(new SummarizePayload(Review: true)));
+        runner.Start();
+        try
+        {
+            await Until(() => db.LatestJob(id)?.Status is JobStatus.Done or JobStatus.Failed);
+            Assert.Equal(JobStatus.Done, db.LatestJob(id)!.Status);
+            var prompt = Assert.Single(prompts);
+            Assert.Contains("要產生的段落：\n", prompt);
+            Assert.Contains("\n\n已經問過的題目（含使用者回答過、略過的）：\n- 王小明是負責人嗎？\n- 省多少？\n\n這次只要找出", prompt);
+            var after = db.Meeting(id)!.DecodedNotes!;
+            Assert.Equal((before with { ReviewItems = [.. before.ReviewItems, new("00:02", "預算 5 萬含稅嗎？", true)] }).JsonString(), after.JsonString());
+            Assert.Equal("再找不確定的地方", db.Read(d => d.Scalar("SELECT reason FROM notes_versions WHERE meeting_id = ? ORDER BY id DESC LIMIT 1", id)));
+            Assert.Equal([(id, 1)], found);
+            Assert.Empty(finished);
+
+            // 沒找到新的：不存、題數 0
+            reply = reply.Replace("預算 5 萬含稅嗎？", "省多少？").Replace("預算5萬含稅嗎？", "王小明是負責人嗎？");
+            var versions = db.VersionCount(id);
+            db.Enqueue(id, JobKind.Summarize, JobRunner.Encode(new SummarizePayload(Review: true)));
+            runner.Wake();
+            await Until(() => found.Count == 2);
+            Assert.Equal((id, 0), found[1]);
+            Assert.Equal(versions, db.VersionCount(id));
+        }
+        finally { runner.TerminateAll(TimeSpan.FromSeconds(5)); }
+    }
+
+    /// <summary>
     /// 只補上每個人的重點（R92.4、M§66）：提示詞的段落只有 people、沒有自訂段落（範本的說明、額外指示照舊）；整理完只換掉 people，
     /// 標題、摘要、待辦這些段落和整理工具都不動，存一版「補上每個人的重點」，不發通知
     /// </summary>
@@ -1550,11 +1825,12 @@ public sealed class ServicesTests : IDisposable
         var current = db.InsertMeeting(new Meeting { SourceFilename = "b", MeetingDate = "2026-11-09" }, null).Id!.Value;
         db.SaveNotes(previous, new MeetingNotes { Title = "產品週會 11/02", ActionItems = [new("小明", "寄信給客戶", "2026-11-05")] },
             "claude", "整理", NotesSource.Generated);
-        db.SetFolder([previous], "產品");
-        db.SaveFolderRule(new FolderRule { Folder = "產品", Keywords = ["週會"] });
+        var product = db.CreateFolder("產品");
+        db.SetFolder([previous], product);
+        db.SaveFolderRule(new FolderRule { FolderId = product, Keywords = ["週會"] });
         db.SaveTranscript(current, [new Segment { MeetingId = current, Seq = 0, Start = 0, End = 2, Text = "信寄了", Speaker = 1 }], 2, 1);
         db.Enqueue(current, JobKind.Summarize, JobRunner.Encode(new SummarizePayload()));
-        var organized = new List<(long, string?)>();
+        var organized = new List<(long, long?)>();
         runner.Organized += (id, folder) => { lock (organized) organized.Add((id, folder)); };
         runner.Start();
         try { await Until(() => db.LatestJob(current)?.Status is JobStatus.Done or JobStatus.Failed); }
@@ -1564,8 +1840,8 @@ public sealed class ServicesTests : IDisposable
         Assert.DoesNotContain("followUps", prompt);
         Assert.DoesNotContain("followUps", db.Meeting(current)!.Notes!);
         // 標題有「週會」：整理完自動放進「產品」
-        Assert.Equal("產品", db.Meeting(current)!.Folder);
-        Assert.Equal([(current, "產品")], organized.Select(o => (o.Item1, (string?)o.Item2)));
+        Assert.Equal(product, db.Meeting(current)!.FolderId);
+        Assert.Equal([(current, (long?)product)], organized);
     }
 
     [Fact]

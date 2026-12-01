@@ -63,7 +63,9 @@ enum MeetingPackage {
         }
     }
 
-    static func export(_ b: ExportBundle, to url: URL) throws {
+    /// progress：完成的比例（R120、design §94）：複製錄音 0～10%，壓縮時照寫出來的大小估 10～99%；
+    /// 在 Task 裡跑時每一步看取消，壓縮中取消就停掉 ditto、刪掉寫到一半的檔案
+    static func export(_ b: ExportBundle, to url: URL, progress: ((Double) -> Void)? = nil) throws {
         let dir = try Paths.makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let m = b.meeting
@@ -80,7 +82,7 @@ enum MeetingPackage {
         try encoder.encode(MeetingJSON(
             title: m.title, titleLocked: m.titleLocked, meetingDate: m.meetingDate, participants: m.participants,
             sourceFilename: m.sourceFilename, durationSeconds: m.durationSeconds, templateId: m.templateId,
-            userNotes: m.userNotes, channels: m.channels, folder: m.folder, language: m.language, notes: b.notes, notesBy: m.notesBy,
+            userNotes: m.userNotes, channels: m.channels, folder: b.folderName, language: m.language, notes: b.notes, notesBy: m.notesBy,
             speakers: b.speakers.map { SpeakerJSON(idx: $0.key, name: $0.value) }.sorted { $0.idx < $1.idx },
             bookmarks: b.bookmarks.map { BookmarkJSON(time: $0.time, label: $0.label) }))
             .write(to: dir.appendingPathComponent("meeting.json"))
@@ -97,12 +99,21 @@ enum MeetingPackage {
             try encoder.encode(entries).write(to: dir.appendingPathComponent("documents.json"))
         }
         try ForkSpeakerTags.writePackage(b.speakerTags, to: dir)   // MA-FORK(F2)：ma-speaker-tags.json（F2.8）
-        try? FileManager.default.removeItem(at: url)
-        try ditto(["-c", "-k", "--norsrc", "--noextattr", "--noqtn", dir.path, url.path])
+        try Task.checkCancellation()
+        progress?(0.1)
+        let total = folderSize(dir)
+        // 先寫暫存檔、成功才換掉（R120.2）：取消時存檔時選了取代的原本那份照樣在
+        try ExportFile.replacing(url) { out in
+            try ditto(["-c", "-k", "--norsrc", "--noextattr", "--noqtn", dir.path, out.path], watching: out) { written in
+                progress?(0.1 + 0.89 * min(1, Double(written) / Double(max(1, total))))
+            }
+        }
+        progress?(1)
     }
 
-    /// folder：封包沒帶資料夾時放進的資料夾（目前正在看的那個）。在背景執行（design §21.13）
-    static func importPackage(_ url: URL, db: AppDatabase, folder: String = "") throws -> Meeting {
+    /// folder：封包沒帶資料夾時放進的資料夾（目前正在看的那個）。封包帶的是名字（R118），找同名的、沒有就建一個。在背景執行（design §21.13）
+    /// shared：從企業伺服器的分享匯入時，分享者和分享 id（design §99.4），跟會議一起寫進去
+    static func importPackage(_ url: URL, db: AppDatabase, folder: Int64? = nil, shared: (from: String, id: String)? = nil) throws -> Meeting {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         let dir = try Paths.makeTempDirectory()
@@ -152,7 +163,8 @@ enum MeetingPackage {
             title: info.title, titleLocked: info.titleLocked, meetingDate: info.meetingDate, participants: info.participants,
             sourceFilename: info.sourceFilename, durationSeconds: info.durationSeconds, notesBy: info.notesBy,
             templateId: info.templateId, userNotes: info.userNotes, source: "package", channels: info.channels,
-            folder: info.folder.flatMap { $0.isEmpty ? nil : $0 } ?? folder, language: info.language ?? "zh"),
+            folderId: try info.folder.flatMap { $0.isEmpty ? nil : $0 }.map { try db.createFolder($0) } ?? folder, language: info.language ?? "zh",
+            sharedFrom: shared?.from, sharedId: shared?.id),
             audioExtension: audioExt)
         do {
             if let audioName {
@@ -190,14 +202,33 @@ enum MeetingPackage {
         return meeting
     }
 
-    private static func ditto(_ arguments: [String]) throws {
+    /// watching：每 0.2 秒回報這個檔案寫了多大（匯出封包的進度）；在 Task 裡跑時取消就停掉 ditto、刪掉這個檔案
+    private static func ditto(_ arguments: [String], watching output: URL? = nil, written: ((Int64) -> Void)? = nil) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
         process.arguments = arguments
         process.standardError = FileHandle.nullDevice
         try process.run()
+        if let output {
+            while process.isRunning {
+                if Task.isCancelled {
+                    process.terminate()
+                    process.waitUntilExit()
+                    try? FileManager.default.removeItem(at: output)
+                    throw CancellationError()
+                }
+                written?(Int64((try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0))
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+        }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw PackageError.invalid(String(localized: "壓縮檔讀寫失敗")) }
+    }
+
+    /// 資料夾裡所有檔案的大小（封包的進度用）
+    private static func folderSize(_ dir: URL) -> Int64 {
+        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey])?.allObjects as? [URL] ?? []
+        return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 }
 

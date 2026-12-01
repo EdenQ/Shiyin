@@ -58,6 +58,8 @@ struct LanguageProfile: Decodable {
     let transcriptNote: Notes?
     let locale: String
     let live: Live
+    /// macOS Translation 用的語言（design §106.1）；nil 是系統不支援（粵語）
+    let translation: String?
     let transcription: Transcription
     /// 粵語：Qwen3-ASR 的簡體輸出轉繁體後，「系」「繫」多半是「係」、「曬」多半是「晒」
     let scriptFixes: [ScriptFix]?
@@ -195,10 +197,13 @@ struct MeetingLanguage: RawRepresentable, Hashable, Codable, Identifiable, CaseI
     static var detectable: [MeetingLanguage] { allCases.filter { $0.profile.detect != nil } }
 
     /// 介面上列出幾種語言：「中文、英文、日文和韓文」「Chinese, English, Japanese, and Korean」
-    static func uiNames(_ languages: [MeetingLanguage]) -> String {
+    static func uiNames(_ languages: [MeetingLanguage]) -> String { uiList(languages.map(\.uiName)) }
+
+    /// 介面語言的清單：「王小明、陳家豪和林美玲」「A, B, and C」（議題帶的卡片列說話者，design §87）
+    static func uiList(_ items: [String]) -> String {
         let formatter = ListFormatter()
         formatter.locale = Locale(identifier: interface == .en ? "en" : simplifiedInterface ? "zh-Hans" : "zh-Hant")  // l10n-skip
-        return formatter.string(from: languages.map(\.uiName)) ?? ""
+        return formatter.string(from: items) ?? ""
     }
 
     /// 同一個中文詞在英文要用不同說法的少數地方（例如「錄音」：按鈕是 Record、分頁是 Recording），

@@ -27,6 +27,8 @@ struct Meeting: SnakeCaseRecord, Identifiable, Hashable {
     var durationSeconds: Int?
     var notes: String?
     var notesBy: String?
+    /// 目前的會議紀錄是用哪個範本整理的（migration v17、design §89）：整理、草稿時記下，舊的紀錄是 nil
+    var notesTemplate: String?
     var createdAt: String = Clock.now()
     var updatedAt: String = Clock.now()
     // v2（design §4）
@@ -35,7 +37,8 @@ struct Meeting: SnakeCaseRecord, Identifiable, Hashable {
     var source: String = "import"        // recording / import / package / transcript
     var channels: String = "mic"         // mic / system / both
     var deletedAt: String?
-    var folder: String = ""
+    // v18（design §92、R118）：在哪個資料夾，nil 是不在資料夾；名字問 AppModel.folderName
+    var folderId: Int64?
     // v3（design §16.3）
     var language: String = "zh"
     // v7（design §21.1）：1 是用即時逐字稿整理的草稿，2 是使用者改過的草稿；轉錄引擎（breeze / japanese / system）
@@ -48,6 +51,9 @@ struct Meeting: SnakeCaseRecord, Identifiable, Hashable {
     var speakerHintDismissed: Bool = false
     // v12（design §72）：資料夾已經決定了（自動放過、自己移過、建議按了不用）。定期會議的 series_id 欄位留著不用（D177）
     var folderDecided: Bool = false
+    // v21（design §99.3）：匯入的分享是誰分享的（顯示用）、哪一個分享（再匯入時找之前那份）；不是分享來的是 nil
+    var sharedFrom: String?
+    var sharedId: String?
 
     var meetingLanguage: MeetingLanguage { MeetingLanguage(rawValue: language) ?? .zh }
 
@@ -124,6 +130,28 @@ struct SpeakerName: SnakeCaseRecord, Hashable {
     var suggestedName: String?
     var suggestionReason: String?
     var suggestionTime: String?
+    // v23（design §104.1）：false 是使用者說不要用這場這位說話者的聲音認人（R130.2）
+    var learnVoice: Bool = true
+}
+
+extension SpeakerName {
+    /// v23 以前存的編輯快照（EditSnapshot，§81.3）沒有 learnVoice：沒有這個鍵當成 true，舊的快照照樣還原得了（design §104.1）。
+    /// 其他欄位照自動產生的規則（寫在 extension 裡，逐欄的初始化照舊能用）
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        meetingId = try c.decode(Int64.self, forKey: .meetingId)
+        idx = try c.decode(Int.self, forKey: .idx)
+        name = try c.decode(String.self, forKey: .name)
+        nameSource = try c.decode(String.self, forKey: .nameSource)
+        personId = try c.decodeIfPresent(Int64.self, forKey: .personId)
+        embedding = try c.decodeIfPresent(Data.self, forKey: .embedding)
+        speechSeconds = try c.decode(Double.self, forKey: .speechSeconds)
+        audioSource = try c.decode(String.self, forKey: .audioSource)
+        suggestedName = try c.decodeIfPresent(String.self, forKey: .suggestedName)
+        suggestionReason = try c.decodeIfPresent(String.self, forKey: .suggestionReason)
+        suggestionTime = try c.decodeIfPresent(String.self, forKey: .suggestionTime)
+        learnVoice = try c.decodeIfPresent(Bool.self, forKey: .learnVoice) ?? true
+    }
 }
 
 /// 錄音中按 ⌘B 標的重點（R2.4）
@@ -183,13 +211,26 @@ struct TemplateRecord: SnakeCaseRecord, Identifiable, Hashable {
     var updatedAt: String = Clock.now()
 }
 
+/// 版本紀錄的一版（R115、design §89）：versionId 是 nil 的是目前的紀錄；origin、time 是這一版怎麼來的、什麼時候（最舊的一版不知道）
+struct NotesHistoryEntry: Equatable {
+    var versionId: Int64?
+    var notes: MeetingNotes
+    var templateId: String?
+    var origin: String?
+    var time: String?
+    var isCurrent: Bool { versionId == nil }
+}
+
 struct NotesVersion: SnakeCaseRecord, Identifiable {
     static let databaseTableName = "notes_versions"
     var id: Int64?
     var meetingId: Int64
     var notes: String
+    /// 換掉這一版的那次存檔是什麼（重新整理、校稿、手動編輯…）
     var reason: String
     var createdAt: String = Clock.now()
+    /// 這一版是用哪個範本整理的（migration v17、design §89）；不知道是 nil
+    var templateId: String?
 
     mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
 }
@@ -238,6 +279,18 @@ struct Job: SnakeCaseRecord, Identifiable, Hashable {
     var crashes = 0
     /// 失敗的種類（Error.logSummary，design §21.9）
     var errorKind: String?
+    /// 排隊的順序（migration v19、design §96.1）：大的先拿，一樣的照 id；平常是 0
+    var priority = 0
+
+    mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
+}
+
+/// 資料夾（migration v18、design §92、R118）：其他地方都記 id，名字只用來顯示
+struct Folder: SnakeCaseRecord, Identifiable, Hashable {
+    static let databaseTableName = "folders"
+    var id: Int64?
+    var name: String
+    var createdAt: String = Clock.now()
 
     mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
 }
@@ -246,6 +299,16 @@ struct GlossaryTerm: SnakeCaseRecord, Identifiable, Hashable {
     static let databaseTableName = "glossary"
     var id: Int64?
     var term: String
+    var createdAt: String = Clock.now()
+
+    mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
+}
+
+/// 詞彙表的群組（design §100.1、R126）：像標籤，一個詞可以在好幾組
+struct GlossaryGroup: SnakeCaseRecord, Identifiable, Hashable {
+    static let databaseTableName = "glossary_groups"
+    var id: Int64?
+    var name: String
     var createdAt: String = Clock.now()
 
     mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }

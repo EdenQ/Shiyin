@@ -3,6 +3,7 @@ import FluidAudio
 import AVFoundation
 import CoreAudio
 import AppKit
+import os
 import SwiftUI
 import UserNotifications
 
@@ -10,10 +11,16 @@ import UserNotifications
 /// 用 scripts/dev/shiyinctl 送指令；結果寫到指令指定的檔案。正式版（release）不會編進這段程式。
 @MainActor
 enum DebugControl {
-    static let notificationName = Notification.Name("com.weiwei.shiyin.debug")
+    /// 啟動時帶 SHIYIN_DEBUG_CHANNEL 就只收同一個值的 shiyinctl（好幾個測試版同時開著時分開）
+    static let notificationName = Notification.Name(ProcessInfo.processInfo.environment["SHIYIN_DEBUG_CHANNEL"]
+        .map { "com.weiwei.shiyin.debug." + $0 } ?? "com.weiwei.shiyin.debug")
     static let separator: Character = "\u{1F}"
     /// quit 指令：結束時不跳確認對話框，直接當成按了「結束」
     static var confirmQuit = false
+    /// DEBUG 的 export 指令進行中的匯出（exportcancel 取消，design §94）
+    static var debugExport: Task<Void, Never>?
+    /// exportcancel next：下一個 export 一開始就取消（很快做完的項目也驗得到取消後的清理）
+    static var cancelNextExport = false
 
     static func install() {
         DistributedNotificationCenter.default().addObserver(forName: notificationName, object: nil, queue: .main) { note in
@@ -29,9 +36,65 @@ enum DebugControl {
         guard let name = args.first else { return }
         if ForkDebug.intercept(args, model: model) { return }   // MA-FORK(F0)：fork 的 DEBUG 指令、蓋過上游的 windowshot、hotkey mute（fork design §F0.7）
         let id = args.count > 1 ? Int64(args[1]) : nil
+        // 指令照舊收資料夾的名字（R118、design §92.4），進來就換成 id；named 找不到是 nil，creating 找不到就建
+        func named(_ folder: String) -> Int64? { model.folders.first { $0.name == folder }?.id }
+        func creating(_ folder: String) -> Int64? { named(folder) ?? (try? model.db.createFolder(folder)) }
         switch name {
         case "select": model.showTrash = false; model.selection = id
         // notesview list|mindmap|people：紀錄分頁切換成條列、心智圖或人物（design §42.5；寫進共用設定，測完 defaults delete com.weiwei.shiyin notesView）
+        case "importlink":   // importlink [文字]：打開「從連結匯入」，有文字就先填好（design §99.6）
+            model.showLinkImport(args.dropFirst().joined(separator: " "))
+        case "importlinkpassword":   // importlinkpassword <密碼>：在「從連結匯入」輸入密碼、按確定（R137.1）
+            model.linkImport?.password = args.dropFirst().joined(separator: " ")
+            model.linkImport?.submitPassword()
+        case "importlinkstate":   // importlinkstate <輸出.json>：彈窗的狀態
+            guard let state = model.linkImport else { write(["open": false], to: args[1]); break }
+            var out: [String: Any] = ["open": true, "text": state.text]
+            switch state.status {
+            case .empty: out["status"] = "empty"
+            case .waiting: out["status"] = "waiting"
+            case .invalid: out["status"] = "invalid"
+            case .loading(let host): out["status"] = "loading"; out["host"] = host
+            case .failed(let message): out["status"] = "failed"; out["message"] = message
+            case .needsPassword(let host, let wrong): out["status"] = wrong ? "wrongPassword" : "needsPassword"; out["host"] = host
+            case .ready(let link, let summary):
+                out["status"] = "ready"
+                out["link"] = ["server": link.server.absoluteString, "id": link.id, "token": link.token ?? ""]
+                out["title"] = summary.title
+                out["from"] = summary.from.display
+                out["viewOnly"] = summary.viewOnly
+            }
+            write(out, to: args[1])
+        case "account":   // account <輸出.json>：帳號的種類、名稱、雲端的方案和用量（design §109.6）
+            let server = EnterpriseServer.shared
+            var out: [String: Any] = ["kind": "\(server.kind)", "displayName": server.displayName, "email": server.account?.email ?? "",
+                                      "status": "\(server.status)", "engine": UserDefaults.standard.string(forKey: AppSettings.transcriptionEngineKey) ?? "",
+                                      "provider": UserDefaults.standard.string(forKey: AppSettings.providerKey) ?? "",
+                                      "promptShown": UserDefaults.standard.bool(forKey: AppSettings.accountPromptShownKey), "sheet": model.showAccountSheet,
+                                      "promptCloud": UserDefaults.standard.bool(forKey: AppSettings.accountPromptCloudKey),
+                                      "workspaceSetting": UserDefaults.standard.string(forKey: CloudService.workspaceKey) ?? ""]
+            if let cloud = server.cloudAccount {
+                out["cloud"] = ["plan": cloud.planName, "workspace": cloud.workspace ?? "", "workspaces": cloud.workspaces.map(\.id),
+                                "transcribe": cloud.transcribeMinutes.map { ["used": $0.used, "limit": $0.limit ?? -1] } ?? [:],
+                                "summaries": cloud.summaries.map { ["used": $0.used, "limit": $0.limit ?? -1] } ?? [:]]
+            }
+            write(out, to: args[1])
+        case "accountprompt":   // accountprompt [reset]：reset 清掉「跳過了」再照規則判斷；沒參數直接打開舊用戶的彈窗
+            if args.count > 1 && args[1] == "reset" {
+                UserDefaults.standard.removeObject(forKey: AppSettings.accountPromptShownKey)
+                UserDefaults.standard.removeObject(forKey: AppSettings.accountPromptCloudKey)
+                model.promptAccountIfNeeded()
+            } else {
+                model.showAccountSheet = true
+            }
+        case "cloudaccount": Task { await EnterpriseServer.shared.refreshCloudAccount(force: true) }   // 重拿雲端的帳號資料
+        case "workspace": if args.count > 1 { Task { await EnterpriseServer.shared.selectWorkspace(args[1]) } }   // workspace <id>：換工作區
+        case "sharetext":   // sharetext <notes|mindMap|transcript|audio|package> <輸出.json>：郵件預先填好的標題、內文（design §108）
+            if let meeting = model.detail?.meeting, let item = ExportItem(rawValue: args[1]) {
+                write(["subject": ShareMailText.subject(meeting: meeting), "body": ShareMailText.body(item: item, meeting: meeting)], to: args[2])
+            }
+        case "mindmapzoom":   // mindmapzoom <倍數|off>：心智圖的縮放（官網截圖用，等於按縮放；切一次顯示方式才會重畫）
+            MindMapView.debugZoom = args.count > 1 ? Double(args[1]) : nil
         case "notesview":
             let view = args.count > 1 ? args[1].lowercased() : "list"
             UserDefaults.standard.set(view == "mindmap" ? "mindMap" : view == "people" ? "people" : "list", forKey: AppSettings.notesViewKey)
@@ -42,6 +105,16 @@ enum DebugControl {
                 if r.expandNotes { model.userNotesExpanded = true }
             }
         case "cancel": model.selection = id; model.cancelJobs()
+        case "prioritize": model.prioritizeTranscription(args[1].split(separator: ",").compactMap { Int64($0) }, announce: true)   // prioritize <會議 id>[,…]：等於選單的「先轉錄這場」（design §96.4）
+        case "glossaryorder":   // glossaryorder <會議 id> <輸出.json>：轉錄這場時詞彙的順序（design §98.5）
+            let started = Date()
+            if let id, let meeting = try? model.db.meeting(id), let context = try? model.db.glossaryContext(id) {
+                let terms = CompanyGlossary.merged((try? model.db.glossary().map(\.term)) ?? [])
+                let ranked = GlossaryOrder.rank(terms, context, groups: (try? model.db.glossaryGroups(of: terms)) ?? [])
+                write(["terms": ranked.terms, "related": ranked.related, "folderMeetings": context.folder.count, "recentMeetings": context.recent.count,
+                       "prompt": WhisperEngine.prompt(glossary: ranked.terms, language: meeting.meetingLanguage),
+                       "ms": Int(Date().timeIntervalSince(started) * 1000)], to: args[2])
+            }
         case "retry": model.selection = id; model.retry()
         case "retranscribe": model.selection = id; model.retranscribe()
         case "resummarize": model.selection = id; model.resummarize()
@@ -51,7 +124,8 @@ enum DebugControl {
         case "reload": model.reloadPeopleOverview(); model.reload()   // 直接改資料庫之後重讀
         // 資料夾自動歸類（design §72）
         case "folderrule":   // folderrule <資料夾> <JSON|-> [apply]：JSON 是 {"keywords":[…],"people":[id…],"templateId":…}
-            var rule = FolderRule(folder: args[1])
+            guard let folderId = creating(args[1]) else { break }
+            var rule = FolderRule(folderId: folderId)
             if args[2] != "-", let data = args[2].data(using: .utf8),
                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 rule.keywords = object["keywords"] as? [String] ?? []
@@ -59,9 +133,9 @@ enum DebugControl {
                 rule.templateId = object["templateId"] as? String
             }
             model.saveFolderRule(rule, applyNow: args.count > 3 && args[3] == "apply")
-        case "editfolderrule": model.editingFolderRule = args[1]   // 打開條件的編輯
+        case "editfolderrule": model.editingFolderRule = named(args[1])   // 打開條件的編輯
         case "autofile":
-            if let id, let folder = try? model.db.autoFile(id) { model.organized(id, folder: folder) }
+            if let id, let folder = try? model.db.autoFile(id) { model.organized(id, folderId: folder) }
         case "foldersuggest":   // foldersuggest <會議 id> <輸出.json>
             if let id, let meeting = try? model.db.meeting(id) {
                 let s = model.folderSuggestion(for: meeting)
@@ -77,14 +151,14 @@ enum DebugControl {
         case "foldersuggestion":   // foldersuggestion accept|dismiss <會議 id>
             if let mid = Int64(args[2]), let meeting = try? model.db.meeting(mid) {
                 if args[1] == "accept", let s = model.folderSuggestion(for: meeting) {
-                    model.acceptFolderSuggestion(mid, folder: s.folder)
+                    model.acceptFolderSuggestion(mid, folderId: s.folderId)
                 } else if args[1] == "dismiss" {
                     model.dismissFolderSuggestion(mid)
                 }
             }
         // 每一種東西都能直接改、刪（R100、design §74）
         case "renamemeetingui": if let id { model.requestRenameMeeting(id) }   // 等於側欄右鍵「重新命名…」、Return
-        case "folderdeleteui": model.confirmDeleteFolder = args[1]              // 等於資料夾的「刪除資料夾…」、Delete，打開確認
+        case "folderdeleteui": model.confirmDeleteFolder = named(args[1])              // 等於資料夾的「刪除資料夾…」、Delete，打開確認
         // 側欄的收合（R101、design §75）
         case "sidebarsection": if args.count > 2 { model.setSection(args[1], expanded: args[2] == "on") }   // sidebarsection <folders|meetings|people|group:…> on|off
         case "sidebarexpand": if args.count > 2 { model.setRow(args[1], expanded: args[2] == "on") }     // sidebarexpand <folder:名稱> on|off
@@ -121,13 +195,13 @@ enum DebugControl {
         case "floatclose": FloatingMenuController.shared.close()
         case "floatothers": FloatingMenuController.shared.ignoreOtherApps = args.count > 1 && args[1] == "off"   // floatothers off：點別的 app 不關選單
         case "foldernew": if args.count > 1 { model.createFolder(args[1]) }   // 等於按「資料夾」標題的「+」建立（R104）
-        case "importinto": if args.count > 2 { model.importDropped([URL(fileURLWithPath: args[2])], into: args[1]) }   // 等於從 Finder 把檔案拖到資料夾（R103.3）
+        case "importinto": if args.count > 2, let folder = creating(args[1]) { model.reload(); model.importDropped([URL(fileURLWithPath: args[2])], into: folder) }   // 等於從 Finder 把檔案拖到資料夾（R103.3）
         // 重新命名的彈窗（R102、design §76）：renameui <meeting|folder|person|bookmark|newfolder> <id、名稱或會議 id,…>
         case "renameui":
             guard args.count > 2 else { break }
             switch args[1] {
             case "meeting": if let i = Int64(args[2]) { model.renameTarget = .meeting(i) }
-            case "folder": model.renameTarget = .folder(args[2])
+            case "folder": if let folder = named(args[2]) { model.renameTarget = .folder(folder) }
             case "person": if let i = Int64(args[2]) { model.renameTarget = .person(i) }
             case "bookmark": if let i = Int64(args[2]) { model.renameTarget = .bookmark(i) }
             case "newfolder": model.renameTarget = .newFolder(args[2].split(separator: ",").compactMap { Int64($0) })
@@ -263,7 +337,8 @@ enum DebugControl {
             }
         case "reviewskipall":   // reviewskipall <會議 id>：等於按待確認分頁的「全部略過」（R41.5）
             model.selection = id
-            model.reviewDraft?.skipAllUnanswered(questionCount: model.detail?.notes?.reviewItems.count ?? 0,
+            let questions = model.detail.map { detail in (detail.notes?.reviewItems.indices ?? 0..<0).filter { !detail.revisingReviewItems.contains($0) } } ?? []
+            model.reviewDraft?.skipAllUnanswered(questions: questions,
                                                  speakers: model.detail.map { Array($0.speakerSuggestions.keys) } ?? [])
         case "review":
             // review <id> <答案 JSON：{"0":"答案"}> <略過的題號，逗號分隔>
@@ -272,12 +347,32 @@ enum DebugControl {
             let dismissed = Set(args[3].split(separator: ",").compactMap { Int($0) })
             model.submitReview(answers: Dictionary(uniqueKeysWithValues: answers.compactMap { k, v in Int(k).map { ($0, v) } }),
                                dismissed: dismissed)
+        // notesversion <會議 id> <版本 id|current>：等於在「版本紀錄」選那一版；usenotesversion：等於按「改用這一版」（design §89）
+        case "notesversion":
+            model.selection = id
+            let versionId = args.count > 2 ? Int64(args[2]) : nil
+            model.viewingNotes = versionId.flatMap { v in ((try? model.db.notesHistory(id ?? 0)) ?? []).first { $0.versionId == v } }
+        case "usenotesversion": model.useViewedNotesVersion()
+        case "morereview": model.selection = id; model.findMoreReview()   // morereview <會議 id>：等於按「再找不確定的地方」（design §88）
         case "replace":
             model.selection = id
             let result = model.replace(find: args[2], with: args[3], addToGlossary: args[4] == "1")
             write(["segmentsChanged": result?.segmentsChanged ?? -1, "notesChanged": result?.notesChanged ?? false], to: args[5])
         case "segment": model.updateSegment(id ?? 0, text: args[2])
-        case "speaker": model.selection = id; model.renameSpeaker(Int(args[2]) ?? 1, to: args[3])
+        case "speaker":   // speaker <會議 id> <說話者> <名字> [learn=0|1]：learn 是「用這段聲音認得他」（design §104.4）
+            model.selection = id
+            let learn = args.first { $0.hasPrefix("learn=") }.map { $0 == "learn=1" }
+            model.renameSpeaker(Int(args[2]) ?? 1, to: args[3], learnVoice: learn)
+        case "meetingvoice":   // meetingvoice <人的 id> <會議 id> on|off：人物頁的「用／不要用這場的聲音認他」（design §104.4）
+            if let person = Int64(args[1]), let meeting = Int64(args[2]).flatMap({ try? model.db.meeting($0) }) {
+                model.setMeetingVoice(personId: person, meeting: meeting, on: args[3] == "on")
+            }
+        case "personmeetings":   // personmeetings <人的 id> <輸出.json>：人物頁的會議，含 usesVoice、canUseVoice、voiceMeetings
+            let person = Int64(args[1]) ?? 0
+            let overview = (try? model.db.peopleOverview())?.first { $0.id == person }
+            write(["voiceMeetings": overview?.voiceMeetings ?? -1,
+                   "meetings": ((try? model.db.personMeetings(person)) ?? []).map {
+                       ["meetingId": $0.id, "usesVoice": $0.usesVoice, "canUseVoice": $0.canUseVoice] as [String: Any] }], to: args[2])
         // 聲紋（design §21.4）：notthis <會議 id> <說話者>（不是他）；people <輸出.json>；personrename <id> <名字>；
         // persondelete <id>；peopledeleteall
         case "notthis": model.selection = id; model.rejectVoiceprintMatch(Int(args[2]) ?? 1)
@@ -295,7 +390,12 @@ enum DebugControl {
         case "askall": model.loadAllQuestions(); model.askAll(args[2], scope: AskScope(rawValue: args[1]) ?? .all)
         case "questions":
             let list = args[1] == "all" ? ((try? model.db.questions(meetingId: nil)) ?? []) : ((try? model.db.questions(meetingId: Int64(args[1]))) ?? [])
-            write(["asking": model.asking != nil, "questions": list.map { ["question": $0.question, "scope": $0.scope, "provider": $0.provider,
+            let phase: String = switch model.askPhase {
+            case .keywords: "keywords"
+            case .answering(_, let count): "answering:\(count)"
+            case nil: ""
+            }
+            write(["asking": model.asking != nil, "askPhase": phase, "questions": list.map { ["question": $0.question, "scope": $0.scope, "provider": $0.provider,
                                                                             "answer": (try? JSONSerialization.jsonObject(with: Data($0.answer.utf8))) ?? [:]] }],
                   to: args[2])
         case "cancelask": model.cancelAsk()
@@ -318,6 +418,21 @@ enum DebugControl {
                    "countdown": model.meetingEndDeadline.map { max(0, $0.timeIntervalSinceNow) } ?? -1,
                    "recording": model.recorder.isRecording], to: args[1])
         case "meetingaction": RecordingIsland.isEnabled ? RecordingIsland.shared.perform(args[1]) : MeetingPromptPanel.shared.perform(args[1])
+        // 即時翻譯、字幕視窗（design §106.8）
+        case "subtitle":   // subtitle on|off|toggle|hotkey
+            switch args.count > 1 ? args[1] : "toggle" {
+            case "on": model.setSubtitles(true)
+            case "off": model.setSubtitles(false)
+            case "hotkey": GlobalHotKey.shared.fireSubtitle()   // 等於在別的 app 按 ⌃⌥⌘T
+            default: model.toggleSubtitles()
+            }
+        case "translationdisplay":   // translationdisplay translationFirst|originalFirst|translationOnly
+            if args.count > 1, TranslationDisplay(rawValue: args[1]) != nil { UserDefaults.standard.set(args[1], forKey: AppSettings.translationDisplayKey) }
+        case "dropdown":   // dropdown <名字>：打開畫面上的下拉按鈕（自己畫的選單，design §79.5）；dropdown list <輸出.json>：列出畫面上有哪些
+            if args.count > 2, args[1] == "list" { write(["names": FloatingMenuDropdownRegistry.shared.names], to: args[2]) }
+            else if args.count > 1 { _ = FloatingMenuDropdownRegistry.shared.open(args.dropFirst().joined(separator: " ")) }
+        case "translationoffer":   // translationoffer yes|no：按第一次問的提示列的「翻譯」「不用」
+            model.setTranslation(args.count > 1 && args[1] == "yes")
         case "island":   // island hover on|off：等於滑鼠移到錄音島上、移開（design §57.3）
             if args.count > 2, args[1] == "hover" { RecordingIsland.shared.state.hover = args[2] == "on"; RecordingIsland.shared.update() }
         // reportinfo <輸出.json>：回報問題會附上的內容和網址（不打開瀏覽器、不動剪貼簿，design §21.9）
@@ -395,6 +510,7 @@ enum DebugControl {
         case "template": model.selection = id; model.setTemplate(args[2])
         case "language": model.selection = id; model.setMeetingLanguage(MeetingLanguage(rawValue: args[2]) ?? .zh)
         case "transcribe-eval": transcribeEval(audio: args[1], options: args[2], output: args[3])   // design §17.1
+        case "echo-eval": echoEval(audio: args[1], output: args[2], report: args[3])   // design §97.5
         case "dump-golden": GoldenDump.run(fixtures: args[1], output: args[2])   // design-windows §4.1
         case "seedfixtures": GoldenDump.seed(fixtures: args[1], keys: Array(args.dropFirst(2)), into: model)   // 本地 MCP 的示範會議（design §44.6）
         case "mcpsetup":   // mcpsetup claudecode|codex|desktop <輸出.json>：等於按設定頁的「加到…」（design §44.6）
@@ -456,7 +572,19 @@ enum DebugControl {
             guard let textView = notesTextView() else { break }
             textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
             textView.insertText(args[1], replacementRange: textView.selectedRange())
+        case "topichover": model.debugTopicHover = args.count > 1 ? Int(args[1]) : nil   // topichover <第幾段|off>：當成滑過議題帶的那一段（design §87）
         case "notesvalue": write(["found": notesTextView() != nil, "text": notesTextView()?.string ?? ""], to: args[1])
+        // fieldtype <提示字> <文字>：提示字相符的單行輸入框（例如「搜尋逐字稿」）換成這段文字。走欄位編輯器的 insertText，
+        // 不經過輸入法（逐字稿搜尋的上一個、下一個，design §85）
+        case "fieldtype":
+            func find(_ view: NSView) -> NSTextField? {
+                if let field = view as? NSTextField, field.isEditable, field.placeholderString == args[1] { return field }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            guard args.count > 2, let field = NSApp.windows.lazy.filter(\.isVisible).compactMap({ $0.contentView.flatMap(find) }).first,
+                  field.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() as? NSTextView else { break }
+            editor.selectAll(nil)
+            editor.insertText(args[2], replacementRange: editor.selectedRange())
         // press <標籤> [第幾個，從 0 開始] [結果.json]：在 app 內走輔助使用的元件樹，按下標籤相符的按鈕。
         // 跟從外面用 AX 按的是同一條路，螢幕上鎖、視窗在別的桌面時也能用
         case "metrics":   // metrics <輸出.json> [reset]：效能計數（design §21.12）；加 reset 讀完歸零
@@ -577,6 +705,38 @@ enum DebugControl {
                     scroll.reflectScrolledClipView(scroll.contentView)
                 }
             }
+        case "micpause": model.recorder.setMicPaused(args.count > 1 && args[1] == "on")   // micpause on|off：等於按錄音畫面的麥克風圖示（design §90）
+        case "livestress":   // livestress <秒> <每秒幾行>：錄音中一直塞長短不一（4～300 字）的假即時文字、偶爾一次好幾行，未定稿的字每秒變 20 次，偶爾往上捲再回到底部（design §25）
+            let seconds = Double(args[1]) ?? 60, perSecond = max(Double(args.count > 2 ? args[2] : "") ?? 3, 0.5)
+            let recorder = model.recorder
+            Task { @MainActor in
+                let words = Array("今天的會議先確認上週的進度然後討論下一季的預算分配和人力安排還有新產品的上市時間表")
+                func sentence() -> String {
+                    let length = Bool.random() ? Int.random(in: 4...30) : Int.random(in: 30...300)
+                    return String((0..<length).map { _ in words.randomElement()! })
+                }
+                let start = Date()
+                var nextLine = Date(), nextScroll = Date().addingTimeInterval(7), volatile = ""
+                while Date().timeIntervalSince(start) < seconds && recorder.isRecording {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if Date() >= nextLine {
+                        for _ in 0..<(Int.random(in: 0..<6) == 0 ? Int.random(in: 2...5) : 1) {
+                            recorder.injectLive(final: volatile + sentence(), volatile: "")
+                        }
+                        volatile = ""
+                        nextLine = Date().addingTimeInterval(1 / perSecond)
+                    } else {
+                        volatile += String((0..<Int.random(in: 1...8)).map { _ in words.randomElement()! })
+                        recorder.injectLive(final: nil, volatile: volatile)
+                    }
+                    if Date() >= nextScroll {   // 往上捲一點，2 秒後回到底部（同「回到最新」前使用者自己捲回去）
+                        Self.handle(["livescroll", String(Double.random(in: 0.3...0.95))])
+                        try? await Task.sleep(for: .seconds(2))
+                        Self.handle(["livescroll", "1"])
+                        nextScroll = Date().addingTimeInterval(Double.random(in: 3...9))
+                    }
+                }
+            }
         case "axdump":   // axdump <輸出.txt>：倒出輔助使用的元件樹（角色、標籤），找 press 要用的標籤
             var lines: [String] = []
             func dump(_ element: NSAccessibilityProtocol, depth: Int) {
@@ -643,6 +803,16 @@ enum DebugControl {
                         NSApp.postEvent(event, atStart: false)
                     }
                 }
+            case "doubleq":
+                // 雙擊排進事件佇列（clickCount 1、2）：經過 app 的事件監看（逐字稿雙擊進編輯，design §79）
+                for clicks in [1, 2] {
+                    for (type, pressure) in [(NSEvent.EventType.leftMouseDown, Float(1)), (.leftMouseUp, 0)] {
+                        if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: pressure) {
+                            NSApp.postEvent(event, atStart: false)
+                        }
+                    }
+                }
             case "clickq", "clickqcmd", "clickqshift":
                 // 按下、放開都排進事件佇列，同真的點一下：經過手勢辨識、NSApp.currentEvent 是這一下，
                 // 表格按下後自己從佇列拿放開（直接 sendEvent 的話這些都不一樣，2026-11-17 驗側欄點擊卡住時發現）
@@ -697,11 +867,25 @@ enum DebugControl {
         case "appearance":   // appearance light|dark|system：只改這個 app 的外觀（巡檢淺色、深色用，不動系統設定）
             NSApp.appearance = args[1] == "light" ? NSAppearance(named: .aqua) : args[1] == "dark" ? NSAppearance(named: .darkAqua) : nil
         case "capturemenu": captureNextMenu(to: args[1])   // capturemenu <輸出.json>：接下來打開的選單寫出項目後關掉（配合外面送的真的滑鼠事件）
-        // keyat <return|delete|escape|f2> <視窗 id 或編號>：按鍵直接交給那個視窗（給第一回應者，同真的按鍵）
+        // keyat [shift+|cmd+…]<return|delete|escape|f2|…|g> <視窗 id 或編號>：按鍵直接交給那個視窗（給第一回應者，同真的按鍵）
         case "keyat":
             guard args.count > 2, let window = NSApp.windows.first(where: { $0.isVisible && ($0.identifier?.rawValue == args[2] || "\($0.windowNumber)" == args[2]) })
             else { break }
-            let (code, chars): (UInt16, String) = switch args[1] {
+            // 修飾鍵寫在前面：shift+return、cmd+g、cmd+shift+g（逐字稿搜尋的上一個、下一個，design §85）
+            var keyName = Substring(args[1])
+            var flags: NSEvent.ModifierFlags = []
+            while let plus = keyName.firstIndex(of: "+"), plus != keyName.startIndex {
+                switch keyName[..<plus] {
+                case "shift": flags.insert(.shift)
+                case "cmd": flags.insert(.command)
+                case "option": flags.insert(.option)
+                case "ctrl": flags.insert(.control)
+                default: break
+                }
+                keyName = keyName[keyName.index(after: plus)...]
+            }
+            let (code, chars): (UInt16, String) = switch keyName {
+            case "g": (5, flags.contains(.shift) ? "G" : "g")   // 真的 ⇧⌘G 送的字元是大寫
             case "delete": (51, "\u{7f}")
             case "space": (49, " ")
             case "escape": (53, "\u{1b}")
@@ -712,13 +896,34 @@ enum DebugControl {
             case "left": (123, String(UnicodeScalar(NSLeftArrowFunctionKey)!))
             default: (36, "\r")
             }
-            // 第四個參數 app：走 NSApp.sendEvent（會經過 app 的事件監看，自己畫的選單的鍵盤靠它）
+            // 第四個參數 app：走 NSApp.sendEvent（會經過 app 的事件監看，自己畫的選單的鍵盤靠它）；
+            // queue：排進事件佇列，NSApp.currentEvent 是這一下（同 mouseat clickq；onSubmit 看 ⇧ 要這個）；
+            // equiv：當成快捷鍵交給視窗（performKeyEquivalent，⌘G 這類；背景的 app 沒有 key window，排進佇列也收不到）
             let throughApp = args.count > 3 && args[3] == "app"
+            let queued = args.count > 3 && args[3] == "queue"
+            let equivalent = args.count > 3 && args[3] == "equiv"
+            // equivcg：同 equiv，但事件由 CGEvent 做（字元照目前的鍵盤配置和修飾鍵轉出來，同實體按鍵）
+            if args.count > 3, args[3] == "equivcg" {
+                if let cg = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true) {
+                    var cgFlags: CGEventFlags = []
+                    if flags.contains(.command) { cgFlags.insert(.maskCommand) }
+                    if flags.contains(.shift) { cgFlags.insert(.maskShift) }
+                    if flags.contains(.option) { cgFlags.insert(.maskAlternate) }
+                    if flags.contains(.control) { cgFlags.insert(.maskControl) }
+                    cg.flags = cgFlags
+                    if let event = NSEvent(cgEvent: cg) {
+                        log.info("keyat equivcg chars=\(event.characters ?? "", privacy: .public) ignoring=\(event.charactersIgnoringModifiers ?? "", privacy: .public)")
+                        _ = window.performKeyEquivalent(with: event)
+                    }
+                }
+                break
+            }
             for type in [NSEvent.EventType.keyDown, .keyUp] {
-                if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                                 windowNumber: window.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
                                                 isARepeat: false, keyCode: code) {
-                    if throughApp { NSApp.sendEvent(event) } else { window.sendEvent(event) }
+                    if equivalent { if type == .keyDown { _ = window.performKeyEquivalent(with: event) } }
+                    else if queued { NSApp.postEvent(event, atStart: false) } else if throughApp { NSApp.sendEvent(event) } else { window.sendEvent(event) }
                 }
             }
         // pressbutton <按鈕的字> [視窗編號]：按 AppKit 的按鈕（確認對話框的 NSAlert 在桌面層時 AX 看不到、clickat 點不到）
@@ -730,8 +935,34 @@ enum DebugControl {
             let windows = NSApp.windows.filter { $0.isVisible && (args.count < 3 || "\($0.windowNumber)" == args[2]) }
             windows.lazy.compactMap { $0.contentView.flatMap(find) }.first?.performClick(nil)
         case "bookmark": model.addBookmark(at: Double(args[2]) ?? 0, meetingId: id)
-        case "addterm": model.addTerms(args[1].replacingOccurrences(of: "\\n", with: "\n"))   // 一次好幾個（R94.1）：「\n」當換行
+        // 一次好幾個（R94.1）：「\n」當換行；第二個參數是群組 id 時放進那一組（看著那一組時新增，design §100.4）
+        case "addterm": model.addTerms(args[1].replacingOccurrences(of: "\\n", with: "\n"), group: args.count > 2 ? Int64(args[2]) : nil)
+        // 詞彙表的群組（design §100.4）：glossarygroup add <名稱> | rename <id> <名稱> | delete <id> | set <群組 id> <詞 id,…> on|off
+        case "glossarygroup":
+            switch args[1] {
+            case "add": model.createGlossaryGroup(args[2])
+            case "rename": if let id = Int64(args[2]) { model.renameGlossaryGroup(id, to: args[3]) }
+            case "delete": if let id = Int64(args[2]) { model.deleteGlossaryGroup(id) }
+            case "set": if let id = Int64(args[2]) { model.setGroup(id, terms: args[3].split(separator: ",").compactMap { Int64($0) }, on: args[4] == "on") }
+            default: break
+            }
+        // 詞彙頁（design §110）：選幾個詞、在框裡打字、按 Return
+        case "glossaryselect":   // glossaryselect <詞,…>（空的是取消選取）
+            let wanted = Set((args.count > 1 ? args[1] : "").split(separator: ",").map { $0.lowercased() })
+            model.glossarySelection = Set(model.glossary.filter { wanted.contains($0.term.lowercased()) }.compactMap(\.id))
+        case "glossaryfind": model.glossaryQuery = args.dropFirst().joined(separator: " ")   // glossaryfind <字>（\n 寫成換行）
+            .replacingOccurrences(of: "\\n", with: "\n")
+        case "glossaryfindsubmit":
+            if case .group(let id) = model.glossaryFilter { model.submitGlossaryFind(group: id) } else { model.submitGlossaryFind(group: nil) }
+        case "glossaryfilter":   // glossaryfilter all|none|<群組 id>：設定頁的詞彙表看哪一組
+            model.glossaryFilter = args[1] == "all" ? .all : args[1] == "none" ? .ungrouped : Int64(args[1]).map { .group($0) } ?? .all
+        case "glossarysort": UserDefaults.standard.set(args[1], forKey: AppSettings.glossarySortKey)   // added|recent|alpha（寫進共用設定，測完 defaults delete）
         case "dismissterm": model.dismissGlossarySuggestion(args[1])
+        // 詞彙表匯出、匯入（R117），不開面板；第二個參數是群組 id 時只匯出那一組、匯入到那一組（design §100.4）
+        case "glossaryexport":
+            let group = args.count > 2 ? Int64(args[2]) : nil
+            model.exportGlossary(to: URL(fileURLWithPath: args[1]), terms: group.map { id in model.glossary.filter { model.glossaryMemberships[$0.id ?? -1]?.contains(id) == true } })
+        case "glossaryimport": model.importGlossary(from: URL(fileURLWithPath: args[1]), group: args.count > 2 ? Int64(args[2]) : nil)
         case "record":
             switch args[1] {
             case "start": model.startRecording()
@@ -742,6 +973,8 @@ enum DebugControl {
         case "importsheet": model.requestImport(args.dropFirst().map { URL(fileURLWithPath: $0) })   // 只打開匯入對話框
         case "recordstall":   // recordstall <秒數|off> [聲道]：模擬錄音的音源停止送資料（design §20.2）
             model.recorder.simulateStall(channel: args.count > 2 ? Int(args[2]) ?? 0 : 0, seconds: args[1] == "off" ? nil : Double(args[1]) ?? 5)
+        case "recordzero":   // recordzero：麥克風那一聲道照常送資料但全是 0，重新連接才恢復（看門狗看不到，靠全是 0 的重新連接）
+            model.recorder.simulateZeros()
         case "recordinterrupt":   // recordinterrupt [聲道]：等於音源發現裝置變了，Recorder 會重新開始這個音源
             model.recorder.simulateInterruption(channel: args.count > 1 ? Int(args[1]) ?? 0 : 0)
         case "recordflap":   // recordflap <次數> [秒數]：麥克風接下來幾次開始收音後都說裝置變了，每次重新開始花幾秒（design §50.4）
@@ -751,10 +984,12 @@ enum DebugControl {
         case "stoptimer":   // stoptimer <秒數|off>：從現在起幾秒後定時停止（design §84）
             model.setStopTimer(args.count > 1 && args[1] != "off" ? Date().addingTimeInterval(Double(args[1]) ?? 0) : nil)
         case "record-sim":
-            // record-sim <音檔> <倍速> <both: 1/0/2>：2 是雙聲道、電腦聲音那一聲道全是 0（design §51.1）
+            // record-sim <音檔> <倍速> <both: 1/0/2/3>：2 是雙聲道、電腦聲音那一聲道全是 0（design §51.1）；
+            // 3 是雙聲道的音檔左邊送麥克風、右邊送電腦聲音（喇叭的回音，design §97.5）；4 是只錄電腦聲音（一個聲道，design §35.1）
             let channels = args.count > 3 ? args[3] : "0"
             model.startSimulatedRecording(file: URL(fileURLWithPath: args[1]), speed: Double(args[2]) ?? 1,
-                                          both: channels == "1" || channels == "2", systemSilent: channels == "2")
+                                          both: ["1", "2", "3"].contains(channels), systemSilent: channels == "2", stereo: channels == "3",
+                                          systemOnly: channels == "4")
         case "reminders": model.selection = id; model.addActionItemsToReminders()   // reminders <會議 id>：等於按「加到提醒事項」（design §52.2）
         case "reminderdone":   // reminderdone <會議 id> <第幾項，0 開始>：假的提醒事項裡把那場會議的第幾項設成完成
             let matching = FakeReminders.shared.entries.indices.filter { Reminders.meetingAndKey(FakeReminders.shared.entries[$0].item.url)?.meetingId == id }
@@ -770,9 +1005,10 @@ enum DebugControl {
                 }
             }
         case "enrolldelete": model.deleteEnrollment()
-        case "sidebar":   // sidebar people|meetings：側欄的「會議｜人物」（design §60.2）
-            model.sidebarMode = args.count > 1 && args[1] == "people" ? .people : .meetings
+        case "sidebar":   // sidebar people|meetings|glossary：側欄的「所有會議／人物／詞彙」（design §60.2、§103）
+            model.sidebarMode = args.count > 1 ? SidebarMode(rawValue: args[1]) ?? .meetings : .meetings
             model.reloadPeopleOverview()
+        case "openglossary": model.showGlossary()   // 等於按設定頁的「打開詞彙表」（design §103）
         case "person":   // person <人的 id>：側欄切到人物、選這個人
             model.sidebarMode = .people
             model.reloadPeopleOverview()
@@ -783,6 +1019,8 @@ enum DebugControl {
         case "systempermission":   // systempermission <denied|granted|notDetermined|real>：蓋掉查到的「錄製系統音訊」權限（design §51.1）
             SystemAudioPermission.debugOverride = SystemAudioPermission(rawValue: args[1])
         case "seek": model.player.seek(to: Double(args[1]) ?? 0, play: args.count > 2 && args[2] == "play")
+        case "seekitem":   // seekitem <秒> <anchor>：等於按了紀錄某一條的時間點（anchor 是 summary:0、topicPoint:1:2、topic:0 這類，design §101.3）
+            model.player.seek(to: Double(args[1]) ?? 0, play: false, anchor: args.count > 2 ? args[2] : nil)
         case "rate": model.player.setRate(Float(args[1]) ?? 1)
         case "playvolume": model.player.setVolume(Float(args[1]) ?? 1)   // playvolume <0～1>（design §49.3）
         case "toggle": model.player.toggle()
@@ -791,13 +1029,45 @@ enum DebugControl {
             let item = ExportItem(rawValue: args[1]) ?? .notes
             let url = URL(fileURLWithPath: args[3])
             let meetingId = args.count > 6 ? Int64(args[6]) : model.selection
-            Task {
+            // 收到的每一次進度寫進 <路徑>.progress.json（R120、design §94）；exportcancel 取消進行中的這一個
+            let values = OSAllocatedUnfairLock(initialState: [Double]())
+            debugExport = Task {
+                var result = "ok"
                 do {
                     guard let meetingId else { throw AppModel.ExportError.meetingGone }
                     try await model.export(item, format: args[2], times: args.count <= 4 || args[4] == "1",
-                                           speakers: args.count <= 5 || args[5] == "1", meetingId: meetingId, to: url)
+                                           speakers: args.count <= 5 || args[5] == "1", meetingId: meetingId, to: url,
+                                           progress: { p in values.withLock { $0.append(p) } })
+                } catch is CancellationError {
+                    result = "cancelled"
+                } catch {
+                    result = "error"
+                    try? "ERROR \(error.localizedDescription)".write(to: url.appendingPathExtension("error"), atomically: true, encoding: .utf8)
                 }
-                catch { try? "ERROR \(error.localizedDescription)".write(to: url.appendingPathExtension("error"), atomically: true, encoding: .utf8) }
+                write(["result": result, "values": values.withLock { $0 }, "exists": FileManager.default.fileExists(atPath: url.path)],
+                      to: url.path + ".progress.json")
+            }
+            if cancelNextExport {
+                cancelNextExport = false
+                debugExport?.cancel()
+            }
+        case "exportcancel": if args.count > 1 && args[1] == "next" { cancelNextExport = true } else { debugExport?.cancel() }
+        case "exporttranscript":
+            // exporttranscript <會議 id> <格式> <輸出> [translate]：匯出逐字稿（時間點、說話者都含），translate 時附上翻譯（R132.10、design §106.8）；
+            // 結果寫進 <輸出>.result.json（result、error）
+            guard args.count > 3, let meetingId = Int64(args[1]) else { break }
+            let url = URL(fileURLWithPath: args[3])
+            let translate = args.count > 4 && args[4] == "translate"
+            Task {
+                var info: [String: Any] = ["result": "ok"]
+                do {
+                    let translations = translate ? try await model.exportTranslations(meetingId: meetingId, progress: { _ in }) : nil
+                    try await model.export(.transcript, format: args[2], times: true, speakers: true, meetingId: meetingId, to: url,
+                                           translations: translations)
+                } catch {
+                    info = ["result": "error", "error": error.localizedDescription]
+                }
+                write(info, to: url.path + ".result.json")
             }
         case "import":   // import [lang=ja] [minSpeakers=6] <檔案>…（minSpeakers：匯入對話框的「大約幾個人」，design §26.2）
             var files = Array(args.dropFirst()), options = ImportOptions()
@@ -868,6 +1138,65 @@ enum DebugControl {
             if let which = ModelStore.Model(rawValue: args[1]) { model.models.debugURLs[which] = args[2] == "-" ? nil : URL(string: args[2]) }
         case "llmurl":     // llmurl <anthropic|openai|gemini|openaiCompatible> <網址>：API 改送到本機的假伺服器；網址給 - 就改回原本的
             if let provider = LLMProvider(rawValue: args[1]) { LLMClient.debugBaseURLs[provider] = args[2] == "-" ? nil : args[2] }
+        // 分享會議（design §99.6）：share <會議 id> <JSON 選項> <輸出.json>（JSON：emails、link、days、contents；同按「分享」）、
+        // shareinfo <會議 id> <輸出.json>、sharedwithme <輸出.json>、shareimport <分享 id>、shareopen <shiyin://share?…>（會跳確認）、
+        // shareupdate <會議 id>、sharecancel（同分享視窗進度旁的「取消」）、sharestop <會議 id>、shareselect <分享 id>（側欄點那一場）、
+        // shareopensheet <會議 id> [email]（email：直接打開「用 email 寄出」那一頁）
+        case "share":
+            guard let id, args.count > 3, let data = args[2].data(using: .utf8), let options = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { break }
+            let c = options["contents"] as? [String: Bool] ?? [:]
+            let contents = EnterpriseShares.Contents(audio: c["audio"] ?? true, userNotes: c["userNotes"] ?? true, documents: c["documents"] ?? true)
+            model.errorMessage = nil
+            model.shareTask = Task {
+                let back = await model.shareMeeting(id, emails: options["emails"] as? [String] ?? [], link: options["link"] as? String, password: options["password"] as? String,
+                                                    days: options["days"] as? Int, contents: contents, viewOnly: options["viewOnly"] as? Bool ?? false)
+                write(["ok": model.shareId(id) != nil, "error": model.errorMessage ?? "", "shareId": model.shareId(id) ?? "", "notAdded": back], to: args[3])
+            }
+        case "sharecancel": model.shareTask?.cancel()
+        case "shareinfo":
+            guard let id, args.count > 2 else { break }
+            Task {
+                await model.loadShareDetail(id)
+                let d = model.shareDetails[id]
+                write(["shareId": model.shareId(id) ?? "", "version": d?.version ?? 0, "recipients": d?.recipients.map { ["email": $0.email, "opened": $0.openedAt != nil, "imported": $0.importedAt != nil] } ?? [],
+                       "link": d?.link?.url ?? "", "access": d?.link?.access ?? "", "expiresAt": d?.expiresAt ?? "", "uploading": d?.uploading ?? false,
+                       "viewOnly": d?.viewOnly ?? false,
+                       "contents": ["audio": d?.contents.audio ?? false, "userNotes": d?.contents.userNotes ?? false, "documents": d?.contents.documents ?? false]], to: args[2])
+            }
+        case "sharedwithme":
+            Task {
+                await model.refreshSharedWithMe()
+                write(["items": model.sharedWithMe.map { ["id": $0.id, "title": $0.title, "from": $0.from.email, "version": $0.version, "importedVersion": $0.importedVersion ?? 0, "isNew": $0.isNew] }], to: args[1])
+            }
+        // shareimport <分享 id> [replace|copy]：之前匯入過時，replace 取代、copy 另存一份（沒給就跳出問的視窗）
+        case "shareimport":
+            if let item = model.sharedWithMe.first(where: { $0.id == args[1] }) {
+                let replace: Bool? = args.count > 2 ? args[2] == "replace" : nil
+                Task { await model.importShared(item, replace: replace) }
+            }
+        case "shareopen": if let url = URL(string: args[1]) { Task { await model.openShareLink(url) } }
+        case "shareupdate": if let id { model.shareTask = Task { await model.updateShareContents(id) } }
+        case "sharestop": if let id { Task { await model.stopSharing(id) } }
+        // sharelink <會議 id> <company|team|password|public|none> [密碼]：同分享視窗改連結的權限、改密碼（R137.1）
+        case "sharelink": if let id, args.count > 2 { Task { await model.setShareLink(id, access: args[2] == "none" ? nil : args[2], password: args.count > 3 ? args[3] : nil) } }
+        case "shareviewonly": if let id, args.count > 2 { Task { await model.setShareViewOnly(id, args[2] == "on") } }   // shareviewonly <會議 id> on|off（R137.2）
+        case "shareselect": model.selectShared(args[1])
+        case "shareopensheet": if let id { model.shareTarget = ShareTarget(meetingId: id, email: args.count > 2 && args[2] == "email") }
+        // shareemail <會議 id> <pdf,docx,shiyin> <輸出.json>：做好「用 email 寄出」的附件、不開郵件 app（R125.11）
+        case "shareemail":
+            guard let id, args.count > 3, let meeting = try? model.db.meeting(id) else { break }
+            let items = Set(args[2].split(separator: ",").compactMap { EmailAttachment(rawValue: String($0)) })
+            Task {
+                do {
+                    let files = try await model.emailAttachments(id, items: items)
+                    write(["subject": EmailDraft.subject(meeting), "body": EmailDraft.body(meeting, package: items.contains(.shiyin)),
+                           "files": files.map { ["name": $0.lastPathComponent,
+                                                 "bytes": ((try? FileManager.default.attributesOfItem(atPath: $0.path))?[.size] as? NSNumber)?.intValue ?? 0] }],
+                          to: args[3])
+                } catch {
+                    write(["error": error.localizedDescription], to: args[3])
+                }
+            }
         case "enterprise":
             // 企業伺服器（design §36.7）：login <網址> <信箱> <輸出.json>（伺服器開發用的登入，不經過瀏覽器）、logout、expire（access token 立刻過期）、
             // local <會議 id>（等於按「改在這台電腦轉錄」）。登入會寫進共用的設定（網址、帳號），測完用 defaults delete 清掉
@@ -877,6 +1206,17 @@ enum DebugControl {
                 Task {
                     do {
                         try await EnterpriseServer.shared.debugDevSignIn(args[2], email: args[3])
+                        write(["ok": true, "state": EnterpriseServer.shared.debugState], to: output)
+                    } catch {
+                        write(["ok": false, "error": error.localizedDescription], to: output)
+                    }
+                    model.refreshEnvironment()
+                }
+            case "signup":   // signup <網址> <信箱> <密碼> <輸出.json>：雲端版的建立帳號（不經過瀏覽器）
+                let output = args[5]
+                Task {
+                    do {
+                        try await EnterpriseServer.shared.debugSignUp(args[2], email: args[3], password: args[4])
                         write(["ok": true, "state": EnterpriseServer.shared.debugState], to: output)
                     } catch {
                         write(["ok": false, "error": error.localizedDescription], to: output)
@@ -924,11 +1264,13 @@ enum DebugControl {
                    "action": problem?.actionTitle ?? "",
                    "shown": model.summarizerProblem.map { String(describing: $0) } ?? "",
                    "loggedIn": ["claude": CLILoginCache.loggedIn(.claude).map { $0 ? "yes" : "no" } ?? "unknown",
-                                "codex": CLILoginCache.loggedIn(.codex).map { $0 ? "yes" : "no" } ?? "unknown"]], to: args[1])
-        case "loginrefresh":   // loginrefresh：重新查 claude、codex 的登入狀態
+                                "codex": CLILoginCache.loggedIn(.codex).map { $0 ? "yes" : "no" } ?? "unknown",
+                                "antigravity": CLILoginCache.loggedIn(.antigravity).map { $0 ? "yes" : "no" } ?? "unknown"]], to: args[1])
+        case "loginrefresh":   // loginrefresh：重新查 claude、codex、agy 的登入狀態
             Task {
                 await CLILogin.refresh(.claude)
                 await CLILogin.refresh(.codex)
+                await CLILogin.refresh(.antigravity)
             }
         case "listmodels":  // listmodels <整理工具> <結果.json>：設定頁「選擇」用的模型清單
             if let provider = LLMProvider(rawValue: args[1]) {
@@ -943,10 +1285,15 @@ enum DebugControl {
         case "snapshot": snapshot(to: args[1], scheme: args.count > 2 ? args[2] : "light", target: args.count > 3 ? args[3] : "detail")
         case "filter": model.filter = args.count > 1 ? args[1] : ""
         // 資料夾（R9.2）：名稱用「-」表示空的
-        case "folder": if let id { model.moveToFolder(id, folder: args[2] == "-" ? "" : args[2]) }
-        case "folderfilter": model.folderFilter = args.count > 1 && args[1] != "-" ? args[1] : nil
-        case "renamefolder": model.renameFolder(args[1], to: args[2])
-        case "deletefolder": model.deleteFolder(args[1])
+        case "folder":   // folder <會議 id> <資料夾名稱|->：沒有這個資料夾就建一個（同以前）
+            if let id {
+                if args[2] == "-" { model.moveToFolder(id, folderId: nil) }
+                else if let folder = named(args[2]) { model.moveToFolder(id, folderId: folder) }
+                else { model.moveToNewFolder([id], name: args[2]) }
+            }
+        case "folderfilter": model.folderFilter = args.count > 1 && args[1] != "-" ? named(args[1]) : nil
+        case "renamefolder": if let folder = named(args[1]) { model.renameFolder(folder, to: args[2]) }
+        case "deletefolder": if let folder = named(args[1]) { model.deleteFolder(folder) }
         // 更新（R10.6）
         case "setupdateurl": UserDefaults.standard.set(args.count > 1 && args[1] != "-" ? args[1] : nil, forKey: Updater.urlKey)
         case "checkupdate": Task { await model.updater.check(userInitiated: true) }
@@ -966,12 +1313,23 @@ enum DebugControl {
         case "usageage": UsageStats.shared.debugAge(days: Int(args[1]) ?? 1)   // usageage <天數>：把今天的匯總改成幾天前
         case "usagesend": Task { await UsageStats.shared.sendPending() }
         // 全域快捷鍵（R11.3）：不能送按鍵，用這個模擬按下
-        case "hotkey":   // hotkey [bookmark]：模擬按下 ⌃⌥⌘R（或 ⌃⌥⌘B）
-            if args.count > 1 && args[1] == "bookmark" { GlobalHotKey.shared.fireBookmark() } else { GlobalHotKey.shared.fire() }
+        case "hotkey":   // hotkey [bookmark|mic]：模擬按下 ⌃⌥⌘R（或 ⌃⌥⌘B、⌃⌥⌘M）
+            switch args.count > 1 ? args[1] : "" {
+            case "bookmark": GlobalHotKey.shared.fireBookmark()
+            case "mic": GlobalHotKey.shared.fireMic()
+            default: GlobalHotKey.shared.fire()
+            }
         case "hotkeyenable": GlobalHotKey.shared.setEnabled(args[1] == "1")
         // 點通知後的動作（系統的點擊沒辦法模擬，直接呼叫同一個處理函式）
         case "opennotification": if let id { model.notifier.onOpen?(id) }
-        case "exportsheet": if args.count < 2 || args[1] == "1" { model.openExportSheet() } else { model.showExportSheet = false }
+        // exportsheet 1 [<項目> <格式> [<存檔路徑>]]：打開匯出對話框、選好項目和格式；給了存檔路徑時「存檔…」不開存檔面板、
+        // 直接寫到那裡（截匯出中的對話框、驗 ✕ 和 Esc 取消，design §94）。exportsheet 0：關掉（同按 ✕）
+        case "exportsheet":
+            if args.count < 2 || args[1] == "1" {
+                ExportSheet.debugChoice = args.count > 3 ? (ExportItem(rawValue: args[2]) ?? .notes, args[3]) : nil
+                ExportSheet.debugSaveURL = args.count > 4 ? URL(fileURLWithPath: args[4]) : nil
+                model.openExportSheet()
+            } else { model.showExportSheet = false }
         // quit：照正常流程結束拾音（錄音中、有工作時等於在確認對話框按「結束」）
         case "quit":
             confirmQuit = true
@@ -1046,7 +1404,7 @@ enum DebugControl {
         case "setkey": try? Keychain.set(args[1], args[2])          // setkey anthropic|openai <key>
         case "delkey": Keychain.delete(args[1])
         case "settings": model.openWindowById?(SettingsPage.windowID)
-        case "preview":   // preview <settings|onboarding [步驟]|import|rename|stoptimer|menubar> [front] [height=<點>]（import：匯入對話框；rename：說話者的改名小視窗，design §26.2、§24.2）
+        case "preview":   // preview <settings|onboarding [步驟]|import|rename|stoptimer|menubar|askall> [front] [height=<點>]（import：匯入對話框；rename：說話者的改名小視窗，design §26.2、§24.2）
             // 設定視窗要 app 在前景才打得開；這裡把畫面放進桌面層的無邊框視窗（被所有視窗蓋住；
             // 螢幕外的視窗截不到），不搶前景，再用 screencapture -l 截（closewindow <settings|onboarding>-preview 關掉）。
             // preview detail：目前選取的會議頁（量長會議的效能用，design §21.12：不在畫面上的視窗 SwiftUI 不更新）
@@ -1074,7 +1432,7 @@ enum DebugControl {
             window.title = window.identifier!.rawValue
             window.isReleasedWhenClosed = false
             // editinfo、replace：會議頁裡自己打開的彈窗（編輯會議資訊、用詞修正，design §80），用目前選取的會議
-            if args.count > 1, ["import", "rename", "editinfo", "replace", "rediarize", "noteseditor", "stoptimer", "menubar"].contains(args[1]) {
+            if args.count > 1, ["import", "rename", "editinfo", "replace", "rediarize", "noteseditor", "stoptimer", "menubar", "askall", "account"].contains(args[1]) {
                 window.identifier = NSUserInterfaceItemIdentifier("\(args[1])-preview")
                 window.title = window.identifier!.rawValue
                 let view: AnyView = switch args[1] {
@@ -1088,9 +1446,12 @@ enum DebugControl {
                     if let notes = model.detail?.notes {
                         AnyView(NotesEditor(notes: .constant(notes)) { _ in }.frame(width: 900, height: 560).environment(model))
                     } else { AnyView(EmptyView()) }
+                case "askall": AnyView(AskAllView().frame(width: 640, height: 560).environment(model))   // 問所有會議的視窗（design §107）
+                case "account": AnyView(AccountSheet().environment(model).tint(.celadon))   // 舊用戶的帳號彈窗（design §109.3）
                 case "rediarize":   // 重新辨識說話者（示範會議沒有錄音，requestRediarize 打不開）
                     { model.rediarizeMeetingId = model.selection; return AnyView(RediarizeSheet().environment(model)) }()
-                default: AnyView(RenameSpeakerForm(name: .constant("說話者 2"), automatic: true, onReject: {},   // l10n-skip
+                default: AnyView(RenameSpeakerForm(name: .constant(args.contains("learn") ? "陳美玲" : "說話者 2"), automatic: !args.contains("learn"),   // l10n-skip
+                                                   learnVoice: args.contains("learn") ? .constant(true) : nil, onReject: {},   // rename learn：有「用這段聲音認得他」（design §104.3）
                                                    mergeTargets: [(1, "小明"), (3, "說話者 3")], onMerge: { _ in }, onSave: {}))   // l10n-skip
                 }
                 window.contentView = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
@@ -1123,10 +1484,10 @@ enum DebugControl {
             "splittingMeeting": model.applyingEdit ?? -1,
             "tab": model.tab.rawValue, "reviewExpanded": model.reviewExpanded, "userNotesExpanded": model.userNotesExpanded,
             "notesView": UserDefaults.standard.string(forKey: AppSettings.notesViewKey) ?? "list",
-            "folderRules": model.folderRules.map { ["folder": $0.folder, "keywords": $0.keywords, "people": $0.people,
+            "folderRules": model.folderRules.map { ["folder": model.folderName($0.folderId), "folderId": $0.folderId, "keywords": $0.keywords, "people": $0.people,
                                                     "templateId": $0.templateId ?? ""] as [String: Any] },
             "confirmRemovePerson": model.confirmRemovePerson ?? -1,
-            "confirmDeleteFolder": model.confirmDeleteFolder ?? "",
+            "confirmDeleteFolder": model.folderName(model.confirmDeleteFolder),
             "renameTarget": model.renameTarget?.id ?? "",
             "editingNoteItem": model.editingNoteItem.map { "\($0)" } ?? "",
             "sidebarCollapsed": model.sidebarCollapsed.sorted(), "sidebarExpanded": model.sidebarExpanded.sorted(),
@@ -1147,6 +1508,7 @@ enum DebugControl {
                 d.notes.map { MindMap.topicRanges(notes: $0, duration: max(model.player.duration, Double(d.meeting.durationSeconds ?? 0)),
                                                   untitled: MindMap.topicLabel(.interface)) }
             }.map { $0.map { ["branch": $0.branch, "title": $0.title, "start": $0.start, "end": $0.end] } } ?? [],
+            "topicHover": model.debugTopicHover ?? -1,   // 當成滑過的議題帶那一段（design §87），沒有是 -1
             // 會議的參考文件（design §39.7）：選取中的會議
             "documents": (model.detail?.documents ?? []).map { d -> [String: Any] in
                 let use = model.detail?.documentUse[d.id ?? 0]
@@ -1174,11 +1536,18 @@ enum DebugControl {
             },
             "glossary": model.glossary.map(\.term),
             "glossarySuggestions": model.glossarySuggestions.map { ["term": $0.term, "source": $0.sourceLabel] },
+            "glossarySelection": model.glossary.filter { model.glossarySelection.contains($0.id ?? -1) }.map(\.term),
+            "glossaryFind": model.glossaryQuery,
+            "glossaryFindHint": model.glossaryFindHint(model.glossaryQuery) ?? "",
             "environment": model.environment.items.map { ["name": $0.name, "ok": $0.ok, "detail": $0.detail, "fix": $0.fix] },
             "meetings": model.meetings.map { ["id": $0.id, "title": $0.meeting.displayTitle, "date": $0.meeting.meetingDate,
                                                "status": model.status($0).label, "audio": $0.meeting.audioFile,
-                                               "template": $0.meeting.templateId, "folder": $0.meeting.folder] },
+                                               "template": $0.meeting.templateId, "folder": model.folderName($0.meeting.folderId), "folderId": $0.meeting.folderId.map { $0 as Any } ?? NSNull()] },
             "queuedCount": model.queuedCount,
+            "transcribeQueue": model.transcribeQueue,
+            "glossaryGroups": model.glossaryGroups.map { group in
+                ["id": group.id ?? 0, "name": group.name, "terms": model.glossaryMemberships.values.count { $0.contains(group.id ?? 0) }] as [String: Any]
+            },
             "filteredCount": model.filteredMeetings.count,
             "menuBarSymbol": model.menuBarSymbol,
             "micStatus": AVCaptureDevice.authorizationStatus(for: .audio).rawValue,
@@ -1206,13 +1575,51 @@ enum DebugControl {
                 ["lane": lane.rawValue, "job": r.job.id ?? 0, "kind": r.job.kind.rawValue, "stage": r.stage, "progress": r.progress ?? -1,
                  "remaining": r.remaining ?? -1, "server": r.server.map { ["text": $0.text, "waiting": $0.waiting] } as Any] },
             "enterprise": EnterpriseServer.shared.debugState,
-            // 找到的 claude、codex：使用者自己裝的，或桌面版附的（design §37.4）
+            // 找到的 claude、codex、agy：使用者自己裝的，或桌面版附的（design §37.4）
             "tools": ["claude": Paths.locateTool("claude").map { ["path": $0.url.path, "desktopApp": $0.desktopApp ?? ""] } as Any,
                       "codex": Paths.locateTool("codex").map { ["path": $0.url.path, "desktopApp": $0.desktopApp ?? "",
                                                                 "extraPath": $0.extraPath] } as Any,
+                      "agy": Paths.findTool("agy")?.path as Any,
                       "claudeDesktop": DesktopApps.hasClaude],
             "transcriptionEngine": AppSettings.transcriptionEngine,
             "textSize": TextSize.level,   // 會議內容的文字大小（design §38.5）
+            // 即時逐字稿翻譯（design §106.4）
+            "liveTranslation": { () -> [String: Any] in
+                let t = model.liveTranslator
+                let status: String = switch t.status {
+                case .unavailable: "unavailable"
+                case .needsDownload: "needsDownload"
+                case .ready: "ready"
+                case .failed(let reason): "failed: \(reason)"
+                }
+                return ["enabled": AppSettings.liveTranslation, "status": status, "translated": t.translations.count, "pending": t.pendingCount,
+                        "available": LiveTranslator.pair(for: model.recorder.language) != nil, "volatile": t.volatile?.text ?? "",
+                        "asked": AppSettings.liveTranslationAsked, "display": AppSettings.translationDisplay.rawValue,
+                        "offer": !AppSettings.liveTranslationAsked && model.recorder.isRecording && LiveTranslator.pair(for: model.recorder.language) != nil && t.status != .unavailable]
+            }(),
+            // 麥克風暫停的時段、⌃⌥⌘M（design §90.2）：end 是 -1 表示還沒繼續
+            "micPauses": { () -> [String: Any] in
+                let live: [[Double]] = model.recorder.micPauses.map { [$0.start, $0.end ?? -1] }
+                let detail: [[Double]] = (model.detail?.micPauses ?? []).map { [$0.start, $0.end ?? -1] }
+                return ["live": live, "detail": detail, "hotkey": GlobalHotKey.shared.isMicRegistered]
+            }(),
+            // 字幕視窗（design §106.5、§106.8）
+            "subtitle": ["visible": SubtitlePanel.shared.isVisible, "modelVisible": model.subtitlesVisible,
+                         "frame": SubtitlePanel.shared.frame.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? [],
+                         "lines": SubtitleLine.lines(model).map { ["primary": $0.primary, "secondary": $0.secondary ?? "", "volatile": $0.volatile] as [String: Any] },
+                         "hotkey": GlobalHotKey.shared.isSubtitleRegistered],
+            // 會議頁逐字稿的翻譯（design §106.8）
+            "transcriptTranslation": { () -> [String: Any] in
+                let t = model.transcriptTranslation
+                let status: String = switch t.status {
+                case .unavailable: "unavailable"
+                case .needsDownload: "needsDownload"
+                case .ready: "ready"
+                case .failed(let reason): "failed: \(reason)"
+                }
+                return ["meetingId": t.meetingId ?? -1, "done": t.done, "total": t.total, "status": status, "cached": t.texts.count,
+                        "downloading": t.downloadConfiguration != nil]
+            }(),
             // 提醒事項（design §52.2）：假的列表裡的每一項、目前這場會議的狀態
             "reminders": FakeReminders.shared.entries.map { entry -> [String: Any] in
                 ["title": entry.item.title, "notes": entry.item.notes, "url": entry.item.url.absoluteString, "completed": entry.completed,
@@ -1227,11 +1634,11 @@ enum DebugControl {
             // 我的聲音（design §56.3）
             "selfPerson": ((try? model.db.enrollment()) ?? nil).map { ["id": $0.personId, "name": $0.name, "createdAt": $0.createdAt] } as Any,
             "remindersAccess": Reminders.store.access.rawValue,
-            "player": ["loaded": model.player.isLoaded, "playing": model.player.isPlaying,
+            "player": ["loaded": model.player.isLoaded, "playing": model.player.isPlaying, "anchor": model.player.anchor ?? "",
                        "time": model.player.currentTime, "duration": model.player.duration, "rate": model.player.rate,
                        "mixing": model.player.isMixing,
                        "mix": ChannelMix.stats.withLock { ["frames": $0.frames, "sourcePeaks": $0.sourcePeaks, "mixedPeak": $0.mixedPeak] }],
-            "recorder": ["recording": model.recorder.isRecording, "paused": model.recorder.isPaused,
+            "recorder": ["recording": model.recorder.isRecording, "paused": model.recorder.isPaused, "micPaused": model.recorder.micPaused,
                          "meetingId": model.recorder.meetingId ?? -1, "elapsed": model.recorder.elapsed,
                          "micLevel": model.recorder.micLevel, "systemLevel": model.recorder.systemLevel,
                          "liveLines": model.recorder.liveLines.count, "volatile": model.recorder.volatileText,
@@ -1245,6 +1652,7 @@ enum DebugControl {
                          "languageSwitch": model.recorder.languageSwitch.map { "\($0.from.rawValue)→\($0.to.rawValue)" } ?? "",
                          "deviceWarning": model.recorder.deviceWarning ?? "",
                          "restarts": model.recorder.restartInfo,   // 重新連接的節奏（design §50.4）
+                         "capture": model.recorder.captureInfo,   // 各聲道實際的取樣速度、電腦聲音的格式（design §50.4）
                          // 麥克風（design §38.7）
                          "micDevice": model.recorder.micDevice.map { ["name": $0.name, "uid": $0.uid, "bluetooth": $0.isBluetooth] } as Any,
                          "micHint": model.recorder.micHint.map { ["text": $0.text, "builtIn": $0.builtIn?.name ?? ""] } as Any],
@@ -1262,8 +1670,8 @@ enum DebugControl {
             "search": ["query": model.searchQuery, "results": model.searchResults.map { ["meeting": $0.meetingId, "kind": $0.kind.rawValue, "ref": $0.ref, "snippet": $0.snippet] }],
             "trash": model.trash.map { $0.id },
             "templates": model.templates.map { $0.id },
-            "folders": model.folders.map { ["name": $0.name, "count": $0.count] },
-            "folderFilter": model.folderFilter ?? "",
+            "folders": model.folders.map { ["name": $0.name, "count": $0.count, "id": $0.id] },
+            "folderFilter": model.folderName(model.folderFilter),
             "update": ["state": model.updater.state.label, "prompt": model.updater.prompt?.version ?? "",
                        "received": model.updater.progress?.received ?? -1, "total": model.updater.progress?.total ?? -1,
                        "progressText": model.updater.progress?.text ?? "",
@@ -1275,6 +1683,13 @@ enum DebugControl {
             "highlightSegment": model.highlightSegment ?? -1,
             "errorMessage": model.errorMessage ?? "",
             "noticeMessage": model.noticeMessage ?? "",
+            "reviewFinished": model.reviewFinished.sorted(),
+            // 版本紀錄（design §89）：選取中的會議，目前的在最前面；viewingNotesVersion 是正在看的那一版（-1 是目前的）
+            "notesHistory": model.selection.flatMap { try? model.db.notesHistory($0) }.map { $0.map { e -> [String: Any] in
+                ["versionId": e.versionId ?? -1, "templateId": e.templateId ?? "", "label": model.notesVersionLabel(e),
+                 "time": e.time ?? "", "title": e.notes.title]
+            } } ?? [],
+            "viewingNotesVersion": model.viewingNotes?.versionId ?? -1,   // 紀錄頂部可以顯示「待確認都處理完了」的會議（design §88）
             // 視窗的最小尺寸（SwiftUI 依內容算的）：錄音中卡住的調查用；sharing 是分享畫面時藏不藏（0 none、1 readOnly，design §53）
             "windows": NSApp.windows.map { ["id": $0.identifier?.rawValue ?? "", "title": $0.title, "visible": $0.isVisible,
                                             "minWidth": $0.contentMinSize.width, "minHeight": $0.contentMinSize.height,
@@ -1548,6 +1963,25 @@ enum DebugControl {
         }
     }
 
+    /// echo-eval <雙聲道錄音> <輸出.wav> <報告.json>：只跑回音消除（design §97.5）。沒有回音時不寫輸出的音檔；
+    /// 報告寫完才出現（先寫暫存檔再改名）
+    private static func echoEval(audio: String, output: String, report: String) {
+        Task { @MainActor in
+            var result: [String: Any] = ["audio": audio]
+            do {
+                try? FileManager.default.removeItem(atPath: output)
+                let value = try await EchoCanceller.process(URL(fileURLWithPath: audio), to: URL(fileURLWithPath: output))
+                result["report"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+                result["echoFound"] = value.echoFound
+            } catch {
+                result["error"] = error.localizedDescription
+            }
+            write(result, to: report + ".tmp")
+            try? FileManager.default.removeItem(atPath: report)
+            try? FileManager.default.moveItem(atPath: report + ".tmp", toPath: report)
+        }
+    }
+
     private static func qwenChunks(audio: String, output: String, maxSeconds: Double, anyChange: Bool, splitMixed: Bool) {
         Task { @MainActor in
             var result: [String: Any] = ["audio": audio, "maxSeconds": maxSeconds]
@@ -1614,7 +2048,7 @@ enum DebugControl {
         case "export":
             content = AnyView(ExportSheet())
         case "glossary":
-            content = AnyView(GlossarySettings().frame(width: 560, height: 420))
+            content = AnyView(GlossaryPage().frame(width: 760, height: 620))
         case "recording":
             guard let detail = model.detail else { return }
             content = AnyView(RecordingPanel(detail: detail).frame(width: 900, height: 520))
@@ -1625,10 +2059,10 @@ enum DebugControl {
             content = AnyView(VStack(alignment: .leading, spacing: 8) {
                 Text("資料夾").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 FolderRow(name: "所有會議", count: model.meetings.count, symbol: "tray.full", selected: model.folderFilter == nil) {}
-                ForEach(model.folders, id: \.name) { folder in
-                    FolderRow(name: folder.name, count: folder.count, symbol: "folder", selected: model.folderFilter == folder.name) {}
+                ForEach(model.folders, id: \.id) { folder in
+                    FolderRow(name: folder.name, count: folder.count, symbol: "folder", selected: model.folderFilter == folder.id) {}
                 }
-                Text(model.folderFilter ?? "所有會議").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 8)
+                Text(model.folderFilter.map { model.folderName($0) } ?? "所有會議").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 8)
                 ForEach(model.filteredMeetings) { row in MeetingRowView(row: row, status: model.status(row)) }
             }
             .padding(14).frame(width: 280))

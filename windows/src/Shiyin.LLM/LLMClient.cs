@@ -7,7 +7,7 @@ using Shiyin.Notes;
 namespace Shiyin.LLM;
 
 /// <summary>Enterprise：公司的企業伺服器（R51、M§36.3），選單一直有（D124），模型由公司的後台設定</summary>
-public enum LLMProvider { Claude, Codex, Anthropic, OpenAI, Gemini, OpenAICompatible, Enterprise, None }
+public enum LLMProvider { Claude, Codex, Antigravity, Anthropic, OpenAI, Gemini, OpenAICompatible, Enterprise, None }
 
 public static class LLMProviders
 {
@@ -18,6 +18,7 @@ public static class LLMProviders
     {
         LLMProvider.Claude => "claude",
         LLMProvider.Codex => "codex",
+        LLMProvider.Antigravity => "antigravity",
         LLMProvider.Anthropic => "anthropic",
         LLMProvider.OpenAI => "openai",
         LLMProvider.Gemini => "gemini",
@@ -32,11 +33,13 @@ public static class LLMProviders
     {
         LLMProvider.Claude => L.T("Claude（claude CLI）"),
         LLMProvider.Codex => L.T("Codex（codex CLI）"),
+        LLMProvider.Antigravity => L.T("Antigravity（agy CLI）"),
         LLMProvider.Anthropic => "Anthropic API",
         LLMProvider.OpenAI => "OpenAI API",
         LLMProvider.Gemini => "Gemini API",
         LLMProvider.OpenAICompatible => L.T("OpenAI 相容 API"),
-        LLMProvider.Enterprise => L.T("公司"),
+        // 登入的是拾音雲端時另一個名字（R136.9）
+        LLMProvider.Enterprise => ServerNames.Named(L.T("公司"), L.T("拾音雲端")),
         _ => L.T("不整理"),
     };
 
@@ -45,10 +48,23 @@ public static class LLMProviders
     {
         LLMProvider.Claude => "Claude",
         LLMProvider.Codex => "Codex",
+        LLMProvider.Antigravity => "Antigravity",
         LLMProvider.OpenAICompatible or LLMProvider.None => p.Label(),
-        LLMProvider.Enterprise => L.T("公司的模型"),
+        LLMProvider.Enterprise => ServerNames.Named(L.T("公司的模型"), L.T("拾音雲端")),
         _ => p.Label(),
     };
+
+    /// <summary>使用者自己安裝、登入的命令列工具（claude、codex、agy）的執行檔名稱；API、公司、不整理是 null（同 Mac 的 cliName）</summary>
+    public static string? CliName(this LLMProvider p) => p switch
+    {
+        LLMProvider.Claude => "claude",
+        LLMProvider.Codex => "codex",
+        LLMProvider.Antigravity => "agy",
+        _ => null,
+    };
+    public static bool IsCli(this LLMProvider p) => p.CliName() is not null;
+    /// <summary>CLI 的產品名稱：登入按鈕、說明用（「登入 Claude Code」）</summary>
+    public static string CliProductName(this LLMProvider p) => p == LLMProvider.Claude ? "Claude Code" : p.ShortLabel();
 
     public static bool UsesApiKey(this LLMProvider p) => p is LLMProvider.Anthropic or LLMProvider.OpenAI or LLMProvider.Gemini or LLMProvider.OpenAICompatible;
     /// <summary>「取得 API key」的網頁（R35.3）；OpenAI 相容 API 各家不同，沒有</summary>
@@ -82,7 +98,8 @@ public static class LLMProviders
 /// <summary>Rejected：key 錯誤或沒權限（401、403、key 不對的 400）；Limited：429、CLI 的 usage limit；
 /// Unreachable：連不到；NotConfigured：OpenAI 相容 API 沒填網址或模型、設定為不整理（M§34.4）</summary>
 /// BadAnswer：提問的回答格式不對（M§21.8），不說「會議紀錄」
-public enum LLMErrorKind { NotInstalled, NotLoggedIn, MissingKey, Rejected, Limited, Unreachable, NotConfigured, Failed, BadOutput, BadAnswer }
+/// <summary>Quota：拾音雲端這個月的整理次數用完（R136.7、M§109.4）：會議頁給「升級方案…」，不是設定問題</summary>
+public enum LLMErrorKind { NotInstalled, NotLoggedIn, MissingKey, Rejected, Limited, Unreachable, NotConfigured, Failed, BadOutput, BadAnswer, Quota }
 
 /// <summary>「其他」的失敗是哪一種（M§61.1、R86）：只看 HTTP 狀態碼、CLI 的結束代碼，不看錯誤的文字；<see cref="FailureCauses.Key"/> 是統計的鍵（同 Mac）</summary>
 public enum FailureCause
@@ -130,22 +147,30 @@ public sealed class LLMException(LLMErrorKind kind, string detail, FailureCause 
     public string Detail { get; } = detail;
     /// <summary>Failed 的種類（R86）：統計、回報問題用，不含任何文字</summary>
     public FailureCause Cause { get; } = cause;
+    /// <summary>企業伺服器、拾音雲端自己的錯誤的 error.kind（workspace_forbidden 時換工作區再送，M§109.2）；其他是 null</summary>
+    public string? ServerKind { get; init; }
 
     static string Describe(LLMErrorKind kind, string detail) => kind switch
     {
         // 只有 Claude 桌面版：說明要另外裝 Claude Code（R56.3）
         LLMErrorKind.NotInstalled when detail == "claude" && DesktopApps.HasClaude() =>
             L.T("這台電腦找不到 Claude Code（命令列版）。Claude 桌面版不能直接用，請到設定 → 整理工具照說明安裝 Claude Code；或改用 API（填 API key）、選「不整理」"),
-        // 一般使用者不知道什麼是指令：說清楚是給已經在用 Claude Code（Codex）的人，沒有的話改用 API（R35.4）
-        LLMErrorKind.NotInstalled => detail == "codex"
-            ? L.T("這台電腦找不到 codex。沒有在用 Codex 的話，請到設定 → 整理工具改用 API（填 API key）或選「不整理」")
-            : L.T("這台電腦找不到 claude。沒有在用 Claude Code 的話，請到設定 → 整理工具改用 API（填 API key）或選「不整理」"),
+        // 一般使用者不知道什麼是指令：說清楚是給已經在用 Claude Code（Codex、Antigravity）的人，沒有的話改用 API（R35.4）
+        LLMErrorKind.NotInstalled => detail switch
+        {
+            "codex" => L.T("這台電腦找不到 codex。沒有在用 Codex 的話，請到設定 → 整理工具改用 API（填 API key）或選「不整理」"),
+            "agy" => L.T("這台電腦找不到 agy。沒有在用 Antigravity 的話，請到設定 → 整理工具改用 API（填 API key）或選「不整理」"),
+            _ => L.T("這台電腦找不到 claude。沒有在用 Claude Code 的話，請到設定 → 整理工具改用 API（填 API key）或選「不整理」"),
+        },
         // 用桌面版附的 codex：到那個 app 登入（R55.3）
         LLMErrorKind.NotLoggedIn when detail == "codex" && DesktopApps.CodexAppName() is { } app =>
             L.F("Codex 還沒登入或登入已過期，請打開 %@ 重新登入後再試一次。", app),
-        LLMErrorKind.NotLoggedIn => detail == "codex"
-            ? L.T("Codex 還沒登入或登入已過期，請重新登入後再試一次（終端機指令：codex login）。")
-            : L.T("Claude Code 還沒登入或登入已過期，請重新登入後再試一次（終端機指令：claude auth login）。"),
+        LLMErrorKind.NotLoggedIn => detail switch
+        {
+            "codex" => L.T("Codex 還沒登入或登入已過期，請重新登入後再試一次（終端機指令：codex login）。"),
+            "agy" => L.T("Antigravity 還沒登入或登入已過期，請重新登入後再試一次（終端機指令：agy）。"),
+            _ => L.T("Claude Code 還沒登入或登入已過期，請重新登入後再試一次（終端機指令：claude auth login）。"),
+        },
         LLMErrorKind.MissingKey => L.F("還沒有填 %@ 的 API key，請到設定 → 整理工具填寫", detail),
         LLMErrorKind.BadOutput => L.F("回傳的會議紀錄格式不正確：%@", detail),
         LLMErrorKind.BadAnswer => L.F("回傳的回答格式不正確：%@", detail),
@@ -158,6 +183,7 @@ public sealed class LLMException(LLMErrorKind kind, string detail, FailureCause 
     public static LLMException Failed(string detail, FailureCause cause = FailureCause.Unknown) => new(LLMErrorKind.Failed, detail, cause);
     public static LLMException Rejected(string detail) => new(LLMErrorKind.Rejected, detail);
     public static LLMException Limited(string detail) => new(LLMErrorKind.Limited, detail);
+    public static LLMException Quota(string detail) => new(LLMErrorKind.Quota, detail);
     public static LLMException Unreachable(string detail) => new(LLMErrorKind.Unreachable, detail);
     public static LLMException NotConfigured(string detail) => new(LLMErrorKind.NotConfigured, detail);
 
@@ -182,17 +208,25 @@ public sealed class LLMException(LLMErrorKind kind, string detail, FailureCause 
         return Regex.IsMatch(t, @"hit your[^.\n]{0,30}limit") || Regex.IsMatch(t, @"limit\W{1,5}resets");
     }
 
-    /// <summary>claude、codex 的額度用完（R62.2、M§40.2）：說是哪個工具、怎麼辦，下一行附上 CLI 的原文（裡面有什麼時候恢復，D137）</summary>
+    /// <summary>claude、codex、agy 的額度用完（R62.2、M§40.2）：說是哪個工具、怎麼辦，下一行附上 CLI 的原文（裡面有什麼時候恢復，D137）</summary>
     public static LLMException CliLimited(LLMProvider provider, string output)
     {
-        var advice = provider == LLMProvider.Codex
-            ? L.T("Codex 的用量額度用完了，等恢復後再試，或到設定 → 整理工具先換成 Claude Code 或 API。")
-            : L.T("Claude Code 的用量額度用完了，等恢復後再試，或到設定 → 整理工具先換成 Codex 或 API。");
+        var advice = provider switch
+        {
+            LLMProvider.Codex => L.T("Codex 的用量額度用完了，等恢復後再試，或到設定 → 整理工具先換成 Claude Code 或 API。"),
+            LLMProvider.Antigravity => L.T("Antigravity 的用量額度用完了，等恢復後再試，或到設定 → 整理工具先換成 Gemini API 或其他整理工具。"),
+            _ => L.T("Claude Code 的用量額度用完了，等恢復後再試，或到設定 → 整理工具先換成 Codex 或 API。"),
+        };
         // 最後一行符合的：codex 的 stderr 前面可能有別的 log，錯誤在最後
         var line = output.Split('\n').Select(l => l.Trim()).LastOrDefault(IsLimitProblem);
         if (line is null) return Limited(advice);
         var original = line.Length > 300 ? line[..300] : line;
-        var source = provider == LLMProvider.Codex ? L.F("Codex 的訊息：%@", original) : L.F("Claude Code 的訊息：%@", original);
+        var source = provider switch
+        {
+            LLMProvider.Codex => L.F("Codex 的訊息：%@", original),
+            LLMProvider.Antigravity => L.F("Antigravity 的訊息：%@", original),
+            _ => L.F("Claude Code 的訊息：%@", original),
+        };
         return Limited(advice + "\n" + source);
     }
     public static LLMException BadOutput(string detail) => new(LLMErrorKind.BadOutput, detail);
@@ -206,6 +240,7 @@ public sealed class LLMException(LLMErrorKind kind, string detail, FailureCause 
         LLMErrorKind.MissingKey => $"LLMError.missingKey({Detail})",
         LLMErrorKind.Rejected => "LLMError.rejected",
         LLMErrorKind.Limited => "LLMError.limited",
+        LLMErrorKind.Quota => "LLMError.quota",
         LLMErrorKind.Unreachable => "LLMError.unreachable",
         LLMErrorKind.NotConfigured => "LLMError.notConfigured",
         LLMErrorKind.Failed => Cause == FailureCause.Unknown ? "LLMError.failed" : $"LLMError.failed.{Cause.Key()}",
@@ -213,15 +248,19 @@ public sealed class LLMException(LLMErrorKind kind, string detail, FailureCause 
         _ => "LLMError.badOutput",
     };
 
-    /// <summary>工作紀錄的失敗訊息是不是登入問題：CLI 的訊息（IsLoginProblem），加上桌面版附的 codex 的「打開 Codex 重新登入」（沒有終端機指令，M§37.2）</summary>
+    /// <summary>工作紀錄的失敗訊息是不是登入問題：CLI 的訊息（IsLoginProblem），加上桌面版附的 codex 的「打開 Codex 重新登入」（沒有終端機指令，M§37.2）、agy 的說明</summary>
     public static bool IsLoginMessage(string text) =>
-        IsLoginProblem(text) || (DesktopApps.CodexAppName() is not null && text.Contains(NotLoggedIn("codex").Message, StringComparison.Ordinal));
+        IsLoginProblem(text) || (DesktopApps.CodexAppName() is not null && text.Contains(NotLoggedIn("codex").Message, StringComparison.Ordinal))
+            // agy 的說明文字裡沒有英文的登入字樣（登入就是直接開 agy）
+            || text.Contains(NotLoggedIn("agy").Message, StringComparison.Ordinal);
 
-    /// <summary>CLI 的錯誤訊息是不是登入問題</summary>
+    /// <summary>CLI 的錯誤訊息是不是登入問題，例如「Not logged in · Please run /login」「Failed to authenticate: OAuth session expired」、
+    /// agy 的「authentication required. Run 'agy' to log in」「Please sign in to view available models」</summary>
     public static bool IsLoginProblem(string text)
     {
         var t = text.ToLowerInvariant();
         string[] markers = ["not logged in", "/login", "auth login", "codex login", "failed to authenticate", "oauth", "login required",
+            "authentication required", "authentication failed", "please sign in",
             "invalid api key", "unauthorized", "401"];
         return markers.Any(t.Contains);
     }
@@ -261,9 +300,15 @@ public interface IEnterpriseAccess
     string Language { get; }
     /// <summary>企業伺服器專用的 HttpClient：不跟著轉址（M§36.2、D126）</summary>
     HttpClient Http { get; }
+    /// <summary>拾音雲端：算在哪個工作區（請求帶 X-Shiyin-Workspace，M§109.2）；公司的伺服器、沒選過是 null</summary>
+    string? Workspace { get; }
+    /// <summary>登入的是拾音雲端（錯誤訊息裡的名字照這個寫，R136.9）</summary>
+    bool IsCloud { get; }
+    /// <summary>伺服器說不是那個工作區的成員（workspace_forbidden）：清掉選的工作區，改用帳號的預設</summary>
+    void ForgetWorkspace();
 }
 
-/// <summary>找外部程式（claude、codex），找不到回傳 null（design-windows §10）</summary>
+/// <summary>找外部程式（claude、codex、agy），找不到回傳 null（design-windows §10）</summary>
 public interface IToolLocator
 {
     ToolCommand? Find(string name);
@@ -298,6 +343,10 @@ public sealed class LLMClient(IKeyStore keys, IToolLocator tools, ProcessRunner 
     /// <summary>企業伺服器（M§36.3）；沒有就是 null</summary>
     public IEnterpriseAccess? Enterprise { get; set; }
 
+    /// <summary>agy 存對話的資料夾（M§95.4）：跑完刪掉這次的對話；測試換成暫存資料夾</summary>
+    public string AgyDataDirectory { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity-cli");
+
     internal IKeyStore Keys => keys;
     internal IToolLocator Tools => tools;
     internal ProcessRunner Runner => runner;
@@ -309,6 +358,7 @@ public sealed class LLMClient(IKeyStore keys, IToolLocator tools, ProcessRunner 
     {
         LLMProvider.Claude => new ClaudeCli(this, model),
         LLMProvider.Codex => new CodexCli(this, model),
+        LLMProvider.Antigravity => new AgyCli(this, model),
         LLMProvider.Anthropic => new AnthropicApi(this, model.Length == 0 ? provider.DefaultModel() : model),
         LLMProvider.OpenAI => new OpenAIApi(this, model.Length == 0 ? provider.DefaultModel() : model),
         LLMProvider.Gemini => new GeminiApi(this, model.Length == 0 ? provider.DefaultModel() : model),

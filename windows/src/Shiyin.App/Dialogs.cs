@@ -60,6 +60,32 @@ public static partial class Dialogs
     }
 
     /// <summary>
+    /// 再匯入分享的會議、之前匯入的那份還在（M§99.4）：「取代之前匯入的那份」（true）、「另存一份」（false）、取消／Esc／✕（null）。
+    /// detail 放在固定的說明前面（從連結匯入時寫來自哪一台）
+    /// </summary>
+    public static async Task<bool?> ChooseReimport(MainWindow window, string title, string? detail)
+    {
+        if (window.XamlRoot is null) return null;
+        var sheet = new SheetDialog(window, title, spacing: 22);
+        bool? choice = null;
+        void Pick(bool value)
+        {
+            choice = value;
+            sheet.Close();
+        }
+        var message = string.Join("\n\n", new[] { detail, L.T("之前匯入的那份還在。取代的話，舊的那份會移到垃圾桶，30 天內可以還原；你在那份改過的地方不會帶過來。") }
+            .Where(t => !string.IsNullOrEmpty(t)));
+        var replace = Sheet.Pill(L.T("取代之前匯入的那份"), Sheet.Kind.Primary, click: () => Pick(true));
+        sheet.Form.Children.Add(Sheet.Header(title, sheet.Cancel, Sheet.Subtitle(message)));
+        sheet.Form.Children.Add(Sheet.Buttons(null, Sheet.Pill(L.T("取消"), click: sheet.Cancel), Sheet.Pill(L.T("另存一份"), click: () => Pick(false)), replace));
+        sheet.Submit = () => Pick(true);
+        sheet.Primary = replace;
+        sheet.Focus = replace;
+        await sheet.Show();
+        return choice;
+    }
+
+    /// <summary>
     /// 說明是「・」開頭的好幾行時畫成條列，換行對齊在點的後面（編輯會議的套用、還原，M§81.5、同 Mac 的 ConfirmSheet）；不是條列回傳 null
     /// </summary>
     static StackPanel? Bullets(string message)
@@ -97,7 +123,7 @@ public static partial class Dialogs
     public static bool ImportOpen { get; private set; }
 
     /// <param name="folder">匯入到哪個資料夾：從檔案總管拖到側欄的資料夾上時是那個資料夾（R103.3），不然是目前看的資料夾</param>
-    public static async Task Import(MainWindow window, IReadOnlyList<string> files, string? folder = null)
+    public static async Task Import(MainWindow window, IReadOnlyList<string> files, long? folder = null)
     {
         if (window.XamlRoot is null) return;
         var host = AppHost.Current;
@@ -178,9 +204,12 @@ public static partial class Dialogs
     /// 匯出對話框：打開時就決定是哪一場會議（M§20.9）；存檔或分享（R7.5）。同 Mac 的 ExportSheet：項目、格式兩欄，左下「分享…」（次要），
     /// 右下「取消」「存檔…」（主要、Enter）
     /// </summary>
-    public static async Task Export(MainWindow window, long meetingId)
+    /// <param name="initial">先選好的項目（分享對話框的「用檔案分享…」選封包，M§99.4）</param>
+    public static async Task Export(MainWindow window, long meetingId, ExportItem? initial = null)
     {
         if (window.XamlRoot is null) return;
+        // 同時只匯出一個（R120、design-windows §11.53）：進度、取消都在側欄下方同一條
+        if (window.ExportingName is { } running) { window.ShowNotice(ExportBusy(running)); return; }
         var host = AppHost.Current;
         ExportBundle bundle;
         try { bundle = host.Controller.Bundle(meetingId); }
@@ -189,9 +218,10 @@ public static partial class Dialogs
         var hasAudio = host.Paths.HasAudio(bundle.Meeting);
         // 還沒有會議紀錄（整理中或整理失敗）時，預設改匯出逐字稿
         var item = hasNotes ? ExportItem.Notes : ExportItem.Transcript;
-        var format = item.Formats()[0];
         var hasMindMap = bundle.Notes is { IsEmpty: false };
         var items = Enum.GetValues<ExportItem>().Where(i => (i != ExportItem.Audio || hasAudio) && (i != ExportItem.MindMap || hasMindMap)).ToList();
+        if (initial is { } wanted && items.Contains(wanted)) item = wanted;
+        var format = item.Formats()[0];
         var itemBox = Sheet.Combo(Ui.Combo(items.Select(i => (i, i.Label())), item, _ => { }));
         var formatBox = Sheet.Combo(new ComboBox());
         var times = new CheckBox { Content = L.T("包含時間點"), IsChecked = true };
@@ -254,16 +284,33 @@ public static partial class Dialogs
                 picker.FileTypeChoices.Add(FormatLabel(format), ["." + format]);
                 WinRT.Interop.InitializeWithWindow.Initialize(picker, window.Handle);
                 if (await picker.PickSaveFileAsync() is not { } file) return;
-                window.ShowNotice(L.T("正在匯出…"));
-                await host.Controller.Export(item, format, withTimes, withSpeakers, meetingId, file.Path);
-                window.ShowNotice(L.F("已匯出 %@", file.Name));
+                // 匯出的進度、取消（R120、design-windows §11.53）：側欄下方常駐一條，做完換成「已匯出 …」
+                using var cancel = new CancellationTokenSource();
+                if (window.StartExport(file.Name, cancel) is not { } progress) { window.ShowNotice(ExportBusy(window.ExportingName ?? "")); return; }
+                using (progress)
+                {
+                    try
+                    {
+                        await host.Controller.Export(item, format, withTimes, withSpeakers, meetingId, file.Path, cancel.Token, progress);
+                        window.ShowNotice(L.F("已匯出 %@", file.Name));
+                    }
+                    catch (OperationCanceledException) { }   // 取消了：不是錯誤
+                }
             }
             else
             {
                 var dir = host.Paths.MakeTempDirectory();
                 var path = Path.Combine(dir, filename);
-                await host.Controller.Export(item, format, withTimes, withSpeakers, meetingId, path);
-                await Share.File(window, path, bundle.Meeting.DisplayTitle);
+                using var cancel = new CancellationTokenSource();
+                if (window.StartExport(filename, cancel) is not { } progress) { window.ShowNotice(ExportBusy(window.ExportingName ?? "")); return; }
+                using (progress)
+                {
+                    try { await host.Controller.Export(item, format, withTimes, withSpeakers, meetingId, path, cancel.Token, progress); }
+                    catch (OperationCanceledException) { return; }
+                }
+                // 郵件預先填好標題和內文（R134、design-windows §11.65）
+                await Share.File(window, path, ShareMailText.Subject(bundle.Meeting),
+                                 ShareMailText.Body(item, bundle.Meeting, host.Paths.HasAudio(bundle.Meeting)));
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or AppController.ExportException or COMException or InvalidOperationException)
@@ -271,6 +318,8 @@ public static partial class Dialogs
             window.ShowError(e.Message);
         }
     }
+
+    static string ExportBusy(string running) => L.F("正在匯出 %@，完成或取消後再匯出。", running);
 
     // MARK: 重新辨識說話者（M§23.4、R22）
 
@@ -504,16 +553,26 @@ public static class Share
 
     static readonly Guid DataTransferManagerId = new("a5caee9b-8708-49d1-8d36-67d25a8da00c");
 
-    public static async Task File(MainWindow window, string path, string title)
+    /// <param name="text">給郵件 app（Outlook、郵件）的內文（R134）；分享視窗上的說明是它的第一行</param>
+    public static Task File(MainWindow window, string path, string title, string text) => Files(window, [path], title, text);
+
+    /// <summary>好幾個檔案一起（用 email 寄出時郵件程式不支援 MAPI 的退路，M§99.4）</summary>
+    public static async Task Files(MainWindow window, IReadOnlyList<string> paths, string title, string? text = null)
     {
-        var file = await StorageFile.GetFileFromPathAsync(path);
+        var files = new List<IStorageItem>();
+        foreach (var path in paths) files.Add(await StorageFile.GetFileFromPathAsync(path));
         var interop = DataTransferManager.As<IDataTransferManagerInterop>();
         var id = DataTransferManagerId;
         var manager = WinRT.MarshalInterface<DataTransferManager>.FromAbi(interop.GetForWindow(window.Handle, ref id));
         void Requested(DataTransferManager sender, DataRequestedEventArgs args)
         {
             args.Request.Data.Properties.Title = title;
-            args.Request.Data.SetStorageItems([file]);
+            if (text != null)
+            {
+                args.Request.Data.Properties.Description = text.Split('\n')[0];
+                args.Request.Data.SetText(text);
+            }
+            args.Request.Data.SetStorageItems(files);
             sender.DataRequested -= Requested;
         }
         manager.DataRequested += Requested;

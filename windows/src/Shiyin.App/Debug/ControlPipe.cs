@@ -8,6 +8,7 @@ using Shiyin.Model;
 using Shiyin.Notes;
 using Shiyin.Platform;
 using Shiyin.Services;
+using Shiyin.Transcribe;
 
 namespace Shiyin.App.Debug;
 
@@ -18,6 +19,15 @@ namespace Shiyin.App.Debug;
 public static partial class ControlPipe
 {
     public const string Name = "shiyin-debug";
+
+    /// <summary>控制通道的 export 進行中的匯出（exportcancel 取消，R120）</summary>
+    static CancellationTokenSource? debugExport;
+
+    /// <summary>直接在回報的執行緒呼叫（Progress&lt;T&gt; 會排到 UI 執行緒，順序、時間不好比）</summary>
+    sealed class SyncProgress(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
+    }
 
     public static void Start(AppHost host, App app)
     {
@@ -45,7 +55,14 @@ public static partial class ControlPipe
                     try { done.SetResult(Run(host, app, args)); }
                     catch (Exception e) { done.SetResult(new JsonObject { ["error"] = e.Message }); }
                 });
-                writer.WriteLine((done.Task.Wait(TimeSpan.FromSeconds(30)) ? done.Task.Result : new JsonObject { ["error"] = "timeout" }).ToJsonString());
+                var result = done.Task.Wait(TimeSpan.FromSeconds(30)) ? done.Task.Result : new JsonObject { ["error"] = "timeout" };
+                // 要等網路的指令（分享，M§99.6）：在 UI 執行緒開始，這裡等它做完（UI 執行緒不卡住）
+                if (result is JsonObject marker && marker.ContainsKey(LaterKey) && later is { } work)
+                {
+                    later = null;
+                    result = work.Wait(TimeSpan.FromMinutes(10)) ? work.Result : new JsonObject { ["error"] = "timeout" };
+                }
+                writer.WriteLine(result.ToJsonString());
             }
             catch (IOException) { }
         }
@@ -53,11 +70,25 @@ public static partial class ControlPipe
 
     static JsonNode Ok => new JsonObject { ["ok"] = true };
 
+    const string LaterKey = "__later";
+    static Task<JsonNode>? later;
+
+    /// <summary>回傳要等的工作：控制通道的執行緒等它做完再回（同一時間只有一個指令）</summary>
+    static JsonNode Later(Func<Task<JsonNode>> work)
+    {
+        later = work();
+        return new JsonObject { [LaterKey] = true };
+    }
+
     static JsonNode Run(AppHost host, App app, string[] args)
     {
         var main = (MainWindow?)typeof(App).GetField("main", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(app);
         // 會議列表的排序、分組、篩選，資料夾自動歸類，定期會議（M§71～§73、design-windows §11.30～§11.32）
         if (Organize(host, main, args) is { } organized) return organized;
+        // 分享會議（M§99.6、design-windows §11.58）
+        if (Shares(host, main, args) is { } shared) return shared;
+        // 紀錄的時間點、詞彙頁、聲紋（design-windows §11.60～§11.63）
+        if (Polish(host, main, args) is { } polished) return polished;
         switch (args.FirstOrDefault())
         {
             case "state": return State(host, main);
@@ -93,9 +124,18 @@ public static partial class ControlPipe
             // addterm <文字>：新增詞彙（R94.1，同 Mac 的 addterm：「\n」當換行、一次好幾個），回傳說明（沒有要說的是空的）
             case "addterm" when args.Length > 1:
                 return new JsonObject { ["message"] = host.Controller.AddTerms(args[1].Replace("\\n", "\n")) ?? "" };
+            // glossaryexport <路徑>、glossaryimport <路徑>：詞彙表匯出、匯入（R117，同 Mac），不開挑選器，回傳說明
+            case "glossaryexport" when args.Length > 1:
+                return new JsonObject { ["message"] = host.Controller.ExportGlossary(args[1]) };
+            case "glossaryimport" when args.Length > 1:
+                return new JsonObject { ["message"] = host.Controller.ImportGlossary(args[1]) };
             // seek <秒> [play]、toggle：播放（同 Mac）
             case "seek" when args.Length > 1 && double.TryParse(args[1], System.Globalization.CultureInfo.InvariantCulture, out var seekTo):
                 host.Player.Seek(seekTo, args.Length > 2 && args[2] == "play");
+                return Ok;
+            // seekitem <秒> <anchor>：等於按了紀錄某一條的時間點（anchor 是 summary:0、topicPoint:1:2、topic:0 這類，M§101.3）；seek 是播放條的跳轉，會清掉
+            case "seekitem" when args.Length > 1 && double.TryParse(args[1], System.Globalization.CultureInfo.InvariantCulture, out var itemAt):
+                host.Player.Seek(itemAt, false, args.Length > 2 ? args[2] : null);
                 return Ok;
             case "toggle": host.Player.Toggle(); return Ok;
             case "tab" when args.Length > 1 && DetailTabs.Resolve(args[1]) is { } resolved:
@@ -103,7 +143,8 @@ public static partial class ControlPipe
                 return Ok;
             // 人物頁（M§60.2、design-windows §11.22）：sidebar people|meetings（側欄的「會議｜人物」）；person <人的 id>（切到人物、選這個人）
             case "sidebar" when args.Length > 1 && main is not null:
-                main.State.SetSidebar(args[1] == "people" ? SidebarMode.People : SidebarMode.Meetings);
+                if (args[1] == "glossary") main.State.ShowGlossary();   // sidebar glossary：側欄的「詞彙」（M§103）
+                else main.State.SetSidebar(args[1] == "people" ? SidebarMode.People : SidebarMode.Meetings);
                 return Ok;
             case "person" when args.Length > 1 && long.TryParse(args[1], out var personId) && main is not null:
                 main.State.SelectPerson(personId);
@@ -122,6 +163,8 @@ public static partial class ControlPipe
                     case "report": app.ShowReport(); break;
                     case "ask": app.ShowAskAll(); break;
                     case "onboarding": app.ShowOnboarding(); break;
+                    // open account：舊用戶的「帳號」對話框（R136.4，同 Mac 的 preview account）
+                    case "account": _ = app.ShowAccountDialog(); break;
                     default: app.ShowMain(); break;
                 }
                 return Ok;
@@ -188,15 +231,21 @@ public static partial class ControlPipe
             }
             case "record-sim" when args.Length > 1:
                 var speed = args.Length > 2 && double.TryParse(args[2], out var s) ? s : 1;
-                // 第三個參數：1 是雙聲道，2 是雙聲道、電腦聲音全是 0（design-windows §11.18）
-                var both = args.Length > 3 && args[3] is "1" or "2";
-                return new JsonObject { ["meetingId"] = host.Controller.StartSimulatedRecording(args[1], speed, both, main?.State.CurrentFolder ?? "", args.Length > 3 && args[3] == "2") };
+                // 第三個參數：1 是雙聲道，2 是雙聲道、電腦聲音全是 0（design-windows §11.18），3 是雙聲道的音檔左邊送麥克風、右邊送電腦聲音（M§97.5）
+                var both = args.Length > 3 && args[3] is "1" or "2" or "3";
+                return new JsonObject
+                {
+                    ["meetingId"] = host.Controller.StartSimulatedRecording(args[1], speed, both, main?.State.CurrentFolder, args.Length > 3 && args[3] == "2",
+                                                                            args.Length > 3 && args[3] == "3"),
+                };
             case "recordstop": host.Recorder.Stop(); return Ok;
             // stoptimer <秒數|off>：從現在起幾秒後定時停止（M§84）
             case "stoptimer" when args.Length > 1:
                 host.Recorder.SetStopTimer(args[1] != "off" && double.TryParse(args[1], out var after) ? DateTime.Now.AddSeconds(after) : null);
                 return Ok;
             case "recordpause": if (host.Recorder.IsPaused) host.Recorder.Resume(); else host.Recorder.Pause(); return Ok;
+            // micpause on|off：等於按錄音畫面的麥克風圖示（R116、M§90）
+            case "micpause": host.Recorder.SetMicPaused(args.Length > 1 && args[1] == "on"); return Ok;
             case "recordstall" when args.Length > 1 && int.TryParse(args[1], out var channel):
                 host.Recorder.SimulateStall(channel, args.Length > 2 && double.TryParse(args[2], out var seconds) ? seconds : null);
                 return Ok;
@@ -268,7 +317,7 @@ public static partial class ControlPipe
                     options = options with { Language = importLanguage };
                     files.RemoveAt(0);
                 }
-                var folder = main?.State.CurrentFolder ?? "";
+                var folder = main?.State.CurrentFolder;
                 var media = host.Controller.RequestImport(files, folder, main?.State.Selection);
                 _ = host.Controller.ImportFiles(media, options, folder);
                 return Ok;
@@ -288,6 +337,56 @@ public static partial class ControlPipe
             // showtrash 0|1；confirmemptytrash（打開確認對話框）；emptytrash（不經過確認）
             case "selectmany" when args.Length > 1 && main is not null: main.State.SetListSelection(Ids(args[1])); return Ok;
             case "trashmany" when args.Length > 1: host.Controller.MoveToTrash(Ids(args[1])); return Ok;
+            // 詞彙表的群組（M§100.4、design-windows §11.59）：glossarygroup add <名稱> | rename <id> <名稱> | delete <id> | set <群組 id> <詞 id,…> on|off
+            case "glossarygroup" when args.Length > 2:
+                switch (args[1])
+                {
+                    case "add": host.Controller.CreateGlossaryGroup(args[2]); break;
+                    case "rename" when args.Length > 3 && long.TryParse(args[2], out var renameId): host.Controller.RenameGlossaryGroup(renameId, args[3]); break;
+                    case "delete" when long.TryParse(args[2], out var deleteId): host.Controller.DeleteGlossaryGroup(deleteId); break;
+                    case "set" when args.Length > 4 && long.TryParse(args[2], out var setId): host.Controller.SetGroup(setId, Ids(args[3]), args[4] == "on"); break;
+                }
+                main?.Refresh();
+                return Ok;
+            // glossaryfilter all|none|<群組 id>：詞彙表（主視窗側欄的「詞彙」，M§103）看哪一組；glossarysort added|recent|alpha
+            case "glossaryfilter" when args.Length > 1 && main is not null:
+                main.GlossaryEditor.GlossaryFilter = args[1] == "all" ? 0 : args[1] == "none" ? -1 : long.TryParse(args[1], out var filterId) ? filterId : 0;
+                main.Refresh();
+                return Ok;
+            // 詞彙頁（M§110）：glossaryselect <詞,…>（空的是取消選取）、glossaryfind <字>（\n 寫成換行）、glossaryfindsubmit（按 Enter）
+            case "glossaryselect" when main is not null:
+            {
+                var wanted = (args.Length > 1 ? args[1] : "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(w => w.ToLowerInvariant()).ToHashSet();
+                main.GlossaryEditor.DebugSelect(host.Db.Glossary().Where(g => wanted.Contains(g.Term.ToLowerInvariant())).Select(g => g.Id).OfType<long>());
+                return Ok;
+            }
+            case "glossaryfind" when main is not null:
+                main.GlossaryEditor.DebugFind(string.Join(' ', args.Skip(1)).Replace("\\n", "\n"));
+                return Ok;
+            case "glossaryfindsubmit" when main is not null:
+                main.GlossaryEditor.DebugSubmit();
+                return Ok;
+            case "glossarysort" when args.Length > 1:
+                host.Settings.Set(AppSettings.GlossarySortKey, args[1]);
+                main?.Refresh();
+                return Ok;
+            // openglossary：等於按設定頁的「打開詞彙表」（M§103）
+            case "openglossary": app.ShowGlossary(); return Ok;
+            // glossaryorder <會議 id>：轉錄這場時詞彙的順序（M§98.5、design-windows §11.57）
+            case "glossaryorder" when args.Length > 1 && long.TryParse(args[1], out var orderId) && host.Db.Meeting(orderId) is { } orderMeeting:
+            {
+                var context = host.Db.GlossaryContext(orderId);
+                var terms = host.Enterprise.Glossary.Merged(host.Db.Glossary().Select(t => t.Term));
+                var ranked = GlossaryOrder.Rank(terms, context, host.Db.GlossaryGroupsOf(terms));
+                return new JsonObject
+                {
+                    ["terms"] = new JsonArray([.. ranked.Terms.Select(t => (JsonNode)t)]), ["related"] = ranked.Related,
+                    ["folderMeetings"] = context.Folder.Count, ["recentMeetings"] = context.Recent.Count,
+                    ["prompt"] = WhisperRules.Prompt(ranked.Terms, orderMeeting.MeetingLanguage),
+                };
+            }
+            // prioritize <會議 id>[,…]：等於右鍵選單的「先轉錄這場」（M§96.4）
+            case "prioritize" when args.Length > 1: host.Controller.PrioritizeTranscription(Ids(args[1]), announce: true); return Ok;
             case "restoremany" when args.Length > 1: host.Controller.Restore(Ids(args[1])); return Ok;
             case "purgemany" when args.Length > 1: host.Controller.DeletePermanently(Ids(args[1])); return Ok;
             case "showtrash" when main is not null: main.State.ShowTrashList(args.Length > 1 && args[1] == "1"); return Ok;
@@ -385,16 +484,34 @@ public static partial class ControlPipe
             {
                 var path = args[3];
                 var exportId = args.Length > 6 && long.TryParse(args[6], out var given) ? given : main?.State.Selection;
+                // 收到的每一次進度寫進 <路徑>.progress.json（R120，同 Mac）；exportcancel 取消進行中的這一個
+                var values = new List<double>();
+                debugExport = new CancellationTokenSource();
+                var token = debugExport.Token;
                 _ = ExportAsync();
                 async Task ExportAsync()
                 {
+                    var result = "ok";
                     try
                     {
                         if (exportId is not long id) throw new InvalidOperationException("no meeting selected");  // l10n-skip
-                        await host.Controller.Export(item, args[2], args.Length <= 4 || args[4] == "1", args.Length <= 5 || args[5] == "1", id, path);
+                        await host.Controller.Export(item, args[2], args.Length <= 4 || args[4] == "1", args.Length <= 5 || args[5] == "1", id, path,
+                            token, progress: new SyncProgress(v => { lock (values) values.Add(v); }));
                     }
-                    catch (Exception e) { File.WriteAllText(path + ".error", $"ERROR {e.Message}"); }
+                    catch (OperationCanceledException) { result = "cancelled"; }
+                    catch (Exception e) { result = "error"; File.WriteAllText(path + ".error", $"ERROR {e.Message}"); }
+                    double[] seen;
+                    lock (values) seen = [.. values];
+                    File.WriteAllText(path + ".progress.json", new JsonObject
+                    {
+                        ["result"] = result, ["values"] = new JsonArray([.. seen.Select(v => (JsonNode)v)]), ["exists"] = File.Exists(path),
+                    }.ToJsonString());
                 }
+                return Ok;
+            }
+            case "exportcancel":
+            {
+                debugExport?.Cancel();
                 return Ok;
             }
             // metrics [reset]：UI 執行緒最長卡住多久（同 Mac 的 metrics，M§21.12）；加 reset 讀完歸零
@@ -449,11 +566,17 @@ public static partial class ControlPipe
                     {
                         ["claude"] = CliLogin.Cached(LLMProvider.Claude) is { } c ? (c ? "yes" : "no") : "unknown",
                         ["codex"] = CliLogin.Cached(LLMProvider.Codex) is { } x ? (x ? "yes" : "no") : "unknown",
+                        ["antigravity"] = CliLogin.Cached(LLMProvider.Antigravity) is { } a ? (a ? "yes" : "no") : "unknown",
                     },
                 };
             }
-            case "loginrefresh":   // 重新查 claude、codex 的登入狀態
-                host.Post(async () => { await CliLogin.Refresh(LLMProvider.Claude); await CliLogin.Refresh(LLMProvider.Codex); });
+            case "loginrefresh":   // 重新查 claude、codex、agy 的登入狀態
+                host.Post(async () =>
+                {
+                    await CliLogin.Refresh(LLMProvider.Claude);
+                    await CliLogin.Refresh(LLMProvider.Codex);
+                    await CliLogin.Refresh(LLMProvider.Antigravity);
+                });
                 return Ok;
             case "llmurl" when args.Length > 2 && LLMProviders.Parse(args[1]) is { } provider: host.Llm.BaseUrlOverrides[provider] = args[2]; return Ok;
             case "modelurl" when args.Length > 2 && Enum.TryParse<ModelStore.Model>(args[1], true, out var model): host.Models.DebugUrls[model] = args[2]; return Ok;
@@ -526,6 +649,16 @@ public static partial class ControlPipe
         };
     }
 
+    /// <summary>state 的 glossaryGroups（M§100.4）：id、名稱、詞數</summary>
+    static JsonArray GlossaryGroupsJson(AppHost host)
+    {
+        var memberships = host.Db.GlossaryMemberships();
+        return new JsonArray([.. host.Db.GlossaryGroups().Select(g => (JsonNode)new JsonObject
+        {
+            ["id"] = g.Id, ["name"] = g.Name, ["terms"] = memberships.Values.Count(list => list.Contains(g.Id)),
+        })]);
+    }
+
     static JsonNode State(AppHost host, MainWindow? main)
     {
         var r = host.Recorder;
@@ -546,6 +679,18 @@ public static partial class ControlPipe
             ["selection"] = main?.State.Selection,
             // 多選、清空垃圾桶、分割會議（M§62、§64）：對話框開著時是要處理的那幾場、那一句
             ["multiSelected"] = new JsonArray([.. (main?.State.MultiSelected ?? []).Select(x => (JsonNode)x)]),
+            // 排隊等轉錄的會議，照轉錄的順序（M§96.4）
+            ["transcribeQueue"] = new JsonArray([.. host.Controller.TranscribeQueue().Select(x => (JsonNode)x)]),
+            ["glossaryGroups"] = GlossaryGroupsJson(host),
+            // 分享會議（M§99.6）：分享對話框的樣子、選到的「與我分享」、與我分享的場數、上傳下載中
+            ["shareDialog"] = ShareDialog.Current is { } shareDialog ? new JsonObject
+            {
+                ["meetingId"] = shareDialog.MeetingId, ["mode"] = shareDialog.Mode, ["emails"] = new JsonArray([.. shareDialog.Emails.Select(e => (JsonNode)e)]),
+            } : null,
+            ["selectedShared"] = main?.State.SelectedShared,
+            ["sharedWithMe"] = host.Controller.SharedWithMe.Count,
+            ["shareBusy"] = host.Controller.ShareBusy,
+            ["shareProgress"] = host.Controller.ShareProgress,
             ["showTrash"] = main?.State.ShowTrash,
             ["trashCount"] = main?.State.Trash.Count,
             ["confirmDelete"] = main?.DeleteTargets.Count > 0,
@@ -582,6 +727,7 @@ public static partial class ControlPipe
             ["player"] = new JsonObject
             {
                 ["loaded"] = host.Player.IsLoaded, ["mixing"] = host.Player.IsMixing, ["playing"] = host.Player.IsPlaying, ["time"] = host.Player.CurrentTime, ["duration"] = host.Player.Duration,
+                ["anchor"] = host.Player.Anchor ?? "",
             },
             ["topicRanges"] = new JsonArray([.. (main?.State.Detail is { Notes: { } topicNotes } topicDetail
                 ? MindMap.TopicRanges(topicNotes, Math.Max(host.Player.Duration, topicDetail.Meeting.DurationSeconds ?? 0), MindMap.TopicLabel(MeetingLanguages.Interface))
@@ -596,14 +742,17 @@ public static partial class ControlPipe
                 ? new JsonObject { ["progress"] = cleaning.Progress } : null,
             // 詞彙表（R94）
             ["glossary"] = new JsonArray([.. host.Db.Glossary().Select(t => (JsonNode)t.Term)]),
+            ["glossarySelection"] = main is null ? null : new JsonArray([.. main.GlossaryEditor.SelectedTermNames.Select(n => (JsonNode)n)]),
+            ["glossaryFind"] = main?.GlossaryEditor.Query,
+            ["glossaryFindHint"] = main is null ? null : host.Controller.GlossaryFindHint(main.GlossaryEditor.Query) ?? "",
             // 會議列表、資料夾的條件（M§71、§72，同 Mac 的 list、folderRules）
             ["list"] = ListState(main),
             ["folderRules"] = FolderRulesState(main),
             // 移除一個人的確認開著時是誰（R85.7，同 Mac；沒有是 -1）、人物頁改名的輸入框開著沒（Mac 沒有）
             ["confirmRemovePerson"] = main?.RemovingPerson ?? -1,
             // 每一種東西都能直接改、刪（R100，同 Mac）：刪除資料夾的確認開著時是哪個；就地改的那一條
-            ["confirmDeleteFolder"] = main?.DeletingFolder ?? "",
-            // 重新命名的對話框開著時要改的東西（R102，同 Mac：meeting(42)、folder("客戶")、newFolder([1, 2])…；沒開是空字串）
+            ["confirmDeleteFolder"] = main?.DeletingFolder is long deleting ? main.State.FolderName(deleting) : "",
+            // 重新命名的對話框開著時要改的東西（R102，同 Mac：meeting(42)、folder(3)、newFolder([1, 2])…；沒開是空字串）
             ["renameTarget"] = Dialogs.RenamingTarget?.Key ?? "",
             // 照 Sheet 樣子的對話框（R106、design-windows §11.39）開著時是它的標題，沒開是空字串
             ["sheet"] = Dialogs.OpenSheet ?? "",
@@ -620,9 +769,9 @@ public static partial class ControlPipe
             // 「資料夾」那一段實際的順序（R103.2，同 Mac）、匯入的對話框開著沒
             ["sidebarOrder"] = new JsonArray([.. (main?.SidebarKeys() ?? []).Select(x => (JsonNode)x)]),
             ["showImportSheet"] = Dialogs.ImportOpen,
-            // 側欄的資料夾（R104，同 Mac）：資料夾表、會議的資料夾、自動加入條件的聯集和場數
-            ["folders"] = new JsonArray([.. (main?.State.Folders ?? []).Select(f => (JsonNode)new JsonObject { ["name"] = f.Name, ["count"] = f.Count })]),
-            ["folderRuleDialog"] = Dialogs.EditingFolderRule,
+            // 側欄的資料夾（R104，同 Mac）：資料夾表裡的每一個和場數（名字，另外多 folderId，R118）
+            ["folders"] = new JsonArray([.. (main?.State.Folders ?? []).Select(f => (JsonNode)new JsonObject { ["name"] = f.Name, ["count"] = f.Count, ["folderId"] = f.Id })]),
+            ["folderRuleDialog"] = Dialogs.EditingFolderRule is long editing ? main?.State.FolderName(editing) : null,
             // 會議結束的倒數（R95、M§69）：剩幾秒，沒在倒數是 -1（同 Mac 的 meetingprompts 的 countdown）
             ["meetingEndCountdown"] = host.MeetingEnd.Remaining(DateTime.UtcNow),
             ["reviewInline"] = main?.ReviewDraft.Expanded?.ToString(),
@@ -644,11 +793,12 @@ public static partial class ControlPipe
             ["models"] = models,
             ["transcriptionEngine"] = host.Settings.TranscriptionEngine,
             ["provider"] = host.Settings.Provider.Code(),
-            // 找到的 claude、codex：使用者自己裝的，或桌面版附的（M§37.4、design-windows §10）
+            // 找到的 claude、codex、agy：使用者自己裝的，或桌面版附的（M§37.4、design-windows §10）
             ["tools"] = new JsonObject
             {
                 ["claude"] = ToolState(host.Tools.Find("claude")),
                 ["codex"] = ToolState(host.Tools.Find("codex")),
+                ["agy"] = ToolState(host.Tools.Find("agy")),
                 ["claudeDesktop"] = DesktopApps.HasClaude(),
             },
             ["enterprise"] = new JsonObject
@@ -657,7 +807,9 @@ public static partial class ControlPipe
                 ["email"] = host.Enterprise.Account?.Email, ["serverName"] = host.Enterprise.Account?.ServerName,
                 ["expired"] = host.Enterprise.ExpiredMessage, ["error"] = enterpriseError,
                 ["glossary"] = new JsonArray([.. host.Enterprise.Glossary.Terms.Select(t => (JsonNode)t)]),
+                ["kind"] = host.Enterprise.Kind.ToString().ToLowerInvariant(),
             },
+            ["account"] = Account(host),
             // 錄音島（M§57.3）：mode 是 hidden／collapsed／hint／prompt／hover，frame 是實際像素
             ["island"] = App.Current.Island is { } island ? new JsonObject
             {
@@ -667,7 +819,7 @@ public static partial class ControlPipe
                 ["actions"] = new JsonArray([.. (island.Prompt?.Actions ?? []).Select(a => (JsonNode)a.Id)]),
             } : null,
             // 人物頁（M§60.2）
-            ["sidebarMode"] = main?.State.Sidebar == SidebarMode.People ? "people" : "meetings",
+            ["sidebarMode"] = main?.State.Sidebar switch { SidebarMode.People => "people", SidebarMode.Glossary => "glossary", _ => "meetings" },
             ["selectedPerson"] = main?.State.SelectedPerson ?? -1,
             ["peopleOverview"] = new JsonArray([.. (main?.State.People ?? []).Select(p => (JsonNode)new JsonObject
             {
@@ -677,7 +829,10 @@ public static partial class ControlPipe
             ["selfPerson"] = host.Db.Enrollment() is { } me ? new JsonObject { ["id"] = me.PersonId, ["name"] = me.Name, ["createdAt"] = me.CreatedAt } : null,
             ["recorder"] = new JsonObject
             {
-                ["isRecording"] = r.IsRecording, ["isPaused"] = r.IsPaused, ["meetingId"] = r.MeetingId, ["elapsed"] = r.Elapsed, ["source"] = r.Source,
+                ["isRecording"] = r.IsRecording, ["isPaused"] = r.IsPaused, ["micPaused"] = r.MicPaused, ["meetingId"] = r.MeetingId, ["elapsed"] = r.Elapsed, ["source"] = r.Source,
+                // 麥克風暫停的時段、Ctrl+Alt+Shift+M 註冊了沒、系統匣的圖示（R116.6、R116.7）
+                ["micPauses"] = new JsonArray([.. r.MicPauses.Select(p => (JsonNode)new JsonObject { ["start"] = p.Start, ["end"] = p.End })]),
+                ["micHotKey"] = host.HotKeys.MicRegistered, ["trayMicPaused"] = App.Current.TrayMicPaused,
                 ["language"] = r.Language.Code(), ["liveLines"] = r.LiveLines.Count, ["volatile"] = r.VolatileText, ["liveStatus"] = r.LiveStatus,
                 ["deviceWarning"] = r.DeviceWarning, ["hint"] = r.Hint?.ToString(), ["systemSilent"] = r.SystemSilent,
                 ["hintText"] = r.Hint is { } shown ? r.HintText(shown) : null, ["systemCulprit"] = r.SystemCulprit?.Name,

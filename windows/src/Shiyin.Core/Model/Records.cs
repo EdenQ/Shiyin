@@ -22,6 +22,8 @@ public sealed class Meeting
     public int? DurationSeconds { get; set; }
     public string? Notes { get; set; }
     public string? NotesBy { get; set; }
+    /// <summary>目前的會議紀錄是用哪個範本整理的（v17、M§89）：整理、草稿時記下，舊的紀錄是 null</summary>
+    public string? NotesTemplate { get; set; }
     public string CreatedAt { get; set; } = Clock.Now();
     public string UpdatedAt { get; set; } = Clock.Now();
     public string TemplateId { get; set; } = "general";
@@ -31,7 +33,8 @@ public sealed class Meeting
     /// <summary>mic / system / both</summary>
     public string Channels { get; set; } = "mic";
     public string? DeletedAt { get; set; }
-    public string Folder { get; set; } = "";
+    /// <summary>在哪個資料夾（v18、R118、M§92）：null 是不在資料夾；名字問資料夾表（MainState.FolderName、AppDatabase.FolderName）</summary>
+    public long? FolderId { get; set; }
     public string Language { get; set; } = "zh";
     /// <summary>1 是用即時逐字稿整理的草稿，2 是使用者改過的草稿</summary>
     public int NotesDraft { get; set; }
@@ -42,6 +45,10 @@ public sealed class Meeting
     public bool SpeakerHintDismissed { get; set; }
     /// <summary>v12（M§72）：資料夾已經決定了（自動放過、自己移過、建議按了不用）。定期會議的 series_id 欄位留著不用（D177）</summary>
     public bool FolderDecided { get; set; }
+    /// <summary>v21（R125、M§99.3）：匯入的分享是誰分享的（名字，沒有名字時是信箱），顯示用；不是分享來的是 null</summary>
+    public string? SharedFrom { get; set; }
+    /// <summary>v21：匯入的是哪一個分享（再匯入時找之前那份，M§99.4）</summary>
+    public string? SharedId { get; set; }
 
     public MeetingLanguage MeetingLanguage => MeetingLanguages.Parse(Language) ?? MeetingLanguage.Zh;
 
@@ -55,6 +62,9 @@ public sealed class Meeting
 
     public Meeting Clone() => (Meeting)MemberwiseClone();
 }
+
+/// <summary>資料夾（資料表 folders，v18、R118、M§92）：會議、自動加入條件、側欄都記 id，名字只用來顯示（不能重複，區分大小寫）</summary>
+public sealed record Folder(long Id, string Name, string CreatedAt);
 
 public sealed class Segment
 {
@@ -93,6 +103,8 @@ public sealed class SpeakerName
     public string? SuggestedName { get; set; }
     public string? SuggestionReason { get; set; }
     public string? SuggestionTime { get; set; }
+    /// <summary>v23（M§104.1）：false 是使用者說不要用這場這位說話者的聲音認人（R130.2）</summary>
+    public bool LearnVoice { get; set; } = true;
 }
 
 public sealed class Bookmark
@@ -102,6 +114,9 @@ public sealed class Bookmark
     public double Time { get; set; }
     public string Label { get; set; } = "";
 }
+
+/// <summary>麥克風暫停的一段（R116.7、M§90.2）：錄音中還沒繼續時 End 是 null，存進資料庫的都有 End</summary>
+public sealed record MicPause(double Start, double? End);
 
 /// <summary>逐字稿校正建議（M§17.4）：pending、accepted、rejected</summary>
 public sealed class Correction
@@ -130,8 +145,17 @@ public sealed class NotesVersion
     public long? Id { get; set; }
     public long MeetingId { get; set; }
     public string Notes { get; set; } = "";
+    /// <summary>換掉這一版的那次存檔是什麼（重新整理、校稿、手動編輯…）</summary>
     public string Reason { get; set; } = "";
     public string CreatedAt { get; set; } = Clock.Now();
+    /// <summary>這一版是用哪個範本整理的（v17、M§89）；不知道是 null</summary>
+    public string? TemplateId { get; set; }
+}
+
+/// <summary>版本紀錄的一版（R115、M§89）：VersionId 是 null 的是目前的紀錄；Origin、Time 是這一版怎麼來的、什麼時候（最舊的一版不知道）</summary>
+public sealed record NotesHistoryEntry(long? VersionId, MeetingNotes Notes, string? TemplateId, string? Origin, string? Time)
+{
+    public bool IsCurrent => VersionId is null;
 }
 
 public enum JobKind { Transcribe, Summarize, Revise, Compress, Correct, NameSpeakers, Rediarize, Clean }
@@ -192,7 +216,12 @@ public sealed class Job
     public int Crashes { get; set; }
     /// <summary>失敗的種類，不含內容（M§21.9）</summary>
     public string? ErrorKind { get; set; }
+    /// <summary>排隊的順序（migration v19、M§96.1）：大的先拿，一樣的照 id；平常是 0</summary>
+    public int Priority { get; set; }
 }
+
+/// <summary>詞彙表的群組（R126、M§100.1）：像標籤，一個詞可以在好幾組</summary>
+public sealed record GlossaryGroup(long Id, string Name, string CreatedAt);
 
 public sealed class GlossaryTerm
 {

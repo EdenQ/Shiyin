@@ -1,4 +1,5 @@
 import SwiftUI
+import Translation
 
 /// 錄音中的畫面（design §5.4、R2）：即時逐字稿＋我的筆記＋重點
 struct RecordingPanel: View {
@@ -7,7 +8,12 @@ struct RecordingPanel: View {
     @Environment(\.textScale) private var scale
     let detail: MeetingDetail
     @State private var followLatest = true
+    @State private var liveFollow = LiveFollow()
     @State private var screenDropTargeted = false
+    // 即時翻譯（R132、design §106.4）：開關、問過了沒、顯示方式
+    @AppStorage(AppSettings.liveTranslationKey) private var translating = false
+    @AppStorage(AppSettings.liveTranslationAskedKey) private var translationAsked = false
+    @AppStorage(AppSettings.translationDisplayKey) private var display: TranslationDisplay = .translationFirst
 
     var body: some View {
         #if DEBUG
@@ -22,7 +28,24 @@ struct RecordingPanel: View {
                 HStack(spacing: 12) {
                     Label("聽起來是\(change.to.uiName)，即時逐字稿和會議語言已經改成\(change.to.uiName)", systemImage: "globe")
                     Spacer()
+                    // 翻譯還關著、新的語言能翻（R132.6）
+                    if translationAsked && !translating && LiveTranslator.pair(for: change.to) != nil {
+                        Button("翻譯成\(LiveTranslator.targetName)") { model.setTranslation(true) }
+                    }
                     Button("改回\(change.from.uiName)") { recorder.switchLanguage(to: change.from) }
+                }
+                .font(.callout)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.signal.opacity(0.12))
+            }
+            if !translationAsked && LiveTranslator.pair(for: recorder.language) != nil && model.liveTranslator.status != .unavailable {
+                // 第一次錄外語會議（R132.6、design §106.4）：問一次，選了就記住
+                HStack(spacing: 12) {
+                    Label("這場是\(recorder.language.uiName)會議，要即時翻譯成\(LiveTranslator.targetName)嗎？", systemImage: "translate")
+                    Spacer()
+                    Button("不用") { model.setTranslation(false) }
+                    Button("翻譯") { model.setTranslation(true) }
                 }
                 .font(.callout)
                 .padding(.horizontal, 16)
@@ -118,7 +141,11 @@ struct RecordingPanel: View {
             Divider()
             // 不用 HSplitView：它在 NavigationSplitView 裡會把內容撐到視窗的預設寬度，視窗窄的時候左右被切掉
             HStack(spacing: 0) {
-                Isolated { liveTranscript(recorder) }
+                VStack(spacing: 0) {
+                    // 「即時逐字稿」和「翻譯」選單（R132、design §106.4）
+                    LiveTranscriptHeader(recorder: recorder)
+                    Isolated { liveTranscript(recorder) }
+                }
                     .forkSpeakerTagBar(detail)   // MA-FORK(F2)：「正在說話」（F2.2）
                     .frame(minWidth: 300, maxWidth: .infinity)
                     // 拖進來的圖片是這個時間點的畫面（design §83.3）；其他檔案照主視窗的規則（參考文件、匯入）
@@ -172,8 +199,7 @@ struct RecordingPanel: View {
             StopTimerMenu()
                 .layoutPriority(-1)
             if recorder.hasMic {
-                Label { RecorderMeter(recorder: recorder, system: false) } icon: { Image(systemName: "mic") }
-                    .help("麥克風音量")
+                micStatus(recorder)
                 // 正在用哪一支麥克風，點一下可以換（design §38.3、R58.2）；視窗窄的時候先縮這個
                 MicrophoneMenu(recorder: recorder)
                     .frame(maxWidth: 180, alignment: .leading)
@@ -189,7 +215,7 @@ struct RecordingPanel: View {
             ViewThatFits(in: .horizontal) {
                 actionButtons(recorder).labelStyle(.titleAndIcon)
                 HStack(spacing: 14) {
-                    HStack(spacing: 14) { pauseButton(recorder); bookmarkButton(recorder); screenshotButton }.labelStyle(.iconOnly)
+                    HStack(spacing: 14) { pauseButton(recorder); bookmarkButton(recorder); screenshotButton; subtitleButton }.labelStyle(.iconOnly)
                     stopButton(recorder).labelStyle(.titleAndIcon)
                 }
                 .fixedSize()
@@ -209,11 +235,35 @@ struct RecordingPanel: View {
         }
     }
 
+    /// 麥克風的音量；麥克風＋電腦聲音時麥克風圖示可以單獨暫停、繼續錄麥克風（design §90、R116）
+    @ViewBuilder
+    private func micStatus(_ recorder: Recorder) -> some View {
+        if recorder.canPauseMic {
+            HStack(spacing: 6) {
+                Button { recorder.setMicPaused(!recorder.micPaused) } label: {
+                    Image(systemName: recorder.micPaused ? "mic.slash" : "mic").frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(recorder.micPaused ? "繼續錄麥克風（⇧⌘M）" : "暫停麥克風：只錄電腦聲音（⇧⌘M）。用喇叭開會時避免錄到回音，同一個房間的人說話也不會錄到")
+                .accessibilityLabel(recorder.micPaused ? "繼續錄麥克風" : "暫停麥克風")
+                if recorder.micPaused {
+                    Text("麥克風已暫停").foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    RecorderMeter(recorder: recorder, system: false).help("麥克風音量")
+                }
+            }
+        } else {
+            Label { RecorderMeter(recorder: recorder, system: false) } icon: { Image(systemName: "mic") }
+                .help("麥克風音量")
+        }
+    }
+
     private func actionButtons(_ recorder: Recorder) -> some View {
         HStack(spacing: 14) {
             pauseButton(recorder)
             bookmarkButton(recorder)
             screenshotButton
+            subtitleButton
             stopButton(recorder)
         }
         .fixedSize()
@@ -238,6 +288,14 @@ struct RecordingPanel: View {
     private var screenshotButton: some View {
         Button("截圖", systemImage: "camera.viewfinder") { model.captureScreen() }
             .help("截下游標所在的螢幕（⇧⌘S；在其他 app 裡按 \(GlobalHotKey.screenshotDisplay)），整理時會一起參考")
+    }
+
+    /// 字幕視窗（R132.7、design §106.4）：開著時圖示填滿、加淡灰底
+    private var subtitleButton: some View {
+        Button("字幕", systemImage: model.subtitlesVisible ? "captions.bubble.fill" : "captions.bubble") { model.toggleSubtitles() }
+            .background(Color.primary.opacity(model.subtitlesVisible ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .help("浮動的字幕視窗，開其他 app、全螢幕時也看得到（\(GlobalHotKey.subtitleDisplay)）")
+            .accessibilityValue(model.subtitlesVisible ? MeetingLanguage.ui(zh: "已打開", en: "On") : MeetingLanguage.ui(zh: "已關閉", en: "Off"))
     }
 
     private func stopButton(_ recorder: Recorder) -> some View {
@@ -265,6 +323,11 @@ struct RecordingPanel: View {
         let tagging = AppSettings.diarize, roster = detail.tagRoster   // MA-FORK(F2)
         // 截好的畫面插在當下的位置（選了「插在即時逐字稿裡」，design §83.4）
         let placement = ScreenPlacement.place(detail.screens, starts: recorder.liveLines.map(\.start))
+        // 麥克風暫停的時段（R116.7）：還沒繼續的那段也放
+        let pauses = MicPausePlacement.place(recorder.micPauses, starts: recorder.liveLines.map(\.start))
+        // 翻好的句子（R132.1）：一句翻完才變一次；翻譯關著時不放
+        let translations = translating ? model.liveTranslator.translations : [:]
+        let display = display
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
@@ -276,16 +339,22 @@ struct RecordingPanel: View {
                         if let screens = placement.before[index] {
                             ForEach(screens) { ScreenRow(screen: $0, compact: true) }
                         }
-                        LiveLineRow(line: line, tagged: tagging ? detail.liveTag(start: line.start, end: line.end)?.name : nil, roster: roster, starred: starred.contains(line.id), tagging: tagging).id(line.id)   // MA-FORK(F2)：這段是誰說的（F2.2）
+                        if let paused = pauses.before[index] {
+                            ForEach(paused, id: \.start) { MicPauseRow(pause: $0, timeWidth: 52, spacing: 12, inset: 0) }
+                        }
+                        LiveLineRow(line: line, tagged: tagging ? detail.liveTag(start: line.start, end: line.end)?.name : nil, roster: roster, starred: starred.contains(line.id), tagging: tagging, translation: translations[line.id], display: display).id(line.id)   // MA-FORK(F2)：這段是誰說的（F2.2）
                     }
                     ForEach(placement.trailing) { ScreenRow(screen: $0, compact: true) }
+                    ForEach(pauses.trailing, id: \.start) { MicPauseRow(pause: $0, timeWidth: 52, spacing: 12, inset: 0) }
                     // 還沒定稿的文字一直在變，只讓這一行重算，不拖著整份即時逐字稿（design §21.12）
                     Isolated {
                         if !recorder.volatileText.isEmpty {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Text("…").frame(width: 52 * scale, alignment: .trailing).foregroundStyle(.tertiary)
                                 if tagging { Color.clear.frame(width: 64 * scale, height: 0) }   // MA-FORK(F2)：空出名字那一欄
-                                Text(recorder.volatileText).foregroundStyle(.secondary).meetingText()
+                                // 辨識中的那一行也先翻（R132.4），整行淡一點
+                                LiveLineText(text: recorder.volatileText, translation: translating ? model.liveTranslator.volatile?.text : nil, display: display)
+                                    .opacity(0.6)
                             }
                             .id("volatile")
                             .onChange(of: recorder.volatileText.count) { _, _ in
@@ -301,16 +370,19 @@ struct RecordingPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             // 使用者往回看時不要自動捲動（R2.2）：看捲動的位置。往上捲（內容沒有變短）就不跟了，回到底部再跟。
-            // 不用「底部的標記出現／消失」改狀態：那是在排版途中改，可能讓排版一直重來（design §25）
-            .onScrollGeometryChange(for: LivePosition.self) { geometry in
-                LivePosition(offset: geometry.contentOffset.y, content: geometry.contentSize.height,
-                             bottom: geometry.visibleRect.maxY)
-            } action: { old, new in
-                if new.bottom >= new.content - 40 {
-                    if !followLatest { followLatest = true }
-                } else if new.offset < old.offset - 1 && new.content >= old.content {
-                    if followLatest { followLatest = false }
-                }
+            // 位置每一點變化都在排版途中算，只有「跟不跟」變了才觸發動作，狀態等這一輪排版結束再改：
+            // 每次都觸發、當下改狀態，長逐字稿的排版會一直重來，AppKit 丟例外整個 app 結束（design §25.4）
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                #if DEBUG
+                DebugMetrics.bump("liveScrollTransform")
+                #endif
+                return liveFollow.update(offset: geometry.contentOffset.y, content: geometry.contentSize.height,
+                                         bottom: geometry.visibleRect.maxY)
+            } action: { _, follow in
+                #if DEBUG
+                DebugMetrics.bump("liveScrollAction")
+                #endif
+                DispatchQueue.main.async { if followLatest != follow { followLatest = follow } }
             }
             .onChange(of: recorder.liveLines.count + detail.screens.count) { _, _ in
                 guard followLatest else { return }
@@ -321,6 +393,7 @@ struct RecordingPanel: View {
                 if !followLatest {
                     Button("回到最新", systemImage: "arrow.down") {
                         proxy.scrollTo("bottom", anchor: .bottom)
+                        liveFollow.following = true
                         followLatest = true
                     }
                     .padding(12)
@@ -416,18 +489,19 @@ struct UserNotesDisclosure: View {
                 }
                 .buttonStyle(.plain)
                 if !detail.bookmarks.isEmpty {
-                    // 每個標記：跳過去、重新命名、刪除（R100）
-                    Menu("重點標記 \(detail.bookmarks.count)") {
-                        ForEach(detail.bookmarks) { bookmark in
-                            Menu("\(TimeFormat.string(bookmark.time)) \(bookmark.label)") {
-                                Button("跳到這裡") { model.player.seek(to: bookmark.time) }
-                                Button("重新命名…") { if let id = bookmark.id { model.renameTarget = .bookmark(id) } }
-                                Divider()
-                                DestructiveMenuButton(String(localized: "刪除")) { if let id = bookmark.id { model.deleteBookmark(id) } }
-                            }
+                    // 每個標記：跳過去、重新命名、刪除（R100）；自己畫的選單（R105.5）
+                    let title = String(localized: "重點標記 \(detail.bookmarks.count)")
+                    FloatingMenuDropdown(title, bordered: true) { [model, bookmarks = detail.bookmarks] in
+                        bookmarks.map { bookmark in
+                            .submenu("\(TimeFormat.string(bookmark.time)) \(bookmark.label)", icon: "star", [
+                                .action(String(localized: "跳到這裡"), icon: "play") { model.player.seek(to: bookmark.time) },
+                                .action(String(localized: "重新命名…"), icon: "pencil") { if let id = bookmark.id { model.renameTarget = .bookmark(id) } },
+                                .divider,
+                                .action(String(localized: "刪除"), icon: "trash", destructive: true) { if let id = bookmark.id { model.deleteBookmark(id) } },
+                            ])
                         }
                     }
-                    .fixedSize()
+                    .font(.callout)
                 }
             }
             .padding(.horizontal, 20)
@@ -452,11 +526,22 @@ struct UserNotesDisclosure: View {
     }
 }
 
-/// 即時逐字稿捲動的位置：捲了多少、內容多高、看得到的底部在哪
-struct LivePosition: Equatable {
-    var offset: CGFloat
-    var content: CGFloat
-    var bottom: CGFloat
+/// 即時逐字稿要不要跟著最新（R2.2、design §25）：捲動的位置一變就算一次，記著上一次的位置；
+/// 不是 @Observable，在排版途中改它不會讓畫面重算
+final class LiveFollow {
+    var following = true
+    private var last: (offset: CGFloat, content: CGFloat)?
+
+    /// offset 捲了多少、content 內容多高、bottom 看得到的底部在哪
+    func update(offset: CGFloat, content: CGFloat, bottom: CGFloat) -> Bool {
+        defer { last = (offset, content) }
+        if bottom >= content - 40 {
+            following = true
+        } else if let last, offset < last.offset - 1, content >= last.content {
+            following = false
+        }
+        return following
+    }
 }
 
 /// 錄音的經過時間：在自己的 body 裡讀，整秒變了只重算這一個 Text（design §25）
@@ -489,40 +574,63 @@ struct Isolated<Content: View>: View {
     var body: some View { content() }
 }
 
-/// 錄音畫面的麥克風名稱（design §38.3、R58.2）：寫出實際在收音的那一支，點一下從清單換，錄音不中斷
+/// 錄音畫面的麥克風名稱（design §38.3、R58.2）：寫出實際在收音的那一支，點一下從清單換，錄音不中斷。
+/// 自己畫的選單（R105.5）；名字放不下時從中間截掉（視窗窄的時候先縮這個），所以不用固定大小的 FloatingMenuDropdown
 struct MicrophoneMenu: View {
     @Environment(AppModel.self) private var model
     let recorder: Recorder
+    @State private var box = MenuAnchorBox()
+    @State private var hovering = false
 
     var body: some View {
-        let monitor = MicrophoneMonitor.shared
         let current = recorder.micDevice
-        Menu {
-            Button {
-                model.switchMicrophone("")
-            } label: {
-                Text(monitor.defaultInput.map { String(localized: "系統預設（\($0.name)）") } ?? String(localized: "系統預設"))
-            }
-            Divider()
-            ForEach(monitor.inputs) { device in
-                Button {
-                    model.switchMicrophone(device.uid)
-                } label: {
-                    if device.uid == current?.uid { Label(device.name, systemImage: "checkmark") } else { Text(device.name) }
-                }
-            }
+        Button {
+            if let view = box.view { FloatingMenuController.shared.show(entries(), below: view) }
         } label: {
-            Text(current?.name ?? String(localized: "麥克風")).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 4) {
+                Text(current?.name ?? String(localized: "麥克風")).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color.primary.opacity(hovering ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+            .background(MenuAnchor(box: box))
         }
-        .menuStyle(.borderlessButton)
+        .buttonStyle(.borderless)
+        .onHover { hovering = $0 }
         .help(current.map { String(localized: "正在用「\($0.name)」收音，點一下可以換") } ?? String(localized: "點一下可以換麥克風"))
         .accessibilityLabel(String(localized: "麥克風：\(current?.name ?? "")"))
+        #if DEBUG
+        .onAppear { FloatingMenuDropdownRegistry.shared.add(String(localized: "麥克風"), box: box, entries: entries) }
+        #endif
+    }
+
+    /// 暫停麥克風、系統預設、每一支麥克風（正在用的打勾）
+    private func entries() -> [MenuEntry] {
+        let monitor = MicrophoneMonitor.shared, recorder = recorder, model = model
+        var items: [MenuEntry] = []
+        // 單獨暫停麥克風、電腦聲音照錄（design §90、R116）
+        if recorder.canPauseMic {
+            items.append(.action(recorder.micPaused ? String(localized: "繼續錄麥克風") : String(localized: "暫停麥克風（只錄電腦聲音）"),
+                                 icon: recorder.micPaused ? "mic" : "mic.slash") { recorder.setMicPaused(!recorder.micPaused) })
+            items.append(.divider)
+        }
+        items.append(.action(monitor.defaultInput.map { String(localized: "系統預設（\($0.name)）") } ?? String(localized: "系統預設")) {
+            model.switchMicrophone("")
+        })
+        items.append(.divider)
+        let current = recorder.micDevice?.uid
+        items += monitor.inputs.map { device in
+            .action(device.name, icon: device.uid == current ? "checkmark" : nil) { model.switchMicrophone(device.uid) }
+        }
+        return items
     }
 }
 
 // MARK: - 定時停止（design §84、R110）
 
-/// 定時停止的選單內容：錄音畫面、「檔案」選單、選單列的小視窗共用
+/// 定時停止的選單內容：「檔案」選單、選單列的小視窗（系統選單）；錄音畫面用同樣內容的 `entries`（自己畫的選單）
 struct StopTimerMenuItems: View {
     let model: AppModel
     /// 「指定時間…」要先打開主視窗（從選單列、「檔案」選單）；錄音畫面本來就在主視窗裡，不用（也不搶前景）
@@ -545,6 +653,23 @@ struct StopTimerMenuItems: View {
             Button("取消定時停止") { model.setStopTimer(nil) }
         }
     }
+
+    /// 同上的內容給自己畫的選單（錄音畫面，R105.5）
+    @MainActor
+    static func entries(_ model: AppModel, opensWindow: Bool) -> [MenuEntry] {
+        var items: [MenuEntry] = []
+        if let stopAt = model.recorder.stopAt {
+            items += [.header(String(localized: "\(StopTimer.label(stopAt)) 自動停止錄音")), .divider]
+        }
+        items += StopTimer.presets.map { preset in .action(preset.title) { model.setStopTimer(minutes: preset.minutes) } }
+        items.append(.action(String(localized: "指定時間…"), icon: "clock") {
+            if opensWindow { model.openStopTimerSheet() } else { model.showStopTimerSheet = true }
+        })
+        if model.recorder.stopAt != nil {
+            items += [.divider, .action(String(localized: "取消定時停止"), icon: "xmark.circle") { model.setStopTimer(nil) }]
+        }
+        return items
+    }
 }
 
 /// 錄音畫面計時旁邊的選單：沒設定時寫「定時停止」，設定了寫「15:30 停止」；放不下時只留圖示（說明在滑過提示）
@@ -560,19 +685,16 @@ struct StopTimerMenu: View {
 
     private var menu: some View {
         let stopAt = model.recorder.stopAt
-        return Menu {
-            StopTimerMenuItems(model: model, opensWindow: false)
-        } label: {
+        let help = stopAt.map { String(localized: "\(StopTimer.label($0)) 自動停止錄音（還有 \(StopTimer.remaining($0))），點一下可以改或取消") }
+            ?? String(localized: "時間到自動停止錄音並轉錄")
+        return FloatingMenuDropdown(name: String(localized: "定時停止"), help: help,
+                                    entries: { [model] in StopTimerMenuItems.entries(model, opensWindow: false) }) {
             Label {
                 if let stopAt { Text("\(StopTimer.label(stopAt)) 停止") } else { Text("定時停止") }
             } icon: {
                 Image(systemName: "timer")
             }
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help(stopAt.map { String(localized: "\(StopTimer.label($0)) 自動停止錄音（還有 \(StopTimer.remaining($0))），點一下可以改或取消") }
-              ?? String(localized: "時間到自動停止錄音並轉錄"))
         .accessibilityLabel(stopAt.map { String(localized: "\(StopTimer.label($0)) 自動停止錄音") } ?? String(localized: "定時停止"))
     }
 }
@@ -628,5 +750,74 @@ struct StopTimerSheet: View {
     private func save(_ time: (hour: Int, minute: Int)) {
         model.setStopTimer(StopTimer.next(hour: time.hour, minute: time.minute, after: Date()))
         dismiss()
+    }
+}
+
+/// 即時逐字稿上方一列（R132.1、design §106.4）：左邊「即時逐字稿」，右邊能翻時是「翻譯」選單。
+/// 翻譯的開始、新的句子跟著錄音走（AppModel，§106.3），這裡只放語言下載的系統確認
+struct LiveTranscriptHeader: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(AppSettings.liveTranslationKey) private var on = false
+    let recorder: Recorder
+
+    var body: some View {
+        let translator = model.liveTranslator
+        // 標題同右邊的「我的筆記」，兩欄的標題對齊
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("即時逐字稿").font(.songti(16))
+            Spacer(minLength: 0)
+            if LiveTranslator.pair(for: recorder.language) != nil && translator.status != .unavailable {
+                Group {
+                    if case .failed(let reason) = translator.status {
+                        Text("翻譯暫時無法使用：\(reason)").lineLimit(1).truncationMode(.tail)
+                    } else if on && translator.downloadConfiguration != nil {
+                        Text("正在準備翻譯的語言…")
+                    }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                TranslationMenu().font(.callout)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .frame(maxWidth: .infinity)
+        // 語言還沒下載：打開開關時跳出系統的下載確認（design §106.3）
+        .translationTask(translator.downloadConfiguration) { session in
+            do {
+                try await session.prepareTranslation()
+                translator.downloadFinished(true)
+            } catch {
+                translator.downloadFinished(false)
+            }
+        }
+    }
+}
+
+/// 即時逐字稿的一句（design §106.4）：照顯示方式排原文和譯文；原文用會議語言的字型
+struct LiveLineText: View {
+    let text: String
+    let translation: String?
+    let display: TranslationDisplay
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let translation {
+                switch display {
+                case .translationFirst:
+                    Text(translation).fixedSize(horizontal: false, vertical: true)
+                    Text(text).contentFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).meetingText()
+                case .originalFirst:
+                    Text(text).fixedSize(horizontal: false, vertical: true).meetingText()
+                    Text(translation).contentFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                case .translationOnly:
+                    Text(translation).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                // 還沒有譯文：原文照常（只看翻譯時灰色），譯文來了再換
+                Text(text).foregroundStyle(display == .translationOnly ? .secondary : .primary)
+                    .fixedSize(horizontal: false, vertical: true).meetingText()
+            }
+        }
     }
 }

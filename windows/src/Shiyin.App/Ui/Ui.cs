@@ -45,6 +45,8 @@ public static class Ui
     public static Brush Secondary => HighContrast ? SystemBrush(Windows.UI.ViewManagement.UIElementType.WindowText) : Resource("TextFillColorSecondaryBrush", 0x5F, 0x5F, 0x5F, 0xC5, 0xC5, 0xC5);
     public static Brush Tertiary => HighContrast ? SystemBrush(Windows.UI.ViewManagement.UIElementType.WindowText) : Resource("TextFillColorTertiaryBrush", 0x8A, 0x8A, 0x8A, 0x9A, 0x9A, 0x9A);
     public static Brush CardBackground => HighContrast ? SystemBrush(Windows.UI.ViewManagement.UIElementType.Window) : Resource("CardBackgroundFillColorDefaultBrush", 0xFB, 0xFB, 0xFB, 0x2B, 0x2B, 0x2B);
+    /// <summary>卡片的框（紀錄的卡片，M§101.1）。對比主題時是文字的顏色（細框才分得出是一塊）</summary>
+    public static Brush CardStroke => HighContrast ? SystemBrush(Windows.UI.ViewManagement.UIElementType.WindowText) : Resource("CardStrokeColorDefaultBrush", 0xEB, 0xEB, 0xEB, 0x1C, 0x1C, 0x1C);
     /// <summary>淡淡的底色（滑過的按鈕、狀態條、「自動」的膠囊）。對比主題時透明（看得到視窗的底色）：系統色的底上再疊一層，字就不是系統色配系統色了</summary>
     public static Brush Subtle => HighContrast ? new SolidColorBrush(Microsoft.UI.Colors.Transparent) : Resource("SubtleFillColorSecondaryBrush", 0xEE, 0xEE, 0xEE, 0x33, 0x33, 0x33);
     /// <summary>圖形沒亮的部分（音量條沒亮的格子、引導還沒到的步驟、播放列的底線）：平常是 Subtle，對比主題時是停用的字的顏色（透明的話看不見）</summary>
@@ -407,9 +409,8 @@ public static class Ui
     }
 
     /// <summary>
-    /// 沒有框和底色的按鈕（同 Mac 的 .menuStyle(.borderlessButton)，M§59）：文字、圖示青瓷綠，滑過去才有淡淡的底色。
-    /// 會議頁上方的「會議設定」、文件選單用：跟資訊列同一層，不比標題搶眼。
-    /// foreground：字的顏色換掉（心智圖的縮放用次要文字的顏色，同 Mac 的 .secondary，design-windows §11.24）
+    /// 沒有框和底色的按鈕（同 Mac 的 .menuStyle(.borderlessButton)，M§59）：文字、圖示一般的字色（R128.6：青瓷綠只留給狀態，M§102.5），
+    /// 滑過去才有淡淡的底色。foreground：字的顏色換掉（會議頁上方的「會議設定」、文件選單、心智圖的縮放用次要文字的顏色，同 Mac 的 .secondary）
     /// </summary>
     public static T Borderless<T>(T button, Brush? foreground = null) where T : Button
     {
@@ -425,17 +426,17 @@ public static class Ui
             return button;
         }
         // 平台的按鈕加輕量的樣式覆寫（不換 ControlTemplate）：範本各狀態讀的主題資源換成「subtle」那一組
-        //（跟 ListView 的列、NavigationView 的項目同樣的透明底，滑過去、按下才有底色），文字是強調色的文字
+        //（跟 ListView 的列、NavigationView 的項目同樣的透明底，滑過去、按下才有底色），文字預設是一般的字色
         var clear = Resource("SubtleFillColorTransparentBrush", 0, 0, 0, 0, 0, 0);
         foreach (var key in new[] { "ButtonBackground", "ButtonBackgroundDisabled", "ButtonBorderBrush", "ButtonBorderBrushPointerOver", "ButtonBorderBrushPressed", "ButtonBorderBrushDisabled" })
             button.Resources[key] = clear;
         button.Resources["ButtonBackgroundPointerOver"] = Subtle;
         button.Resources["ButtonBackgroundPressed"] = Resource("SubtleFillColorTertiaryBrush", 0xE8, 0xE8, 0xE8, 0x2E, 0x2E, 0x2E);
-        foreach (var key in new[] { "ButtonForeground", "ButtonForegroundPointerOver", "ButtonForegroundPressed" }) button.Resources[key] = foreground ?? AccentText;
+        foreach (var key in new[] { "ButtonForeground", "ButtonForegroundPointerOver", "ButtonForegroundPressed" }) button.Resources[key] = foreground ?? Primary;
         button.Resources["ButtonForegroundDisabled"] = Resource("TextFillColorDisabledBrush", 0xA0, 0xA0, 0xA0, 0x78, 0x78, 0x78);
         button.Background = clear;
         button.BorderThickness = new Thickness(0);
-        button.Foreground = foreground ?? AccentText;
+        button.Foreground = foreground ?? Primary;
         button.Padding = new Thickness(6, 3, 6, 3);
         return button;
     }
@@ -446,11 +447,116 @@ public static class Ui
         "ButtonBackgroundPointerOver", "ButtonBackgroundPressed", "ButtonForeground", "ButtonForegroundPointerOver", "ButtonForegroundPressed", "ButtonForegroundDisabled",
     ];
 
+    /// <summary>
+    /// 文字連結（「新增一條」「接受」「取消」這類）：一般的字色，滑過變灰（R128.6：青瓷綠只留給要引人注意的狀態，M§102.5）。
+    /// 對比主題時照平台的超連結顏色
+    /// </summary>
     public static HyperlinkButton Link(string text, Action click)
     {
         var b = new HyperlinkButton { Content = text, Padding = new Thickness(0) };
+        PlainLink(b);
         b.Click += (_, _) => click();
         return b;
+    }
+
+    /// <summary>超連結按鈕改成一般的字色（各狀態讀的主題資源一起換，滑過時灰一點）；對比主題時不改</summary>
+    public static T PlainLink<T>(T link, Brush? foreground = null) where T : HyperlinkButton
+    {
+        if (HighContrast) return link;
+        var normal = foreground ?? Primary;
+        link.Foreground = normal;
+        link.Resources["HyperlinkButtonForeground"] = normal;
+        link.Resources["HyperlinkButtonForegroundPointerOver"] = ReferenceEquals(normal, Secondary) ? Primary : Secondary;
+        link.Resources["HyperlinkButtonForegroundPressed"] = Tertiary;
+        return link;
+    }
+
+    /// <summary>
+    /// 灰色的圖示按鈕（M§102.2、§102.4、R128.2、R128.5，同 Mac 的 QuietIconButton）：標題旁的鉛筆、分享，編輯列的版本紀錄、復原、編輯。
+    /// 沒有框和底，滑過淡底；滑過有說明（tooltip），螢幕閱讀器、UI Automation 讀 name（原本按鈕上的字）。停用時是停用的字色
+    /// </summary>
+    public static Button QuietIcon(string glyph, string name, string tooltip, Action? click, double size = 15)
+    {
+        var b = Borderless(new Button { Content = new FontIcon { Glyph = glyph, FontSize = size } }, Secondary);
+        b.Padding = new Thickness(6);
+        b.MinWidth = 0;
+        b.MinHeight = 0;
+        b.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(b, tooltip);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, name);
+        if (click is not null) b.Click += (_, _) => click();
+        return b;
+    }
+
+    /// <summary>
+    /// 工具列的「匯出」（SplitButton，M§102.1、R128.1）：透明底、灰字灰圖示，滑過、按下才有淡底；兩半中間的分隔線也拿掉。
+    /// 對比主題時照平台的按鈕
+    /// </summary>
+    public static SplitButton QuietSplit(SplitButton button)
+    {
+        if (HighContrast) return button;
+        var clear = Resource("SubtleFillColorTransparentBrush", 0, 0, 0, 0, 0, 0);
+        foreach (var key in new[] { "SplitButtonBackground", "SplitButtonBackgroundDisabled", "SplitButtonBorderBrush", "SplitButtonBorderBrushPointerOver",
+                     "SplitButtonBorderBrushPressed", "SplitButtonBorderBrushDisabled", "SplitButtonBorderBrushDivider" })
+            button.Resources[key] = clear;
+        button.Resources["SplitButtonBackgroundPointerOver"] = Subtle;
+        button.Resources["SplitButtonBackgroundPressed"] = Resource("SubtleFillColorTertiaryBrush", 0xE8, 0xE8, 0xE8, 0x2E, 0x2E, 0x2E);
+        foreach (var key in new[] { "SplitButtonForeground", "SplitButtonForegroundPointerOver", "SplitButtonForegroundPressed", "SplitButtonForegroundSecondary", "SplitButtonForegroundSecondaryPressed" })
+            button.Resources[key] = Secondary;
+        button.Background = clear;
+        button.BorderBrush = clear;
+        button.Foreground = Secondary;
+        return button;
+    }
+
+    /// <summary>
+    /// 分頁（會議頁的「紀錄／逐字稿／提問」、編輯列的「條列／心智圖／人物」，M§102.1、R128.1）：SelectorBar 改成文字按鈕的樣子，
+    /// 選到的淡灰底、字照常的顏色，不用強調色的底線；沒選到的灰字，滑過淡底。鍵盤、UI Automation 照 SelectorBar（左右鍵換、選取的狀態）。
+    /// 換了深淺色再呼叫一次（同一組筆刷換顏色）。對比主題時照平台的樣子（底線是反白的顏色）
+    /// </summary>
+    public static void QuietTabs(SelectorBar bar)
+    {
+        string[] keys = ["SelectorBarItemPillFill", "SelectorBarItemDisabledPillFill", "SelectorBarItemBackgroundSelected", "SelectorBarItemBackgroundPointerOver",
+            "SelectorBarItemBackgroundPressed", "SelectorBarItemForeground", "SelectorBarItemForegroundSelected", "SelectorBarItemForegroundPointerOver", "SelectorBarItemForegroundPressed"];
+        if (HighContrast)
+        {
+            // 開著 app 換成對比主題：拿掉原本的覆寫（留著的話字是淺色模式的顏色，在「夜空」的黑底上看不見）
+            foreach (var key in keys) bar.Resources.Remove(key);
+            foreach (var item in bar.Items)
+            {
+                item.ClearValue(Control.BackgroundProperty);
+                item.ClearValue(Control.CornerRadiusProperty);
+                item.ClearValue(Control.PaddingProperty);
+            }
+            return;
+        }
+        byte v = dark ? (byte)255 : (byte)0;
+        Color Gray(double opacity) => Color.FromArgb((byte)Math.Round(255 * opacity), v, v, v);
+        Color Of(Brush b, Color fallback) => b is SolidColorBrush s ? s.Color : fallback;
+        void Set(string key, Color color)
+        {
+            if (bar.Resources.TryGetValue(key, out var existing) && existing is SolidColorBrush brush) brush.Color = color;
+            else bar.Resources[key] = new SolidColorBrush(color);
+        }
+        var transparent = Color.FromArgb(0, 0, 0, 0);
+        Set("SelectorBarItemPillFill", transparent);
+        Set("SelectorBarItemDisabledPillFill", transparent);
+        Set("SelectorBarItemBackgroundSelected", Gray(0.09));
+        Set("SelectorBarItemBackgroundPointerOver", Gray(0.05));
+        Set("SelectorBarItemBackgroundPressed", Gray(0.07));
+        var primary = Of(Primary, Gray(0.9));
+        var secondary = Of(Secondary, Gray(0.6));
+        Set("SelectorBarItemForeground", secondary);
+        Set("SelectorBarItemForegroundSelected", primary);
+        Set("SelectorBarItemForegroundPointerOver", primary);
+        Set("SelectorBarItemForegroundPressed", secondary);
+        foreach (var item in bar.Items)
+        {
+            item.CornerRadius = new CornerRadius(8);
+            item.Padding = new Thickness(12, 5, 12, 2);
+            // 選到又滑過時範本不設底色（用元件自己的 Background）：選到的那一個自己也給同樣的淡底
+            item.Background = ReferenceEquals(item, bar.SelectedItem) ? (Brush)bar.Resources["SelectorBarItemBackgroundSelected"] : new SolidColorBrush(transparent);
+        }
     }
 
     public static StackPanel Row(double spacing, params UIElement?[] children)
@@ -568,22 +674,51 @@ public static class Ui
 
     /// <summary>
     /// 時間點：可以點的時候跳到錄音的那個位置播放（R4.2、R5.2）。at：實際的秒數（逐字稿的段落），
-    /// 不給時照顯示的時間跳（顯示的時間去掉了小數，24.4 秒的段落顯示 00:24，跳到 24.0 會落在上一段）
+    /// 不給時照顯示的時間跳（顯示的時間去掉了小數，24.4 秒的段落顯示 00:24，跳到 24.0 會落在上一段）。
+    /// 平常是灰字，正在播放的地方（active：從這一條紀錄播的、逐字稿正在播的那一段）才是強調色（R127.4、D215）
     /// </summary>
-    public static UIElement Time(string time, Action<double>? seek, double? at = null, double size = 13)
+    public static UIElement Time(string time, Action<double>? seek, double? at = null, double size = 13, bool active = false)
     {
         if (time.Length == 0) return new TextBlock();
         if (seek is not null && (at ?? TimeFormat.Seconds(time)) is double seconds)
         {
-            // 對比主題時照平台的超連結顏色（青瓷綠換成的反白顏色不是給超連結用的）
             var b = new HyperlinkButton { Content = time, Padding = new Thickness(0), FontSize = size };
-            if (!HighContrast) b.Foreground = Celadon;
+            SetTimeActive(b, active);
             ToolTipService.SetToolTip(b, Localization.L.F("從 %@ 開始播放", time));
             b.Click += (_, _) => seek(seconds);
             return b;
         }
         return Text(time, size, color: Secondary, wrap: false);
     }
+
+    /// <summary>
+    /// 時間點換成正在播放、不是正在播放的顏色（紀錄分頁點了別的時間點時就地換）。超連結按鈕的各狀態（滑過、按下）讀的主題資源一起換，
+    /// 不然滑過去又變回強調色。對比主題時正在播放的是反白的顏色，其他照平台的超連結顏色
+    /// </summary>
+    public static void SetTimeActive(UIElement element, bool active)
+    {
+        if (element is not HyperlinkButton b) return;
+        string[] keys = ["HyperlinkButtonForeground", "HyperlinkButtonForegroundPointerOver", "HyperlinkButtonForegroundPressed"];
+        if (HighContrast)
+        {
+            foreach (var key in keys) b.Resources.Remove(key);
+            if (active) b.Foreground = Celadon; else b.ClearValue(Control.ForegroundProperty);
+            return;
+        }
+        var color = active ? AccentText : Secondary;
+        b.Foreground = color;
+        foreach (var key in keys) b.Resources[key] = key.EndsWith("PointerOver", StringComparison.Ordinal) && !active ? Primary : color;
+    }
+
+    /// <summary>
+    /// 紀錄的卡片（M§101.1、R127.1）：圓角 12、內距左右 16、上下 12（跟著文字大小，R127.5），底和框是 WinUI 卡片的顏色。
+    /// 對比主題時沒有底色、一圈文字顏色的細框。Border 的框線佔內容寬度：裡面的欄位照內距算
+    /// </summary>
+    public static Border NotesCard(UIElement child) => new()
+    {
+        Child = child, Padding = new Thickness(C(16), C(12), C(16), C(12)), CornerRadius = new CornerRadius(12),
+        Background = HighContrast ? null : CardBackground, BorderBrush = CardStroke, BorderThickness = new Thickness(1),
+    };
 
     /// <summary>enabled：哪些選項能選（例如沒安裝的 CLI 不能選，R45.3）；沒給就全部能選</summary>
     public static ComboBox Combo<T>(IEnumerable<(T Value, string Label)> options, T selected, Action<T> changed, string? header = null, Func<T, bool>? enabled = null)

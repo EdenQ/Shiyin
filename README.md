@@ -42,11 +42,20 @@ macOS 的會議紀錄 app。錄下會議（現場或線上），錄音中就能�
 - **管理**：資料夾、全文搜尋、垃圾桶（30 天內可還原）、定期備份資料庫
 - **其他**：倍速播放、用詞修正、錄音自動壓縮成 m4a、通知、app 內更新、「輔助說明 → 回報問題…」
 
-![心智圖](docs/images/mindmap.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/mindmap-dark.png">
+  <img src="docs/images/mindmap.png" alt="心智圖">
+</picture>
 
-![逐字稿與說話者](docs/images/transcript.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/transcript-dark.png">
+  <img src="docs/images/transcript.png" alt="逐字稿與說話者">
+</picture>
 
-<sub>逐字稿截圖的示範錄音取自 [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/)（ES2004a，CC BY 4.0）。</sub>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/recording-dark.png">
+  <img src="docs/images/recording.png" alt="錄音中">
+</picture>
 
 ## 系統需求
 

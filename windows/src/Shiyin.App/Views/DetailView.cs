@@ -100,6 +100,8 @@ public sealed class DetailView
         // 心智圖的縮放：換一場會議、切到逐字稿或提問時回到預設（R91.3）
         if (changed || window.State.Tab != DetailTab.Summary) notes.ResetMindMapZoom();
         detail = value;
+        // 分享的狀態（D212）：打開會議頁時問一次伺服器；沒分享過不會連網
+        if (changed && value.Meeting.Id is long shared) _ = host.Controller.LoadShareDetail(shared);
         ReviewDraft.Sync(value);
         BuildTop();
         if (IsRecordingThis)
@@ -115,14 +117,18 @@ public sealed class DetailView
         foreach (var item in tabs.Items)
             if ((DetailTab)item.Tag == window.State.Tab) tabs.SelectedItem = item;
         switchingTabs = false;
+        // 分頁是文字按鈕的樣子（M§102.1、R128.1）：選到的淡灰底，不用強調色的底線；深淺色換了也跟著換
+        Ui.QuietTabs(tabs);
         // 三個分頁（R44.1）：待確認的題數顯示在紀錄頂部的那一條，不放分頁名稱；我的筆記在逐字稿頂部
+        // 看以前的某一版會議紀錄時（R115.2），紀錄分頁和播放條的議題帶用那一版
+        var shown = window.State.ViewingNotes is { } viewing ? value.ShowingNotesVersion(viewing.Notes) : value;
         content.Child = window.State.Tab switch
         {
-            DetailTab.Summary => notes.Page(value, review),
+            DetailTab.Summary => notes.Page(shown, review),
             DetailTab.Transcript => transcript.Show(value, changed, notes.UserNotesDisclosure(value)),
             _ => ask.Show(value, changed),
         };
-        player.Child = host.Paths.HasAudio(value.Meeting) ? playerBar.Show(value) : null;
+        player.Child = host.Paths.HasAudio(value.Meeting) ? playerBar.Show(shown) : null;
     }
 
     /// <summary>文字大小改了（R59）：逐字稿看得到的那幾段、錄音中的即時逐字稿重建（其他分頁由主視窗重畫）</summary>
@@ -177,11 +183,14 @@ public sealed class DetailView
         {
             MeetingStatus.Transcribing t => $"transcribing|{t.Stage}|{t.Progress is null}|{running?.Server is not null}|{running?.Server?.Waiting}",
             MeetingStatus.Failed f => $"failed|{f.Kind}|{f.Error}",
-            _ => $"{state.GetType().Name}|{running?.Job.Kind}|{running?.Provider}|{Detail.LatestJob?.Kind}",
+            _ => $"{state.GetType().Name}|{running?.Job.Kind}|{running?.Provider}|{Detail.LatestJob?.Kind}|{window.State.QueuePosition(id)}",
         } + "|" + helpers;
     }
 
     public void FocusSearch() => transcript.FocusSearch();
+
+    /// <summary>F3、Shift+F3（R111.2）：逐字稿搜尋的下一個、上一個</summary>
+    public void StepSearch(int delta) => transcript.Step(delta);
 
     /// <summary>捲到這一段並暫時加底色（搜尋結果、出處、校正的「跳到第一處」）</summary>
     public void Flash(long segmentId, bool seek = false)
@@ -199,12 +208,17 @@ public sealed class DetailView
         var title = Ui.Heading(meeting.DisplayTitle, meeting.MeetingLanguage, 26);
         title.IsTextSelectionEnabled = true;
         title.MaxLines = 2;
-        var edit = Ui.Link(L.T("編輯"), () => _ = Dialogs.EditInfo(window, meeting));
+        // 標題旁灰色的鉛筆、分享圖示（M§102.2、R128.2）：滑過有說明，無障礙名稱是原本的「編輯」「分享」
+        var edit = Ui.QuietIcon("\uE70F", L.T("編輯"), L.T("編輯會議資訊（名稱、日期、與會者…）"), () => _ = Dialogs.EditInfo(window, meeting));
         // 「匯出」在「更多」左邊（R60.1）；垃圾桶、錄音中的那場都不顯示（R60.3）
-        var actions = IsTrashed || IsRecordingThis ? null : Ui.Row(8, ExportMenu(), MoreMenu());
-        // 標題長的時候換行（最多兩行），「編輯」接在後面：放在橫的 StackPanel 裡不會換行，視窗窄時「編輯」會被切掉
-        edit.Margin = new Thickness(0, 9, 0, 0);   // 對齊標題的第一行（26 號字的行高約 35）
-        top.Children.Add(Ui.Bar(null, Ui.Inline(title, edit, 12), actions));
+        var actions = IsTrashed || IsRecordingThis ? null : Ui.Row(4, ExportMenu(), MoreMenu());
+        // 分享（R125.1）：透過企業伺服器或用檔案；垃圾桶、錄音中的那場不放。圖示同 Mac 的 person.badge.plus（「匯出」已經是分享的箭頭）
+        var links = Ui.Row(2, edit);
+        if (!IsTrashed && !IsRecordingThis)
+            links.Children.Add(Ui.QuietIcon("\uE8FA", L.T("分享"), L.T("傳給同事、建立連結，或存成 .shiyin 檔案傳給別人"), () => _ = ShareDialog.Show(window, meeting.Id!.Value)));
+        // 標題長的時候換行（最多兩行），圖示接在後面：放在橫的 StackPanel 裡不會換行，視窗窄時圖示會被切掉
+        links.Margin = new Thickness(0, 5, 0, 0);   // 對齊標題的第一行（26 號字的行高約 35）
+        top.Children.Add(Ui.Bar(null, Ui.Inline(title, links, 12), actions));
         top.Children.Add(InfoRow());
         if (IsTrashed) top.Children.Add(TrashBanner());
         else
@@ -223,7 +237,25 @@ public sealed class DetailView
         // 每一項上下置中（名字是按鈕時比一般的文字高一點）。放不下時換行，不切掉：資料夾、日期、長度加上四位與會者和「自動」，
         // 英文介面在一般的視窗寬度會超出、最後一位被切一半（2026-11-16 英文巡檢；Mac 的 HStack 是把字縮成省略號）
         var info = new FlowPanel { Spacing = 16, LineSpacing = 6 };
-        if (meeting.Folder.Length > 0) info.Children.Add(Ui.Row(4, new SymbolIcon(Symbol.Folder) { Foreground = Ui.Secondary }, Ui.Text(meeting.Folder, 13, color: Ui.Secondary, wrap: false)));
+        if (window.State.FolderName(meeting.FolderId) is { Length: > 0 } folderName)
+            info.Children.Add(Ui.Row(4, new SymbolIcon(Symbol.Folder) { Foreground = Ui.Secondary }, Ui.Text(folderName, 13, color: Ui.Secondary, wrap: false)));
+        // 分享（R125.4、R125.5）：分享出去的寫幾個人、有沒有連結（點了打開分享對話框）；匯入的分享寫是誰分享的
+        if (meeting.Id is long meetingId && host.Controller.ShareDetail(meetingId) is { } share)
+        {
+            var text = share.Recipients.Count == 0 ? L.T("已建立連結")
+                : share.Link is null ? L.F("已分享給 %lld 人", share.Recipients.Count) : L.F("已分享給 %lld 人・連結", share.Recipients.Count);
+            var shared = new HyperlinkButton
+            {
+                Content = Ui.FollowForeground(Ui.Row(4, new FontIcon { Glyph = "\uE716", FontSize = 14 }, Ui.Text(text, 13, wrap: false))),
+                Padding = new Thickness(0), MinHeight = 0, Foreground = Ui.Secondary,
+            };
+            shared.Click += (_, _) => _ = ShareDialog.Show(window, meetingId);
+            ToolTipService.SetToolTip(shared, L.T("看名單、連結，或停止分享"));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(shared, text);
+            info.Children.Add(shared);
+        }
+        if (meeting.SharedFrom is { Length: > 0 } from)
+            info.Children.Add(Ui.Row(4, new FontIcon { Glyph = "\uE896", FontSize = 14, Foreground = Ui.Secondary }, Ui.Text(L.F("來自 %@ 的分享", from), 13, color: Ui.Secondary, wrap: false)));
         info.Children.Add(Ui.Text($"{meeting.MeetingDate} {DateText.Weekday(meeting.MeetingDate, MeetingLanguages.Interface)}", 13, color: Ui.Secondary, wrap: false));
         if (meeting.DurationSeconds is not null) info.Children.Add(Ui.Text(L.Ui(TimeFormat.Duration(meeting.DurationSeconds, MeetingLanguages.Interface)), 13, color: Ui.Secondary, wrap: false));
         if (Detail.UntranscribedMinutes is int minutes)
@@ -279,12 +311,13 @@ public sealed class DetailView
         var meeting = Detail.Meeting;
         var avatar = Ui.Avatar(Detail.Speakers[idx], Ui.Speaker(idx), 20, idx == Detail.SelfIdx);
         avatar.VerticalAlignment = VerticalAlignment.Center;
-        var name = Ui.Text(Detail.Speakers[idx], 13, color: Ui.Speaker(idx), wrap: false);
+        // 名字是灰字（跟著按鈕的字色，滑過一般字色），說話者的顏色只留在頭像（M§102.2、R128.3）
+        var name = Ui.Text(Detail.Speakers[idx], 13, wrap: false);
         if (Detail.SpeakerSources.GetValueOrDefault(idx) != "voiceprint")
         {
             // 點名字重新命名、右鍵：重新命名…、合併到 ▸（R100，同逐字稿點說話者）
             name.VerticalAlignment = VerticalAlignment.Center;
-            var chip = new HyperlinkButton { Content = Ui.FollowForeground(Ui.Row(5, avatar, name)), Padding = new Thickness(0), MinHeight = 0, VerticalAlignment = VerticalAlignment.Center };
+            var chip = Ui.PlainLink(new HyperlinkButton { Content = Ui.FollowForeground(Ui.Row(5, avatar, name)), Padding = new Thickness(0), MinHeight = 0, VerticalAlignment = VerticalAlignment.Center }, Ui.Secondary);
             var rename = SpeakerRenameFlyout(idx);
             chip.Click += (_, _) => rename.ShowAt(chip);
             chip.ContextFlyout = SpeakerMenu(idx, chip, rename);
@@ -304,7 +337,7 @@ public sealed class DetailView
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(Ui.Item(L.F("不是%@（不知道是誰）", Detail.Speakers[idx]), () => host.Controller.RejectVoiceprintMatch(meeting.Id!.Value, idx)));
         // 頭像也放進按鈕裡：點頭像、點名字都打開同一個選單（R83.2）
-        var button = new HyperlinkButton { Content = Ui.FollowForeground(Ui.Row(5, avatar, name)), Padding = new Thickness(0), MinHeight = 0, VerticalAlignment = VerticalAlignment.Center };
+        var button = Ui.PlainLink(new HyperlinkButton { Content = Ui.FollowForeground(Ui.Row(5, avatar, name)), Padding = new Thickness(0), MinHeight = 0, VerticalAlignment = VerticalAlignment.Center }, Ui.Secondary);
         button.Click += (_, _) => menu.ShowAt(button);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, L.F("%@（自動）", Detail.Speakers[idx]));
         var badge = new Border
@@ -335,27 +368,38 @@ public sealed class DetailView
         return menu;
     }
 
-    /// <summary>重新命名一位說話者（R100）：名字選好，Enter 儲存；整場的逐字稿和會議紀錄都會跟著改</summary>
+    /// <summary>重新命名一位說話者（R100）：名字選好，Enter 儲存；整場的逐字稿和會議紀錄都會跟著改。
+    /// 輸入框下面「用這段聲音認得他」（R130.1，顯示的條件見 LearnVoiceToggle）</summary>
     Flyout SpeakerRenameFlyout(int idx)
     {
         var meetingId = Detail.Meeting.Id!.Value;
         var current = Detail.Speakers[idx];
+        var voice = Detail.SpeakerVoice.TryGetValue(idx, out var v) ? v : (SpeakerVoiceState?)null;
         // 同彈窗的元件（R106.4）：標題粗體、同一種框、圓角按鈕
         var box = Sheet.TextField(current, L.T("名字"));
         box.Width = 280;
+        var learn = new LearnVoiceToggle(voice);
+        learn.View.Width = 280;
         var flyout = new Flyout();
         void Save()
         {
             var text = box.Text.Trim();
             flyout.Hide();
-            if (text.Length > 0 && text != current) host.Controller.RenameSpeaker(meetingId, idx, text);
+            var value = learn.Value;
+            // 名字沒改、只改了「用這段聲音認得他」也要存（R130.2）
+            if (text.Length > 0 && (text != current || (value is bool b && b != voice?.Learn))) host.Controller.RenameSpeaker(meetingId, idx, text, learnVoice: value);
         }
         var save = Sheet.Pill(L.T("儲存"), Sheet.Kind.Primary, click: Save);
-        box.TextChanged += (_, _) => save.IsEnabled = box.Text.Trim().Length > 0;
+        box.TextChanged += (_, _) =>
+        {
+            save.IsEnabled = box.Text.Trim().Length > 0;
+            learn.Update(box.Text);
+        };
         box.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; Save(); } };
         var actions = Ui.Row(8, Sheet.Pill(L.T("取消"), click: flyout.Hide), save);
         actions.HorizontalAlignment = HorizontalAlignment.Right;
-        flyout.Content = Ui.Column(12, Ui.Text(L.T("說話者名字"), 18, bold: true), box, actions);
+        learn.Update(current);
+        flyout.Content = Ui.Column(12, Ui.Text(L.T("說話者名字"), 18, bold: true), box, learn.View, actions);
         flyout.Opened += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectAll(); };
         return flyout;
     }
@@ -394,7 +438,8 @@ public sealed class DetailView
             ? L.F("%@・%@・大約 %lld 人", template, meeting.MeetingLanguage.Name(), n)
             : L.F("%@・%@", template, meeting.MeetingLanguage.Name());
         // 沒有框：跟資訊列同一層，不比標題搶眼（M§59，2026-11-15 照 Mac 改）
-        var button = Ui.Borderless(new DropDownButton { Content = Ui.Row(6, new FontIcon { Glyph = "\uE9E9", FontSize = 14 }, Ui.Text(label, wrap: false)), Flyout = menu });
+        // 灰字（M§102.2、R128.3）
+        var button = Ui.Borderless(new DropDownButton { Content = Ui.Row(6, new FontIcon { Glyph = "\uE9E9", FontSize = 14 }, Ui.Text(label, wrap: false)), Flyout = menu }, Ui.Secondary);
         // 內容是圖示加文字時，無障礙名稱不會自動帶出來
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
         ToolTipService.SetToolTip(button, recordingThis
@@ -412,7 +457,7 @@ public sealed class DetailView
         var id = Detail.Meeting.Id!.Value;
         var reading = host.Controller.ReadingDocuments.GetValueOrDefault(id) ?? [];
         var label = reading.Count > 0 ? L.T("正在讀取文件…") : Detail.Documents.Count == 0 ? L.T("加入文件") : L.F("%lld 份文件", Detail.Documents.Count);
-        var button = Ui.Borderless(new DropDownButton { Content = Ui.Row(6, new SymbolIcon(Symbol.Attach), Ui.Text(label, wrap: false)) });
+        var button = Ui.Borderless(new DropDownButton { Content = Ui.Row(6, new SymbolIcon(Symbol.Attach), Ui.Text(label, wrap: false)) }, Ui.Secondary);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
         ToolTipService.SetToolTip(button, L.T("會議中一起討論的文件（簡報、規格書、報價單…）。整理會議紀錄、提問時會一起參考；也可以把文件拖進視窗"));
         var menu = new MenuFlyout();
@@ -486,12 +531,24 @@ public sealed class DetailView
         var warm = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(30, 0xB9, 0x7F, 0x06));
         switch (state)
         {
+            case MeetingStatus.Queued when Detail.LatestJob?.Kind == JobKind.Transcribe:
+                // 排第幾、先轉錄這場（R122.3、M§96.3）：不算正在轉的那場；已經是下一個時不放按鈕
+                return window.State.QueuePosition(id) switch
+                {
+                    0 => Banner(Ui.Text(L.T("排隊等待轉錄，下一個就輪到這場"), 13), Cancel(), warm),
+                    int ahead => Banner(Ui.Text(L.F("排隊等待轉錄，前面還有 %lld 場在排隊", ahead), 13),
+                        Ui.Row(8, Ui.Button(L.T("先轉錄這場"), () => host.Controller.PrioritizeTranscription([id], announce: false)), Cancel()), warm),
+                    null => Banner(Ui.Text(L.T("排隊等待轉錄"), 13), Cancel(), warm),
+                };
             case MeetingStatus.Queued:
-                return Banner(Ui.Text(Detail.LatestJob?.Kind == JobKind.Transcribe ? L.T("排隊等待轉錄") : L.T("排隊等待整理"), 13), Cancel(), warm);
+                return Banner(Ui.Text(L.T("排隊等待整理"), 13), Cancel(), warm);
             case MeetingStatus.Transcribing when running?.Server is { Waiting: true } waiting:
                 // 在等企業伺服器（連不上、登入失效，R50.5）：不顯示百分比，可以改在這台電腦轉錄
                 statusLiveText = Ui.Text(waiting.Text, 13, maxLines: 2);
-                return Banner(Ui.Row(10, new SymbolIcon(Symbol.Clock), statusLiveText), Ui.Row(8, Local(), Cancel()), warm);
+                // 雲端的額度用完（R136.7）：多「升級方案…」
+                // 兩欄（不是橫的 StackPanel）：說明才拿得到寬度、長的換到第二行（額度用完的說明比較長）
+                return Banner(Ui.Split(new SymbolIcon(Symbol.Clock) { VerticalAlignment = VerticalAlignment.Top }, statusLiveText, 10),
+                    Ui.Row(8, Local(), waiting.Quota ? Ui.Button(L.T("升級方案…"), () => AccountSignIn.OpenPricing(host)) : null, Cancel()), warm);
             case MeetingStatus.Transcribing t:
                 statusLiveProgress = t.Progress is double p ? new ProgressBar { Value = p * 100, Width = 160, Foreground = Ui.Signal } : null;
                 statusLiveText = Ui.Text(TranscribingText(t.Progress, t.Stage, running?.Remaining) + NoteSuffix(running), 13);
@@ -514,13 +571,16 @@ public sealed class DetailView
                 else
                 {
                     // 登入問題（3.1.2）：先引導重新登入，登入完再按重試
-                    if (f.Kind != JobKind.Transcribe && LLMException.IsLoginMessage(f.Error) && host.Settings.Provider is LLMProvider.Claude or LLMProvider.Codex)
+                    if (f.Kind != JobKind.Transcribe && LLMException.IsLoginMessage(f.Error) && host.Settings.Provider.IsCli())
                     {
                         // 桌面版附的 codex：打開那個 app 登入（R55.3）
                         var app = host.Settings.Provider == LLMProvider.Codex ? DesktopApps.CodexAppName() : null;
                         actions.Children.Add(Ui.Button(app is not null ? L.F("打開 %@ 登入", app) : L.F("重新登入 %@", host.Settings.Provider.ShortLabel()),
                             () => CliLogin.Open(host, host.Settings.Provider)));
                     }
+                    // 雲端的整理次數用完（R136.7）
+                    if (f.Kind != JobKind.Transcribe && Detail.LatestJob?.ErrorKind == "LLMError.quota")
+                        actions.Children.Add(Ui.Button(L.T("升級方案…"), () => AccountSignIn.OpenPricing(host)));
                     actions.Children.Add(Ui.Button(L.T("重試"), () => host.Controller.Retry(id)));
                 }
                 var message = Ui.Text(f.Kind == JobKind.Transcribe ? L.F("轉錄失敗：%@", L.Ui(f.Error)) : L.F("整理失敗：%@", L.Ui(f.Error)), 13, maxLines: 3, select: true);
@@ -593,7 +653,8 @@ public sealed class DetailView
         menu.Items.Add(Ui.Item(L.T("複製會議紀錄：純文字（貼到 Slack、訊息）"), () => CopyNotes(id, "plain")));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(Ui.Item(L.T("複製心智圖（圖片）"), () => _ = CopyMindMap(id)));
-        var button = Ui.IgnoreStrayKeyUp(new SplitButton { Content = Ui.Row(6, new SymbolIcon(Symbol.Share), Ui.Text(L.T("匯出"), wrap: false)), Flyout = menu });
+        // 透明底、灰字灰圖示（M§102.1、R128.1），照舊圖示加文字和右邊的箭頭（R60.1）
+        var button = Ui.QuietSplit(Ui.IgnoreStrayKeyUp(new SplitButton { Content = Ui.Row(6, new SymbolIcon(Symbol.Share), Ui.Text(L.T("匯出"), wrap: false)), Flyout = menu }));
         button.Click += (_, _) => _ = Dialogs.Export(window, id);
         // 內容是圖示加文字時，無障礙名稱不會自動帶出來
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, L.T("匯出"));
@@ -614,6 +675,7 @@ public sealed class DetailView
             var redo = Ui.Sub(L.T("重新處理"),
                 Ui.Item(L.T("重新整理會議紀錄"), () => c.Resummarize(id), icon: Symbol.Refresh),
                 Ui.Item(L.T("檢查可能聽錯的字"), () => c.CheckTranscript(id), icon: Symbol.Find),
+                Ui.Item(L.T("再找不確定的地方"), () => c.FindMoreReview(id), glyph: "\uE9CE"),
                 Ui.Item(L.T("重新轉錄（含說話者辨識）"), () => c.Retranscribe(id), icon: Symbol.Microphone),
                 Ui.Item(L.T("重新辨識說話者…"), () => { if (c.RequestRediarize(id)) _ = Dialogs.Rediarize(window, id); }, icon: Symbol.People));
             redo.Icon = new SymbolIcon(Symbol.Sync);
@@ -621,12 +683,12 @@ public sealed class DetailView
             // 編輯會議（R107.1）、編輯過的會議多「還原成編輯前的樣子…」（R107.8）。Windows 的選單每次打開時重建，沒編輯過的不列「還原」
             foreach (var item in window.EditMenuItems(id)) menu.Items.Add(item);
             menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(window.FolderMenu(id, Detail.Meeting.Folder));
+            menu.Items.Add(window.FolderMenu(id, Detail.Meeting.FolderId));
             menu.Items.Add(Ui.Item(L.T("移到垃圾桶"), () => host.Controller.MoveToTrash(id), icon: Symbol.Delete));
         }
         Fill();
         menu.Opening += (_, _) => Ui.Guard(Fill);
-        var button = new DropDownButton { Content = Ui.Row(6, new SymbolIcon(Symbol.More), Ui.Text(L.T("更多"), wrap: false)), Flyout = menu };
+        var button = Ui.Borderless(new DropDownButton { Content = Ui.Row(6, new SymbolIcon(Symbol.More), Ui.Text(L.T("更多"), wrap: false)), Flyout = menu }, Ui.Secondary);
         // 內容是圖示加文字時，無障礙名稱不會自動帶出來（螢幕閱讀器、UI Automation 都讀不到）
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, L.T("更多"));
         ToolTipService.SetToolTip(button, L.T("更多動作"));
@@ -704,6 +766,14 @@ public sealed class RecordingPanel
     // 音量條各自一列，一開始就建好，之後只切換顯示：每次更新都重建 Row 的話，音量條還在舊的 Row 裡，
     // 再放進新的 Row 會丟出「已經是別的元件的子元件」（0x800F1000，2026-10-21 在虛擬機錄音時當掉）
     readonly StackPanel micRow, systemRow;
+    /// <summary>單獨暫停麥克風（R116、M§90）：麥克風＋電腦聲音時麥克風圖示是按鈕；暫停時圖示有斜線、音量條換成「麥克風已暫停」</summary>
+    readonly Button micToggle = new()
+    {
+        Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), Padding = new Thickness(4, 2, 4, 2),
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+    readonly FontIcon micGlyph = new() { Glyph = MicrophoneMenu.MicGlyph, FontSize = 16 };
+    readonly TextBlock micPausedText = Ui.Text(L.T("麥克風已暫停"), 13, color: Ui.Secondary, wrap: false);
     readonly Button pause = new();
     readonly TextBlock warning = Ui.Text("", 12, maxLines: 2);
     readonly StackPanel hints = new();
@@ -722,6 +792,10 @@ public sealed class RecordingPanel
     // 標記重點的那一句後面的星號（同 Mac：每個標記落在它之前最後一句），跟已經出現的句子一一對應
     readonly List<FontIcon> stars = [];
     List<double> bookmarkTimes = [];
+    /// <summary>已經出現的句子那一列（跟 stars 一一對應）：麥克風暫停那一列插在哪一句前面</summary>
+    readonly List<FrameworkElement> lineRows = [];
+    /// <summary>麥克風暫停的那幾列（R116.7、M§90.2）：每次更新拿掉再照時間插回去；時段沒變就用同一個元件</summary>
+    readonly Dictionary<MicPause, FrameworkElement> pauseRows = [];
 
     public RecordingPanel(AppHost host, MainWindow window)
     {
@@ -731,7 +805,10 @@ public sealed class RecordingPanel
         volatileMark.TextAlignment = TextAlignment.Right;
         volatileRow = Ui.Split(volatileMark, volatileText, 12);
         ApplyScale();
-        micRow = Ui.Row(4, new SymbolIcon(Symbol.Microphone), mic.Root);
+        micToggle.Content = micGlyph;
+        micToggle.Click += (_, _) => host.Recorder.SetMicPaused(!host.Recorder.MicPaused);
+        micPausedText.VerticalAlignment = VerticalAlignment.Center;
+        micRow = Ui.Row(4, micToggle, mic.Root, micPausedText);
         systemRow = Ui.Row(4, new SymbolIcon(Symbol.Volume), system.Root);
         micName.Content = micNameText;
         ToolTipService.SetToolTip(micName, L.T("正在用這支麥克風收音，點一下可以換"));
@@ -741,6 +818,11 @@ public sealed class RecordingPanel
         {
             micMenu.Items.Clear();
             var r = host.Recorder;
+            if (r.CanPauseMic)
+            {
+                micMenu.Items.Add(Ui.Item(r.MicPaused ? L.T("繼續錄麥克風") : L.T("暫停麥克風（只錄電腦聲音）"), () => r.SetMicPaused(!r.MicPaused)));
+                micMenu.Items.Add(new MenuFlyoutSeparator());
+            }
             foreach (var item in MicrophoneMenu.Items(host, id => r.MicDevice?.Id == id, id =>
             {
                 r.SwitchMicrophone(id);
@@ -827,6 +909,8 @@ public sealed class RecordingPanel
             meetingId = detail.Meeting.Id;
             lines.Children.Clear();
             stars.Clear();
+            lineRows.Clear();
+            pauseRows.Clear();
             shownLines = 0;
             followLatest = true;
             notesBox.Load(detail.Meeting.Id!.Value, detail.Meeting.UserNotes);
@@ -846,6 +930,14 @@ public sealed class RecordingPanel
         pause.Content = r.IsPaused ? L.T("繼續") : L.T("暫停");
         ToolTipService.SetToolTip(pause, r.IsPaused ? L.T("繼續錄音（Ctrl+Shift+P）") : L.T("暫停錄音（Ctrl+Shift+P）"));
         micRow.Visibility = r.HasMic ? Visibility.Visible : Visibility.Collapsed;
+        // 只錄麥克風時圖示不能按（用「暫停」）
+        micToggle.IsHitTestVisible = micToggle.IsTabStop = r.CanPauseMic;
+        micGlyph.Glyph = r.MicPaused ? MicrophoneMenu.MicOffGlyph : MicrophoneMenu.MicGlyph;
+        ToolTipService.SetToolTip(micToggle, !r.CanPauseMic ? L.T("麥克風音量") : r.MicPaused ? L.T("繼續錄麥克風（Ctrl+Shift+M）")
+            : L.T("暫停麥克風：只錄電腦聲音（Ctrl+Shift+M）。用喇叭開會時避免錄到回音，同一個房間的人說話也不會錄到"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(micToggle, r.MicPaused ? L.T("繼續錄麥克風") : L.T("暫停麥克風"));
+        mic.Root.Visibility = r.MicPaused ? Visibility.Collapsed : Visibility.Visible;
+        micPausedText.Visibility = r.MicPaused ? Visibility.Visible : Visibility.Collapsed;
         micName.Visibility = r.HasMic && r.MicDevice is not null ? Visibility.Visible : Visibility.Collapsed;
         var name = r.MicDevice?.Name ?? "";
         if (micNameText.Text != name)
@@ -908,7 +1000,8 @@ public sealed class RecordingPanel
         }
 
         var all = r.LiveLines;
-        if (all.Count < shownLines) { lines.Children.Clear(); stars.Clear(); shownLines = 0; }
+        foreach (var row in pauseRows.Values) lines.Children.Remove(row);
+        if (all.Count < shownLines) { lines.Children.Clear(); stars.Clear(); lineRows.Clear(); shownLines = 0; }
         if (lines.Children.Count == 0 && all.Count == 0 && r.VolatileText.Length == 0)
             lines.Children.Add(Ui.Text(host.Settings.LiveTranscription ? L.T("開始說話後，逐字稿會即時出現在這裡。") : L.T("即時逐字稿已在設定中關閉，錄音結束後會正式轉錄。"), color: Ui.Secondary));
         else if (shownLines == 0 && lines.Children.Count > 0 && all.Count > 0) lines.Children.Clear();
@@ -919,7 +1012,7 @@ public sealed class RecordingPanel
             var line = all[shownLines];
             var text = Ui.Text(line.Text, Ui.C(14), select: true);
             text.Language = Ui.ContentLanguage(language);
-            var time = Ui.Text(TimeFormat.String(line.Start), Ui.C(13), color: Ui.Celadon, wrap: false);
+            var time = Ui.Text(TimeFormat.String(line.Start), Ui.C(13), color: Ui.Secondary, wrap: false);   // 時間點一律灰色（R127.4）
             time.Width = Ui.C(52);
             time.TextAlignment = TextAlignment.Right;
             // 星號跟文字在同一格：收起來時不佔寬度（左邊的間距只在出現時算），沒標記的句子照樣用滿整行（同 Mac）
@@ -933,8 +1026,11 @@ public sealed class RecordingPanel
             body.Children.Add(text);
             body.Children.Add(star);
             stars.Add(star);
-            lines.Children.Add(Ui.Split(time, body, 12));
+            var lineRow = Ui.Split(time, body, 12);
+            lineRows.Add(lineRow);
+            lines.Children.Add(lineRow);
         }
+        PlacePauses(r.MicPauses, all);
         var starred = bookmarkTimes.Select(t => { var i = all.Count - 1; while (i >= 0 && all[i].Start > t) i--; return i; }).ToHashSet();
         for (var i = 0; i < stars.Count; i++) stars[i].Visibility = starred.Contains(i) ? Visibility.Visible : Visibility.Collapsed;
         volatileText.Text = r.VolatileText;
@@ -943,6 +1039,26 @@ public sealed class RecordingPanel
         if (followLatest) scroll.ChangeView(null, double.MaxValue, null, disableAnimation: true);
     }
 
+
+    /// <summary>
+    /// 麥克風暫停的時段（R116.7、M§90.2）：同正式逐字稿的放法，插在第一句開始時間不早於暫停開始的句子前面，都沒有就放最後；
+    /// 還沒繼續的那段寫「麥克風暫停中，只錄電腦聲音」
+    /// </summary>
+    void PlacePauses(IReadOnlyList<MicPause> pauses, IReadOnlyList<Recorder.LiveLine> all)
+    {
+        foreach (var gone in pauseRows.Keys.Except(pauses).ToList()) pauseRows.Remove(gone);
+        if (pauses.Count == 0) return;
+        var (before, trailing) = MicPausePlacement.Place(pauses, [.. all.Select(l => l.Start)]);
+        FrameworkElement Row(MicPause pause) => pauseRows.TryGetValue(pause, out var row) ? row
+            : pauseRows[pause] = MicPauseRow.Make(pause, 52, 12, new Thickness(0));
+        foreach (var (index, list) in before.OrderBy(p => p.Key))
+        {
+            if (index >= lineRows.Count) continue;
+            var at = lines.Children.IndexOf(lineRows[index]);
+            foreach (var pause in list) lines.Children.Insert(at++, Row(pause));
+        }
+        foreach (var pause in trailing) lines.Children.Add(Row(pause));
+    }
 
     /// <summary>倒數的那一句換成剩下的秒數；沒在倒數時停掉計時器</summary>
     void UpdateCountdown()
@@ -981,6 +1097,8 @@ public sealed class RecordingPanel
         ApplyScale();
         lines.Children.Clear();
         stars.Clear();
+        lineRows.Clear();
+        pauseRows.Clear();
         shownLines = 0;
         if (meetingId is not null) Update();
     }
@@ -1000,6 +1118,9 @@ public sealed class RecordingPanel
 /// </summary>
 public static class MicrophoneMenu
 {
+    /// <summary>麥克風、暫停的麥克風（Segoe Fluent Icons）</summary>
+    public const string MicGlyph = "\uE720", MicOffGlyph = "\uF781";
+
     public static List<MenuFlyoutItemBase> Items(AppHost host, Func<string, bool> isChecked, Action<string> select)
     {
         var devices = host.MicrophoneList();

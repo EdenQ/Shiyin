@@ -4,6 +4,7 @@ using Shiyin.Localization;
 using Shiyin.Model;
 using Shiyin.Notes;
 using Shiyin.Text;
+using Shiyin.Transcribe;
 
 namespace Shiyin.Data;
 
@@ -205,13 +206,16 @@ public sealed partial class AppDatabase
     /// <summary>工作的 payload 換掉（企業伺服器的工作 id，M§36.3）</summary>
     public void SetJobPayload(long jobId, string? payload) => Write(db => db.Execute("UPDATE jobs SET payload = ? WHERE id = ?", payload, jobId));
 
+    /// <summary>這條線排隊中的工作，照拿的順序：priority 大的先，一樣的照 id（M§96.1）</summary>
+    static string QueuedSql(JobLane lane) =>
+        $"SELECT * FROM jobs WHERE status = 'queued' AND kind IN ({string.Join(", ", JobKinds.All.Where(k => k.Lane() == lane).Select(k => $"'{k.Code()}'"))}) ORDER BY priority DESC, id";
+
     /// <summary>取出下一個排隊的工作，改成 running</summary>
     public Job? ClaimNext(JobLane lane)
     {
-        var kinds = string.Join(", ", JobKinds.All.Where(k => k.Lane() == lane).Select(k => $"'{k.Code()}'"));
         return Write(db =>
         {
-            if (db.QueryOne($"SELECT * FROM jobs WHERE status = 'queued' AND kind IN ({kinds}) ORDER BY id LIMIT 1") is not { } r) return null;
+            if (db.QueryOne(QueuedSql(lane) + " LIMIT 1") is not { } r) return null;
             var job = ToJob(r);
             job.Status = JobStatus.Running;
             job.StartedAt = Clock.Now();
@@ -225,17 +229,45 @@ public sealed partial class AppDatabase
         Write(db => db.Execute("UPDATE jobs SET status = ?, error = ?, error_kind = ?, finished_at = ? WHERE id = ?",
             status.Code(), error, errorKind, Clock.Now(), jobId));
 
+    /// <summary>轉錄線排隊中的工作（轉錄、壓縮、重新辨識說話者），照拿的順序（M§96.1）</summary>
+    public List<Job> TranscriptionQueue() => Read(db => db.Query(QueuedSql(JobLane.Transcribe)).Select(ToJob).ToList());
+
+    /// <summary>
+    /// 先轉錄這場（R122、M§96.1）：這幾場會議排隊中的轉錄排到轉錄線最前面，彼此照原本的先後；執行中的不動。
+    /// 回傳挑出的工作 id（新的順序），沒有排隊的轉錄時是空的
+    /// </summary>
+    public List<long> PrioritizeTranscription(IEnumerable<long> meetingIds)
+    {
+        var wanted = meetingIds.ToHashSet();
+        return Write(db =>
+        {
+            var queue = db.Query(QueuedSql(JobLane.Transcribe)).Select(ToJob).ToList();
+            var picked = queue.Where(j => j.Kind == JobKind.Transcribe && wanted.Contains(j.MeetingId)).Select(j => j.Id!.Value).ToList();
+            if (picked.Count == 0) return picked;
+            var top = queue.Max(j => j.Priority);
+            for (var i = 0; i < picked.Count; i++) db.Execute("UPDATE jobs SET priority = ? WHERE id = ?", top + picked.Count - i, picked[i]);
+            return picked;
+        });
+    }
+
+    /// <summary>執行中的工作改回排隊，排在所有排隊中的工作前面：下次打開先跑它（M§96.1、R122.4）</summary>
+    static void Requeue(Db db)
+    {
+        var top = (long)db.Scalar("SELECT COALESCE(MAX(priority), 0) FROM jobs WHERE status = 'queued'")!;
+        db.Execute("UPDATE jobs SET status = 'queued', started_at = NULL, priority = ? WHERE status = 'running'", top + 1);
+    }
+
     /// <summary>啟動時：還是 running 的工作表示上次意外結束（M§20.5、D26）；累計 2 次就標成失敗，不到 2 次改回排隊</summary>
     public void RequeueRunning() => Write(db =>
     {
         db.Execute("UPDATE jobs SET crashes = crashes + 1 WHERE status = 'running'");
         db.Execute("UPDATE jobs SET status = 'failed', error = ?, finished_at = ? WHERE status = 'running' AND crashes >= 2",
             L.T("執行這個工作時拾音意外結束了 2 次，已經停止自動重試。可以按「重試」再試一次。"), Clock.Now());
-        db.Execute("UPDATE jobs SET status = 'queued', started_at = NULL WHERE status = 'running'");
+        Requeue(db);
     });
 
     /// <summary>正常結束拾音時：執行中的工作改回排隊，不算意外結束</summary>
-    public void ReleaseRunning() => Write(db => db.Execute("UPDATE jobs SET status = 'queued', started_at = NULL WHERE status = 'running'"));
+    public void ReleaseRunning() => Write(db => Requeue(db));
 
     /// <summary>取消這場會議所有排隊中、執行中的工作，回傳原本執行中的工作 id</summary>
     public List<long> CancelJobs(long meetingId) => Write(db =>
@@ -262,6 +294,31 @@ public sealed partial class AppDatabase
     public List<GlossaryTerm> Glossary() => Read(db => db.Query("SELECT * FROM glossary ORDER BY id")
         .Select(r => new GlossaryTerm { Id = r.Long("id"), Term = r.Str("term"), CreatedAt = r.Str("created_at") }).ToList());
 
+    /// <summary>轉錄排詞彙用的文字（R124、M§98.2）：這場、同資料夾之前最近 5 場、之前最近 10 場（不算垃圾桶），同 Mac 的 glossaryContext</summary>
+    public GlossaryContext GlossaryContext(long meetingId) => Read(db =>
+    {
+        if (FetchMeeting(db, meetingId) is not { } meeting) return Transcribe.GlossaryContext.Empty;
+        const string before = "deleted_at IS NULL AND id != ? AND (meeting_date < ? OR (meeting_date = ? AND id < ?))";
+        object?[] arguments = [meetingId, meeting.MeetingDate, meeting.MeetingDate, meetingId];
+        List<string> folder = meeting.FolderId is { } folderId
+            ? [.. db.Query($"SELECT * FROM meetings WHERE {before} AND folder_id = ? ORDER BY meeting_date DESC, id DESC LIMIT 5", [.. arguments, folderId])
+                .Select(r => GlossaryText(db, ToMeeting(r)))]
+            : [];
+        List<string> recent = [.. db.Query($"SELECT * FROM meetings WHERE {before} ORDER BY meeting_date DESC, id DESC LIMIT 10", arguments)
+            .Select(r => GlossaryText(db, ToMeeting(r)))];
+        return new GlossaryContext(GlossaryText(db, meeting), folder, recent);
+    });
+
+    /// <summary>一場會議的標題、參加者、筆記、會議紀錄、參考文件和畫面的字、即時和正式的逐字稿</summary>
+    static string GlossaryText(Db db, Meeting meeting)
+    {
+        var parts = new List<string> { meeting.DisplayTitle, meeting.Participants, meeting.UserNotes, meeting.DecodedNotes?.PlainText ?? "" };
+        foreach (var r in db.Query("SELECT pages FROM documents WHERE meeting_id = ? ORDER BY id", meeting.Id))
+            parts.AddRange(new MeetingDocument { Pages = r.Str("pages") }.PageTexts);
+        parts.AddRange(db.Query("SELECT text FROM segments WHERE meeting_id = ? ORDER BY kind, seq", meeting.Id).Select(r => r.Str("text")));
+        return string.Join("\n", parts.Where(p => p.Length > 0));
+    }
+
     public void AddTerm(string term)
     {
         var trimmed = term.Trim();
@@ -271,20 +328,28 @@ public sealed partial class AppDatabase
 
     public void DeleteTerm(long id) => Write(db => db.Execute("DELETE FROM glossary WHERE id = ?", id));
 
-    /// <summary>改一個詞（R100、M§74，同 Mac 的 renameTerm）：改成已經有的詞時合併（刪掉這一個）；空的不改</summary>
+    /// <summary>改一個詞（R100、M§74，同 Mac 的 renameTerm）：改成已經有的詞時合併（刪掉這一個，群組關係搬到留下的那個，R126.7）；空的不改</summary>
     public void RenameTerm(long id, string term)
     {
         var trimmed = term.Trim();
         if (trimmed.Length == 0) return;
         Write(db =>
         {
-            if (db.Scalar("SELECT id FROM glossary WHERE term = ? AND id != ?", trimmed, id) is not null) db.Execute("DELETE FROM glossary WHERE id = ?", id);
+            if (db.Scalar("SELECT id FROM glossary WHERE term = ? AND id != ?", trimmed, id) is { } other)
+            {
+                db.Execute("INSERT OR IGNORE INTO glossary_group_terms (group_id, term_id) SELECT group_id, ? FROM glossary_group_terms WHERE term_id = ? ORDER BY group_id",
+                    Convert.ToInt64(other), id);
+                db.Execute("DELETE FROM glossary WHERE id = ?", id);
+            }
             else db.Execute("UPDATE glossary SET term = ? WHERE id = ?", trimmed, id);
         });
     }
 
-    /// <summary>一次加好幾個（R94.1、M§68，同 Mac 的 addTerms）：回傳實際加進去的個數；已經有的跳過（INSERT OR IGNORE，term 是 UNIQUE）</summary>
-    public int AddTerms(IEnumerable<string> terms) => Write(db =>
+    /// <summary>
+    /// 一次加好幾個（R94.1、M§68，同 Mac 的 addTerms）：回傳實際加進去的個數；已經有的跳過（INSERT OR IGNORE，term 是 UNIQUE）。
+    /// group 不是 null 時新加的和已經有的詞都放進這一組（R126.4、M§100.1）
+    /// </summary>
+    public int AddTerms(IEnumerable<string> terms, long? group = null) => Write(db =>
     {
         var added = 0;
         foreach (var term in terms)
@@ -292,8 +357,79 @@ public sealed partial class AppDatabase
             var trimmed = term.Trim();
             if (trimmed.Length == 0) continue;
             added += db.Execute("INSERT OR IGNORE INTO glossary (term, created_at) VALUES (?, ?)", trimmed, Clock.Now());
+            if (group is { } g)
+                db.Execute("INSERT OR IGNORE INTO glossary_group_terms (group_id, term_id) SELECT ?, id FROM glossary WHERE term = ?", g, trimmed);
         }
         return added;
+    });
+
+    // MARK: 詞彙表的群組（M§100.1、R126，同 Mac）
+
+    public List<GlossaryGroup> GlossaryGroups() => Read(db => db.Query("SELECT * FROM glossary_groups ORDER BY id")
+        .Select(r => new GlossaryGroup(r.Long("id"), r.Str("name"), r.Str("created_at"))).ToList());
+
+    /// <summary>詞的 id → 它在的群組 id（照群組 id 排）</summary>
+    public Dictionary<long, List<long>> GlossaryMemberships() => Read(db =>
+    {
+        var map = new Dictionary<long, List<long>>();
+        foreach (var r in db.Query("SELECT term_id, group_id FROM glossary_group_terms ORDER BY term_id, group_id"))
+        {
+            if (!map.TryGetValue(r.Long("term_id"), out var list)) map[r.Long("term_id")] = list = [];
+            list.Add(r.Long("group_id"));
+        }
+        return map;
+    });
+
+    /// <summary>轉錄排序用（M§100.2）：每個詞在哪些群組；自己的詞照完全相同的字對，公司的詞沒有群組</summary>
+    public List<List<long>> GlossaryGroupsOf(IReadOnlyList<string> terms)
+    {
+        var ids = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var t in Glossary()) if (t.Id is long id) ids.TryAdd(t.Term, id);
+        var memberships = GlossaryMemberships();
+        return [.. terms.Select(t => ids.TryGetValue(t, out var id) && memberships.TryGetValue(id, out var g) ? g : [])];
+    }
+
+    /// <summary>同名（不分大小寫）的已經有就回傳那一個</summary>
+    public long CreateGlossaryGroup(string name)
+    {
+        var trimmed = name.Trim();
+        return Write(db =>
+        {
+            if (db.Scalar("SELECT id FROM glossary_groups WHERE name = ?", trimmed) is { } existing) return Convert.ToInt64(existing);
+            db.Execute("INSERT INTO glossary_groups (name, created_at) VALUES (?, ?)", trimmed, Clock.Now());
+            return db.LastInsertRowId;
+        });
+    }
+
+    /// <summary>跟別的群組同名（不分大小寫）時合併進那一組（同資料夾，M§92.2），回傳留下的 id</summary>
+    public long RenameGlossaryGroup(long id, string name)
+    {
+        var trimmed = name.Trim();
+        if (trimmed.Length == 0) return id;
+        return Write(db =>
+        {
+            if (db.Scalar("SELECT id FROM glossary_groups WHERE name = ? AND id != ?", trimmed, id) is { } found)
+            {
+                var other = Convert.ToInt64(found);
+                db.Execute("INSERT OR IGNORE INTO glossary_group_terms (group_id, term_id) SELECT ?, term_id FROM glossary_group_terms WHERE group_id = ? ORDER BY term_id",
+                    other, id);
+                db.Execute("DELETE FROM glossary_groups WHERE id = ?", id);
+                return other;
+            }
+            db.Execute("UPDATE glossary_groups SET name = ? WHERE id = ?", trimmed, id);
+            return id;
+        });
+    }
+
+    /// <summary>刪掉群組（詞不刪，關係跟著刪）</summary>
+    public void DeleteGlossaryGroup(long id) => Write(db => db.Execute("DELETE FROM glossary_groups WHERE id = ?", id));
+
+    /// <summary>把詞加進（on）或移出一組</summary>
+    public void SetGroup(long groupId, IEnumerable<long> terms, bool on) => Write(db =>
+    {
+        foreach (var term in terms)
+            db.Execute(on ? "INSERT OR IGNORE INTO glossary_group_terms (group_id, term_id) VALUES (?, ?)"
+                          : "DELETE FROM glossary_group_terms WHERE group_id = ? AND term_id = ?", groupId, term);
     });
 
     /// <summary>批次刪除（R94.3）</summary>

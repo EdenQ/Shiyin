@@ -3,6 +3,7 @@ using Shiyin.Localization;
 using Shiyin.Model;
 using Shiyin.Services;
 using Shiyin.Services.Capture;
+using Shiyin.Transcribe;
 using Shiyin.Whisper;
 
 namespace Shiyin.Platform;
@@ -80,6 +81,15 @@ public sealed class MediaFoundationDecoder : IAudioDecoder
         return channels.Select(c => c.ToArray()).ToArray();
     }
 
+    public IStereoSource? OpenStereo(string path)
+    {
+        if (IsWav(path)) return Wav.OpenStereo(path);
+        var reader = OpenReader(path);
+        if (reader.WaveFormat.Channels == 2) return new StereoStream(reader);
+        reader.Dispose();
+        return null;
+    }
+
     static float Sample(byte[] data, int offset, WaveFormat format) => format.Encoding == WaveFormatEncoding.IeeeFloat || format.BitsPerSample == 32 && format is WaveFormatExtensible
         ? BitConverter.ToSingle(data, offset)
         : format.BitsPerSample switch
@@ -88,6 +98,38 @@ public sealed class MediaFoundationDecoder : IAudioDecoder
             24 => ((data[offset + 2] << 24 | data[offset + 1] << 16 | data[offset] << 8) >> 8) / 8388608f,
             _ => 0,
         };
+
+    /// <summary>依序讀出 16 kHz 的雙聲道（回音消除，M§97）：左邊麥克風、右邊電腦聲音，各自重新取樣</summary>
+    sealed class StereoStream(WaveStream reader) : IStereoSource
+    {
+        readonly StreamResampler left = new(reader.WaveFormat.SampleRate), right = new(reader.WaveFormat.SampleRate);
+        readonly byte[] bytes = new byte[reader.WaveFormat.AverageBytesPerSecond];
+        public bool Finished { get; private set; }
+
+        public void Read(EchoCanceller.Window mic, EchoCanceller.Window reference)
+        {
+            var format = reader.WaveFormat;
+            var n = reader.Read(bytes, 0, bytes.Length - bytes.Length % format.BlockAlign);
+            if (n <= 0)
+            {
+                Finished = true;
+                return;
+            }
+            var frames = n / format.BlockAlign;
+            var width = format.BitsPerSample / 8;
+            var l = new float[frames];
+            var r = new float[frames];
+            for (var f = 0; f < frames; f++)
+            {
+                l[f] = Sample(bytes, 2 * f * width, format);
+                r[f] = Sample(bytes, (2 * f + 1) * width, format);
+            }
+            mic.Append(left.Process(l));
+            reference.Append(right.Process(r));
+        }
+
+        public void Dispose() => reader.Dispose();
+    }
 
     /// <summary>依序讀出 16 kHz 單聲道（whisper 一段一段讀）</summary>
     sealed class Stream : IAudioStream
@@ -237,14 +279,17 @@ public sealed class MediaFoundationPcmReader : IPcmReader
 /// </summary>
 public sealed class MediaFoundationCompressor : IAudioCompressor
 {
-    public Task Compress(string wavPath, string m4aPath, CancellationToken cancel) => Task.Run(() =>
+    public Task Compress(string wavPath, string m4aPath, CancellationToken cancel) => Compress(wavPath, m4aPath, cancel, null);
+
+    /// <summary>progress：讀了多少 ÷ 原檔長度（匯出的進度，R120）</summary>
+    public Task Compress(string wavPath, string m4aPath, CancellationToken cancel, IProgress<double>? progress) => Task.Run(() =>
     {
         using var reader = new WaveFileReader(wavPath);
         using var resampled = new MediaFoundationResampler(new StandardFormat(reader), new WaveFormat(48000, 16, reader.WaveFormat.Channels)) { ResamplerQuality = 60 };
         var temp = m4aPath + ".tmp.mp4";
         try
         {
-            MediaFoundationEncoder.EncodeToAac(new Cancellable(resampled, cancel), temp, 96000);
+            MediaFoundationEncoder.EncodeToAac(new Cancellable(resampled, cancel, progress, Expected(reader.TotalTime, resampled.WaveFormat)), temp, 96000);
             cancel.ThrowIfCancellationRequested();
             File.Move(temp, m4aPath, overwrite: true);
         }
@@ -270,48 +315,74 @@ public sealed class MediaFoundationCompressor : IAudioCompressor
             : new WaveFormat(f.SampleRate, f.BitsPerSample, f.Channels);
     }
 
-    /// <summary>取消時讓編碼器讀到檔案結尾</summary>
-    sealed class Cancellable(IWaveProvider inner, CancellationToken cancel) : IWaveProvider
+    /// <summary>照原檔長度估的位元組數（壓縮讀的是重新取樣後的 PCM）</summary>
+    static long Expected(TimeSpan duration, WaveFormat format) => (long)(duration.TotalSeconds * format.AverageBytesPerSecond);
+
+    /// <summary>取消時讀不到東西，編碼器當成讀到檔案結尾就停；progress 有給時照讀了多少 ÷ expected 回報（R120）</summary>
+    sealed class Cancellable(IWaveProvider inner, CancellationToken cancel, IProgress<double>? progress = null, long expected = 0) : IWaveProvider
     {
+        long read;
         public WaveFormat WaveFormat => inner.WaveFormat;
-        public int Read(Span<byte> buffer) => cancel.IsCancellationRequested ? 0 : inner.Read(buffer);
+        public int Read(Span<byte> buffer)
+        {
+            if (cancel.IsCancellationRequested) return 0;
+            var n = inner.Read(buffer);
+            read += n;
+            if (progress is not null && expected > 0) progress.Report(Math.Min(0.99, (double)read / expected));
+            return n;
+        }
     }
 
     /// <summary>
     /// 匯出錄音（R7.2）：m4a 是 m4a 時直接複製；wav 解碼成 16 kHz 的 WAV。
     /// mixChannels：「麥克風＋電腦聲音」的錄音（R73.2、design-windows §11.16）：m4a 混成單聲道再壓縮、wav 解碼成單聲道，
-    /// 原檔是同一種格式也一樣
+    /// 原檔是同一種格式也一樣。progress：完成的比例（R120、design-windows §11.53），直接複製時不回報
     /// </summary>
-    public async Task Export(string source, string format, string destination, CancellationToken cancel, bool mixChannels = false)
+    public async Task Export(string source, string format, string destination, CancellationToken cancel, bool mixChannels = false,
+        IProgress<double>? progress = null)
     {
         var ext = Importer.Extension(source);
-        if (format == "m4a" && mixChannels) { await CompressMixed(source, destination, cancel); return; }
+        if (format == "m4a" && mixChannels) { await CompressMixed(source, destination, cancel, progress); progress?.Report(1); return; }
         if (ext == format && !mixChannels) { File.Copy(source, destination, overwrite: true); return; }
-        if (format == "m4a" && ext == "wav") { await Compress(source, destination, cancel); return; }
+        if (format == "m4a" && ext == "wav") { await Compress(source, destination, cancel, progress); progress?.Report(1); return; }
         if (format == "m4a")
         {
-            // 其他格式（匯入的 mp3、mp4…）：先解碼成 WAV 再壓縮
+            // 其他格式（匯入的 mp3、mp4…）：先解碼成 WAV 再壓縮；進度：解碼、寫暫存檔 0～40%，壓縮 40～100%
             var temp = destination + ".tmp.wav";
             try
             {
-                await Export(source, "wav", temp, cancel);
-                await Compress(temp, destination, cancel);
+                await Export(source, "wav", temp, cancel, progress: Scaled(progress, 0, 0.4));
+                await Compress(temp, destination, cancel, Scaled(progress, 0.4, 1));
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
+            progress?.Report(1);
             return;
         }
         if (format == "wav")
         {
+            // 進度：解碼完 70%、寫完 100%（解碼、寫檔沒有中間的進度）
+            progress?.Report(0.02);
             var samples = await Task.Run(() => new MediaFoundationDecoder().Decode(source, cancel), cancel);
-            using var writer = new IO.WavWriter(destination, 1);
-            writer.Write([samples], samples.Length);
+            cancel.ThrowIfCancellationRequested();
+            progress?.Report(0.7);
+            using (var writer = new IO.WavWriter(destination, 1)) writer.Write([samples], samples.Length);
+            progress?.Report(1);
             return;
         }
         throw new IOException(L.T("不支援這個音訊格式"));
     }
 
+    /// <summary>分兩段做時，一段的 0～1 換成整體的 from～to</summary>
+    static IProgress<double>? Scaled(IProgress<double>? progress, double from, double to) =>
+        progress is null ? null : new Relay(v => progress.Report(from + (to - from) * v));
+
+    sealed class Relay(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
+    }
+
     /// <summary>讀原檔、兩個聲道混成單聲道（ChannelMix），照壓縮的做法升頻到 48 kHz、AAC</summary>
-    static Task CompressMixed(string source, string m4aPath, CancellationToken cancel) => Task.Run(() =>
+    static Task CompressMixed(string source, string m4aPath, CancellationToken cancel, IProgress<double>? progress = null) => Task.Run(() =>
     {
         using var reader = MixedAudioSource.OpenReader(source);
         var mono = new ChannelMix.ToMono(new StandardFormat(reader).ToSampleProvider()).ToWaveProvider16();
@@ -319,7 +390,7 @@ public sealed class MediaFoundationCompressor : IAudioCompressor
         var temp = m4aPath + ".tmp.mp4";
         try
         {
-            MediaFoundationEncoder.EncodeToAac(new Cancellable(resampled, cancel), temp, 96000);
+            MediaFoundationEncoder.EncodeToAac(new Cancellable(resampled, cancel, progress, Expected(reader.TotalTime, resampled.WaveFormat)), temp, 96000);
             cancel.ThrowIfCancellationRequested();
             File.Move(temp, m4aPath, overwrite: true);
         }

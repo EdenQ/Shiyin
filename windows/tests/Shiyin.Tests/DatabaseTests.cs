@@ -2,6 +2,7 @@ using System.Text.Json;
 using Shiyin.Data;
 using Shiyin.Model;
 using Shiyin.Text;
+using Shiyin.Transcribe;
 using Xunit;
 
 namespace Shiyin.Tests;
@@ -89,6 +90,12 @@ public sealed class DatabaseTests : IDisposable
             op.TryGetProperty(name, out var array) ? array.EnumerateArray().Select(x => x.GetInt32()).ToHashSet() : [];
         long SegmentId(long meetingId, int seq) => db.Segments(meetingId).First(s => s.Seq == seq).Id!.Value;
         void Result(JsonElement op, JNode node) => Golden.Json(op.Str("file")!, SwiftJsonWriter.Write(node, true, false));
+        long GroupId(string? name) => db.GlossaryGroups().FirstOrDefault(g => string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase))?.Id ?? 0;
+        List<long> TermIds(IEnumerable<string> terms)
+        {
+            var all = db.Glossary();
+            return [.. terms.Select(t => all.FirstOrDefault(x => x.Term == t)?.Id).OfType<long>()];
+        }
 
         foreach (var op in Golden.Fixtures.GetProperty("db").EnumerateArray())
         {
@@ -101,7 +108,7 @@ public sealed class DatabaseTests : IDisposable
                 case "importFixture":
                 {
                     var fx = Golden.Meeting(op.Str("key")!);
-                    var meeting = db.InsertMeeting(fx.Meeting, "m4a");
+                    var meeting = db.InsertMeeting(Golden.WithFolder(db, fx), "m4a");
                     var mid = meeting.Id!.Value;
                     ids[fx.Key] = mid;
                     var segments = fx.Segments.Select(s => { var c = s.Clone(); c.MeetingId = mid; return c; }).ToList();
@@ -135,7 +142,14 @@ public sealed class DatabaseTests : IDisposable
                     Result(op, new JNode.Arr(db.GlossarySuggestions().Select(s => (JNode)new JNode.Obj().Add("term", s.Term)
                         .Add("source", s.Source.ToString().ToLowerInvariant()))));
                     break;
-                case "learnVoiceprint": db.LearnVoiceprint(Id(op), (int)op.Long("idx")!, op.Str("name")!); break;
+                // learn：false 是不要用這段聲音（M§104.2）
+                case "learnVoiceprint": db.LearnVoiceprint(Id(op), (int)op.Long("idx")!, op.Str("name")!, learn: op.Bool("learn") ?? true); break;
+                case "setMeetingVoice":   // 人物頁的「用／不要用這場的聲音認他」（M§104.2）；person 是名字
+                {
+                    var person = db.PeopleOverview().FirstOrDefault(p => p.Name == op.Str("person"))?.Id ?? 0;
+                    db.SetMeetingVoice(person, Id(op), op.Bool("on") ?? true);
+                    break;
+                }
                 case "matchVoiceprints": Result(op, new JNode.Obj().Add("matched", new JNode.Int(db.MatchVoiceprints(Id(op))))); break;
                 case "mergeSpeakers":
                 {
@@ -216,6 +230,39 @@ public sealed class DatabaseTests : IDisposable
                     break;
                 }
                 case "addTerm": db.AddTerm(op.Str("term")!); break;
+                case "setFolder": db.SetFolder([Id(op)], db.CreateFolder(op.Str("folder")!)); break;   // 移到資料夾（名稱，沒有就建一個）
+                case "appendLiveSegment": db.AppendLiveSegment(Id(op), 0, 1, op.Str("text")!); break;
+                // 詞彙表的群組（M§100.1）：群組、詞都用名字指
+                case "createGlossaryGroup":
+                {
+                    var gid = db.CreateGlossaryGroup(op.Str("name")!);
+                    if (op.Str("file") is not null) Result(op, new JNode.Obj().Add("id", new JNode.Int(gid)));
+                    break;
+                }
+                case "setGlossaryGroup": db.SetGroup(GroupId(op.Str("group")), TermIds(op.Strings("terms") ?? []), op.Bool("on") ?? true); break;
+                case "addTermsInGroup":
+                {
+                    var added = db.AddTerms(op.Strings("terms") ?? [], GroupId(op.Str("group")));
+                    if (op.Str("file") is not null) Result(op, new JNode.Obj().Add("added", new JNode.Int(added)));
+                    break;
+                }
+                case "renameGlossaryGroup":
+                {
+                    var kept = db.RenameGlossaryGroup(GroupId(op.Str("group")), op.Str("to")!);
+                    if (op.Str("file") is not null) Result(op, new JNode.Obj().Add("kept", new JNode.Int(kept)));
+                    break;
+                }
+                case "deleteGlossaryGroup": db.DeleteGlossaryGroup(GroupId(op.Str("group"))); break;
+                case "renameTerm": db.RenameTerm(TermIds([op.Str("from")!]).FirstOrDefault(), op.Str("to")!); break;
+                case "transcriptionGlossary":   // 轉錄這場時詞彙的順序（M§98.5）
+                {
+                    var context = db.GlossaryContext(Id(op));
+                    List<string> terms = [.. db.Glossary().Select(t => t.Term)];
+                    var ranked = GlossaryOrder.Rank(terms, context, db.GlossaryGroupsOf(terms));
+                    Result(op, new JNode.Obj().Add("terms", JNode.Of(ranked.Terms)).Add("related", new JNode.Int(ranked.Related))
+                        .Add("folderMeetings", new JNode.Int(context.Folder.Count)).Add("recentMeetings", new JNode.Int(context.Recent.Count)));
+                    break;
+                }
                 case "dismissGlossary": db.DismissGlossarySuggestion(op.Str("term")!); break;
                 case "enqueue": db.Enqueue(Id(op), JobKinds.Parse(op.Str("kind"))!.Value, op.Str("payload")); break;
                 case "claimNext":
@@ -226,6 +273,14 @@ public sealed class DatabaseTests : IDisposable
                     break;
                 }
                 case "requeueRunning": db.RequeueRunning(); break;
+                case "prioritizeTranscription":   // 先轉錄這場（M§96.4）：keys 是會議
+                    Result(op, new JNode.Obj().Add("moved", new JNode.Arr(db.PrioritizeTranscription(op.GetProperty("keys").EnumerateArray()
+                        .Select(k => ids[k.GetString()!])).Select(x => (JNode)new JNode.Int(x)))));
+                    break;
+                case "transcriptionQueue":
+                    Result(op, new JNode.Arr(db.TranscriptionQueue().Select(j => (JNode)new JNode.Obj().Add("id", new JNode.Int(j.Id!.Value))
+                        .Add("kind", j.Kind.Code()).Add("meetingId", new JNode.Int(j.MeetingId)))));
+                    break;
                 case "cancelJobs": Result(op, new JNode.Obj().Add("running", new JNode.Arr(db.CancelJobs(Id(op)).Select(x => (JNode)new JNode.Int(x))))); break;
                 case "setTrashed": db.SetTrashed(Id(op), op.Bool("trashed") ?? false); break;
                 case "rebuildSearchIndex": db.RebuildSearchIndex(); break;
@@ -266,14 +321,16 @@ public sealed class DatabaseTests : IDisposable
                     break;
                 case "peopleOverview":
                     Result(op, new JNode.Arr(db.PeopleOverview().Select(p => (JNode)new JNode.Obj().Add("id", new JNode.Int(p.Id)).Add("name", p.Name)
-                        .Add("meetings", new JNode.Int(p.MeetingCount)).Add("last", JNode.Of(p.LastMeetingDate)).Add("me", JNode.Of(p.IsMe)))));
+                        .Add("meetings", new JNode.Int(p.MeetingCount)).Add("last", JNode.Of(p.LastMeetingDate)).Add("me", JNode.Of(p.IsMe))
+                        .Add("voiceMeetings", new JNode.Int(p.VoiceMeetings)))));
                     break;
                 case "personMeetings":
                 {
                     var o = new JNode.Obj();
                     foreach (var person in db.PeopleOverview())
                         o.Add(person.Name, new JNode.Arr(db.PersonMeetings(person.Id).Select(m => (JNode)new JNode.Obj().Add("meetingId", new JNode.Int(m.Id))
-                            .Add("date", m.Meeting.MeetingDate).Add("title", m.Meeting.DisplayTitle).Add("seconds", JNode.Of(m.Seconds)))));
+                            .Add("date", m.Meeting.MeetingDate).Add("title", m.Meeting.DisplayTitle).Add("seconds", JNode.Of(m.Seconds))
+                            .Add("usesVoice", JNode.Of(m.UsesVoice)).Add("canUseVoice", JNode.Of(m.CanUseVoice)))));
                     Result(op, o);
                     break;
                 }
@@ -290,6 +347,72 @@ public sealed class DatabaseTests : IDisposable
                 default: Assert.Fail("不認得的步驟 " + op.Str("op")); break;
             }
         }
+    }
+
+    /// <summary>
+    /// 版本紀錄（R115、M§89）：整理記下範本，舊的那一版帶著它的範本進版本紀錄；清單是目前的在前、由新到舊，
+    /// 每一版怎麼來的看比它舊的那一列（最舊的不知道）。改用某一版：目前的存成一版、會議的範本換過去（範本還在時）；復原時範本也回去
+    /// </summary>
+    [Fact]
+    public void MicPausesReplaceAndSort()
+    {
+        // 麥克風暫停的時段（R116.7、M§90.2）：整場換掉、照開始時間排；沒有結束時間的存成開始時間（同 Mac 的 setMicPauses）
+        using var db = new AppDatabase(Path.Combine(dir, "pauses.sqlite"), Path.Combine(dir, "backups"));
+        var id = db.InsertMeeting(new Meeting { MeetingDate = "2026-11-29", SourceFilename = "a.wav" }, "wav").Id!.Value;
+        var other = db.InsertMeeting(new Meeting { MeetingDate = "2026-11-29", SourceFilename = "b.wav" }, "wav").Id!.Value;
+        db.SetMicPauses(id, [new MicPause(30, 45.5), new MicPause(7.3, 17), new MicPause(60, null)]);
+        db.SetMicPauses(other, [new MicPause(1, 2)]);
+        Assert.Equal([new MicPause(7.3, 17), new MicPause(30, 45.5), new MicPause(60, 60)], db.MicPauses(id));
+        db.SetMicPauses(id, [new MicPause(3, 4)]);
+        Assert.Equal([new MicPause(3, 4)], db.MicPauses(id));
+        Assert.Equal([new MicPause(1, 2)], db.MicPauses(other));
+        // 會議永久刪除時跟著刪（ON DELETE CASCADE）
+        db.DeleteMeeting(other);
+        Assert.Equal(0L, db.Read(d => d.Scalar("SELECT COUNT(*) FROM mic_pauses WHERE meeting_id = ?", other)));
+    }
+
+    [Fact]
+    public void MicPausePlacementBeforeFirstLaterSegment()
+    {
+        // 放在第一個開始時間不早於暫停開始的段落前面，都沒有就放最後（M§90.2）
+        var (before, trailing) = MicPausePlacement.Place([new MicPause(7.3, 17), new MicPause(10, 12), new MicPause(0, 1), new MicPause(40, null)], [0, 6, 15, 30]);
+        Assert.Equal([0, 2], before.Keys.Order());
+        Assert.Equal([new MicPause(0, 1)], before[0]);
+        Assert.Equal([new MicPause(7.3, 17), new MicPause(10, 12)], before[2]);
+        Assert.Equal([new MicPause(40, null)], trailing);
+        Assert.Equal([new MicPause(1, 2)], MicPausePlacement.Place([new MicPause(1, 2)], []).Trailing);
+    }
+
+    [Fact]
+    public void NotesHistoryAndUseVersionCarryTemplates()
+    {
+        using var db = new AppDatabase(Path.Combine(dir, "history.sqlite"), Path.Combine(dir, "backups"));
+        db.SeedTemplates();
+        var id = db.InsertMeeting(new Meeting { MeetingDate = "2026-11-25", SourceFilename = "a.m4a" }, "m4a").Id!.Value;
+        db.SaveNotes(id, new MeetingNotes { Title = "一般" }, "claude", "整理", NotesSource.Generated, "general");
+        db.SetTemplate(id, "one-on-one");
+        db.SaveNotes(id, new MeetingNotes { Title = "一對一" }, "claude", "重新整理", NotesSource.Generated, "one-on-one");
+        db.SaveNotes(id, new MeetingNotes { Title = "一對一（改過）" }, null, "手動編輯");
+        Assert.Equal("one-on-one", db.Meeting(id)!.NotesTemplate);
+        var history = db.NotesHistory(id);
+        Assert.Equal(["one-on-one", "one-on-one", "general"], history.Select(e => e.TemplateId));   // 手動編輯不改範本
+        Assert.Equal(["手動編輯", "重新整理", null], history.Select(e => e.Origin));
+        Assert.Equal(["一對一（改過）", "一對一", "一般"], history.Select(e => e.Notes.Title));
+        Assert.True(history[0].IsCurrent);
+        Assert.Null(history[2].Time);
+
+        // 改用一般會議那一版：目前的存成一版（原因「改用以前的版本」、帶一對一），會議的範本換回 general
+        Assert.True(db.UseNotesVersion(id, history[2].VersionId!.Value));
+        var meeting = db.Meeting(id)!;
+        Assert.Equal(("一般", "general", "general", 0), (meeting.DecodedNotes!.Title, meeting.NotesTemplate, meeting.TemplateId, meeting.NotesDraft));
+        Assert.Equal(("改用以前的版本", (string?)"one-on-one"), ((string)db.Read(d => d.Scalar("SELECT reason FROM notes_versions WHERE meeting_id = ? ORDER BY id DESC LIMIT 1", id))!,
+            (string?)db.Read(d => d.Scalar("SELECT template_id FROM notes_versions WHERE meeting_id = ? ORDER BY id DESC LIMIT 1", id))));
+        Assert.Equal(4, db.NotesHistory(id).Count);
+        Assert.False(db.UseNotesVersion(id + 1, history[1].VersionId!.Value));   // 別場會議的版本
+
+        // 復原：範本跟著回到上一版的
+        Assert.True(db.UndoNotes(id));
+        Assert.Equal(("一對一（改過）", (string?)"one-on-one"), (db.Meeting(id)!.DecodedNotes!.Title, db.Meeting(id)!.NotesTemplate));
     }
 
     [Fact]

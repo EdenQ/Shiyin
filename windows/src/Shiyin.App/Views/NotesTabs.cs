@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Shiyin.LLM;
@@ -9,7 +10,7 @@ using Shiyin.Services;
 namespace Shiyin.App.Views;
 
 /// <summary>
-/// 「紀錄」分頁和逐字稿頂部的「我的筆記」（同 Mac 的 NotesPage、ReviewBanner、UserNotesDisclosure，R44.1～R44.3）：
+/// 「紀錄」分頁和逐字稿頂部的「我的筆記」（同 Mac 的 NotesPage、ReviewChip、UserNotesDisclosure，R44.1～R44.3、R128.4）：
 /// 閱讀的欄位寬度上限約 680；可以切換成編輯模式（R6.6），按「完成」存成新的版本，切到別的分頁、別場會議時自動存
 /// </summary>
 public sealed class NotesTabs
@@ -30,6 +31,8 @@ public sealed class NotesTabs
         this.window = window;
         this.draft = draft;
         notesBox = new UserNotesBox(host, userNotes, () => host.Player.IsPlaying ? host.Player.CurrentTime : null);
+        // 點了別的時間點、在播放條上換位置、換會議（M§101.2）：那兩列就地換樣子，不整頁重畫（重畫會捲回最上面）
+        host.Player.AnchorChanged += () => Ui.Guard(UpdateAnchor);
     }
 
     void Seek(double seconds) => host.Player.Seek(seconds);
@@ -53,15 +56,68 @@ public sealed class NotesTabs
     /// <summary>閱讀的欄位最寬 680（同 Mac），靠左；文字放大時跟著變寬（R59.2）</summary>
     static ScrollViewer Reading(UIElement column) => Ui.Scroll(new ReadingColumn(column, Ui.C(680)), 32);
 
+    /// <summary>一段：標題（宋體、小一號，M§101.1）在上面，內容放進卡片（R127.1）</summary>
     FrameworkElement Section(string title, MeetingLanguage language, UIElement content) =>
-        Ui.Column(10, Ui.Heading(title, language, Ui.C(18)), content);
+        Ui.Column(8, Ui.Heading(title, language, Ui.C(16)), Ui.NotesCard(content));
 
-    /// <summary>時間點後面加待確認的標記（R41.1）：這一條對到題目時顯示，點了在下面展開就地回答（R41.2）</summary>
-    UIElement? Trailing(MeetingDetail detail, NoteItemRef r, string time)
+    // MARK: 時間點那一欄、正在播放的那一條（M§101.1、§101.2、R127.2、R127.3）
+
+    /// <summary>「⋯」的寬度加欄距：沒有「⋯」的列（待辦表格的時間點、議題名稱）右邊補這麼多，時間點才跟條目的上下對齊（同 Mac 的 menuInset）</summary>
+    const double MoreInset = 24 + 10;
+
+    /// <summary>這一頁的條目、議題：anchor → 那一列、時間點（Player.Anchor 變了時就地換樣子）。每次建頁重來</summary>
+    readonly Dictionary<string, List<(Grid Row, UIElement? Time)>> anchorRows = [];
+    string? shownAnchor;
+
+    /// <summary>
+    /// 時間點那一欄（R127.2）：靠右、最小寬度 44×文字大小，沒有時間點的列也留同樣的寬，內容的右緣才對齊。
+    /// 按了記住是從這一條播的（anchor），那一條的時間點變強調色、整列淡淡的底
+    /// </summary>
+    FrameworkElement TimeColumn(string time, string? anchor, out UIElement? button, bool menuInset = false)
     {
-        var marker = ReviewRows.Marker(detail, r, draft, window);
-        var clock = time.Length > 0 ? Ui.Time(time, SeekIfLoaded, size: Ui.C(13)) : null;
-        return marker is null ? clock : clock is null ? marker : Ui.Row(8, clock, marker);
+        var cell = new Grid { MinWidth = Ui.C(44), Margin = new Thickness(0, 0, menuInset ? MoreInset : 0, 0), VerticalAlignment = VerticalAlignment.Top };
+        button = null;
+        if (time.Length > 0)
+        {
+            Action<double>? seek = host.Player.IsLoaded ? s => host.Player.Seek(s, true, anchor) : null;
+            var element = (FrameworkElement)Ui.Time(time, seek, size: Ui.C(13), active: anchor is not null && anchor == host.Player.Anchor);
+            element.HorizontalAlignment = HorizontalAlignment.Right;
+            element.VerticalAlignment = VerticalAlignment.Top;
+            cell.Children.Add(element);
+            button = element;
+        }
+        return cell;
+    }
+
+    /// <summary>正在播放的那一列（R127.3）：淡淡的青瓷綠圓角底（左右多 6、上下多 3，負的外距吃掉，字的位置不動）。對比主題時是反白顏色的細框</summary>
+    void RegisterAnchor(string anchor, Grid row, UIElement? time)
+    {
+        row.Padding = new Thickness(6, 3, 6, 3);
+        row.Margin = new Thickness(-6, -3, -6, -3);
+        row.CornerRadius = new CornerRadius(6);
+        if (!anchorRows.TryGetValue(anchor, out var list)) anchorRows[anchor] = list = [];
+        list.Add((row, time));
+        if (anchor == host.Player.Anchor) MarkPlaying(row, time, true);
+    }
+
+    static void MarkPlaying(Grid row, UIElement? time, bool on)
+    {
+        if (Ui.HighContrast)
+        {
+            row.BorderBrush = on ? Ui.Celadon : null;
+            row.BorderThickness = new Thickness(on ? 1 : 0);
+        }
+        row.Background = on && !Ui.HighContrast ? Ui.Tint(Ui.CeladonColor, 0.10) : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        if (time is not null) Ui.SetTimeActive(time, on);
+    }
+
+    void UpdateAnchor()
+    {
+        if (shownAnchor is { } old && anchorRows.TryGetValue(old, out var before))
+            foreach (var (row, time) in before) MarkPlaying(row, time, false);
+        shownAnchor = host.Player.Anchor;
+        if (shownAnchor is { } now && anchorRows.TryGetValue(now, out var after))
+            foreach (var (row, time) in after) MarkPlaying(row, time, true);
     }
 
     // MARK: 紀錄的條目：雙擊就地改、右鍵、「⋯」（R100、M§74）
@@ -127,9 +183,6 @@ public sealed class NotesTabs
         menu.Items.Add(Ui.DangerItem(L.T("刪除這一條"), () => host.Controller.DeleteNoteItem(detail.Meeting.Id!.Value, r), editable));
     }
 
-    /// <summary>時間點、待確認的標記後面接「⋯」</summary>
-    static UIElement WithMore(UIElement? trailing, Button more) => trailing is null ? more : Ui.Row(8, trailing, more);
-
     /// <summary>
     /// 右鍵、雙擊就地改、滑過時的「⋯」。能直接改的條目不開文字選取（同 Mac a8a59e8，M§74）：開了的話右鍵是系統的文字選單（拷貝、全選）、
     /// 雙擊只選到一個詞；拷貝用右鍵的「拷貝」。整行（含行尾空白）都要收得到，列的背景設成透明（沒有背景的 Panel 空白處點不到）
@@ -145,9 +198,12 @@ public sealed class NotesTabs
     FrameworkElement? ExpandedCard(MeetingDetail detail, NoteItemRef r) =>
         draft.Expanded == r && detail.ReviewLinks.TryGetValue(r, out var indexes) ? ReviewRows.Card(detail, indexes, draft, host, window) : null;
 
+    /// <summary>
+    /// 一條一列（M§101.1）：內容撐滿、待確認的「？」、時間點那一欄靠右、滑過才出現的「⋯」。卡片裡一條一條本來就分得開，不放圓點
+    /// </summary>
     UIElement Items(IEnumerable<MeetingNotes.Item> items, MeetingLanguage language, MeetingDetail detail, Func<int, NoteItemRef> refOf)
     {
-        var panel = new StackPanel { Spacing = 7 };
+        var panel = new StackPanel { Spacing = 9 };
         var index = 0;
         foreach (var item in items)
         {
@@ -155,14 +211,32 @@ public sealed class NotesTabs
             // 就地改這一條（R100）
             if (EditingItem(detail) == r)
             {
-                panel.Children.Add(Ui.Split(Ui.Text("•", Ui.C(14), color: Ui.Secondary), ItemEditor(detail, r, language)));
+                panel.Children.Add(ItemEditor(detail, r, language));
                 continue;
             }
             var text = Ui.Text(item.Text, Ui.C(14));   // 不開文字選取（見 ItemActions）
             text.Language = Ui.ContentLanguage(language);
             var more = RowMore.Button(menu => FillItemMenu(menu, detail, r, item.Text, item.Time));
-            var row = Ui.Split(Ui.Text("•", Ui.C(14), color: Ui.Secondary), Ui.Inline(text, WithMore(Trailing(detail, r, item.Time), more)));
+            more.VerticalAlignment = VerticalAlignment.Top;
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(text);
+            if (ReviewRows.Marker(detail, r, draft, window) is FrameworkElement marker)
+            {
+                marker.VerticalAlignment = VerticalAlignment.Top;
+                Grid.SetColumn(marker, 1);
+                row.Children.Add(marker);
+            }
+            var time = TimeColumn(item.Time, r.Anchor, out var button);
+            Grid.SetColumn(time, 2);
+            row.Children.Add(time);
+            Grid.SetColumn(more, 3);
+            row.Children.Add(more);
             ItemActions(row, more, detail, r, item.Text, item.Time);
+            RegisterAnchor(r.Anchor, row, button);
             panel.Children.Add(ExpandedCard(detail, r) is { } card ? Ui.Column(8, row, card) : row);
         }
         return panel;
@@ -170,9 +244,11 @@ public sealed class NotesTabs
 
     UIElement ActionItems(List<MeetingNotes.ActionItem> items, MeetingLanguage language, MeetingDetail detail)
     {
+        // 四欄：負責人、事項、期限、時間點（靠右，M§101.1、R127.2）；「？」和「⋯」留在事項那一欄的最後
         var grid = new Grid { ColumnSpacing = 18, RowSpacing = 9 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var rows = 0;
         void Add(FrameworkElement e, int row, int column, int span = 1)
@@ -206,17 +282,33 @@ public sealed class NotesTabs
                 Add(chip, rows, 0);
             }
             else Add(owner, rows, 0);
+            var time = TimeColumn(item.Time, r.Anchor, out var button, menuInset: true);
             // 就地改只改事項（R100）：負責人、期限照舊用「編輯」
             if (EditingItem(detail) == r) Add(ItemEditor(detail, r, language), rows, 1);
             else
             {
                 // 外面包一層撐滿事項那一欄：行尾的空白也能右鍵、雙擊
-                var cell = new Grid { Children = { Ui.Inline(task, WithMore(Trailing(detail, r, item.Time), more)) } };
+                var cell = new Grid { ColumnSpacing = 8 };
+                cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                cell.Children.Add(task);
+                if (ReviewRows.Marker(detail, r, draft, window) is FrameworkElement marker)
+                {
+                    marker.VerticalAlignment = VerticalAlignment.Top;
+                    Grid.SetColumn(marker, 1);
+                    cell.Children.Add(marker);
+                }
+                more.VerticalAlignment = VerticalAlignment.Top;
+                Grid.SetColumn(more, 2);
+                cell.Children.Add(more);
                 ItemActions(cell, more, detail, r, item.Task, item.Time);
+                RegisterAnchor(r.Anchor, cell, button);
                 Add(cell, rows, 1);
             }
-            Add(Ui.Text(item.Due.Length == 0 ? "—" : item.Due, Ui.C(14), color: item.Due.Length == 0 ? Ui.Secondary : null, wrap: false), rows++, 2);
-            if (ExpandedCard(detail, r) is { } card) Add(card, rows++, 0, 3);
+            Add(Ui.Text(item.Due.Length == 0 ? "—" : item.Due, Ui.C(14), color: item.Due.Length == 0 ? Ui.Secondary : null, wrap: false), rows, 2);
+            Add(time, rows++, 3);
+            if (ExpandedCard(detail, r) is { } card) Add(card, rows++, 0, 4);
         }
         return grid;
     }
@@ -247,8 +339,9 @@ public sealed class NotesTabs
             }
             return panel;
         }
-        var cards = new StackPanel { Spacing = 30, Margin = new Thickness(0, 10, 0, 0) };
-        foreach (var card in detail.PeopleCards(notes)) cards.Children.Add(PersonCard(card, language, detail));
+        // 每個人一張卡片（M§101.1）
+        var cards = new StackPanel { Spacing = 16, Margin = new Thickness(0, 10, 0, 0) };
+        foreach (var card in detail.PeopleCards(notes)) cards.Children.Add(Ui.NotesCard(PersonCard(card, language, detail)));
         return cards;
     }
 
@@ -264,7 +357,7 @@ public sealed class NotesTabs
         var spoke = card.Seconds is int seconds
             ? Ui.Text(L.F("說了 %@（%lld%%）", L.Ui(TimeFormat.Duration(seconds, MeetingLanguages.Interface)), card.Percent ?? 0), Ui.C(12), color: Ui.Secondary)
             : null;
-        var info = Ui.Column(2, Ui.Heading(name, language, Ui.C(18)), spoke);
+        var info = Ui.Column(2, Ui.Heading(name, language, Ui.C(16)), spoke);
         info.VerticalAlignment = VerticalAlignment.Center;
         var column = Ui.Column(10, Ui.Split(avatar, info, 10), Items(card.Person.Points, language, detail, i => NoteItemRef.Person(card.Index, i)));
         if (card.Owned.Count > 0)
@@ -313,12 +406,17 @@ public sealed class NotesTabs
         return panel;
     }
 
-    /// <summary>右上角的「編輯」；有上一版時旁邊多一顆「復原上一版」（R44.4，原本在「更多」）；左邊是「條列｜心智圖｜人物」（R67、R92）</summary>
-    FrameworkElement EditBar(MeetingDetail detail)
+    /// <summary>
+    /// 編輯列（M§102.3、§102.4）：左邊是「條列｜心智圖｜人物」（R67、R92，文字按鈕的樣子）；右邊有待確認時「待確認 N」（R128.4），
+    /// 再來版本紀錄、復原上一版（R44.4）、編輯，只放灰色圖示（R128.5，滑過有說明，無障礙名稱照舊）
+    /// </summary>
+    FrameworkElement EditBar(MeetingDetail detail, bool showsReview)
     {
-        var busy = window.State.DetailStatus?.IsActive == true;
-        var row = Ui.Row(8);
+        var viewing = window.State.ViewingNotes is not null;
+        var busy = window.State.DetailStatus?.IsActive == true || viewing;   // 看以前的版本時不能編輯（R115.2）
+        var row = Ui.Row(2);
         row.HorizontalAlignment = HorizontalAlignment.Right;
+        row.VerticalAlignment = VerticalAlignment.Center;
         var mode = new SelectorBar();
         foreach (var (code, label) in new[] { ("list", L.T("條列")), ("mindMap", L.T("心智圖")), ("people", L.T("人物")) })
         {
@@ -326,6 +424,7 @@ public sealed class NotesTabs
             mode.Items.Add(item);
             if (code == host.Settings.NotesView) mode.SelectedItem = item;
         }
+        Ui.QuietTabs(mode);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(mode, L.T("顯示方式"));
         ToolTipService.SetToolTip(mode, L.T("把會議紀錄切換成條列、心智圖或依人物整理"));
         mode.SelectionChanged += (_, _) =>
@@ -334,13 +433,15 @@ public sealed class NotesTabs
             host.Settings.Set(AppSettings.NotesViewKey, code);
             window.Refresh();
         };
-        if (detail.CanUndoNotes)
+        if (showsReview) row.Children.Add(ReviewChip(detail.ReviewCount));
+        if (detail.CanUndoNotes) row.Children.Add(VersionsButton(detail.Meeting.Id!.Value));
+        if (detail.CanUndoNotes && !viewing)
         {
-            var undo = Ui.Button(L.T("復原上一版"), () => host.Controller.UndoNotes(detail.Meeting.Id!.Value), tooltip: L.T("換回上一版會議紀錄（再按一次換回更早的）"));
+            var undo = Ui.QuietIcon("\uE7A7", L.T("復原上一版"), L.T("換回上一版會議紀錄（再按一次換回更早的）"), () => host.Controller.UndoNotes(detail.Meeting.Id!.Value));
             undo.IsEnabled = !busy;
             row.Children.Add(undo);
         }
-        var edit = Ui.Button(L.T("編輯"), () =>
+        var edit = Ui.QuietIcon("\uE70F", L.T("編輯"), busy ? L.T("正在處理這場會議，完成後才能編輯") : L.T("直接修改會議紀錄，存檔時會留一個版本"), () =>
         {
             editor = new NotesEditor(detail.Notes!, detail.Meeting.Id!.Value, detail.Meeting.MeetingLanguage);
             editor.Finished += save =>
@@ -351,7 +452,7 @@ public sealed class NotesTabs
                 window.Refresh();
             };
             window.Refresh();
-        }, tooltip: busy ? L.T("正在處理這場會議，完成後才能編輯") : L.T("直接修改會議紀錄，存檔時會留一個版本"));
+        });
         edit.IsEnabled = !busy;
         row.Children.Add(edit);
         var bar = new Grid();
@@ -361,7 +462,35 @@ public sealed class NotesTabs
         return bar;
     }
 
-    /// <summary>紀錄（R44.1）：摘要、決議、待辦、未決問題、議題、自訂段落由上而下一頁；有待確認時頂部一條可以展開（R44.2）。
+    /// <summary>
+    /// 編輯列右邊的「待確認 N」（M§102.3、R128.4，同 Mac 的 ReviewChip）：「？」保留琥珀色，字是灰的，後面小箭頭；
+    /// 點了在編輯列下面展開待確認（同一份 ReviewTab，放在卡片裡），再點收起。展開的狀態換會議就重設（MainState）
+    /// </summary>
+    Button ReviewChip(int count)
+    {
+        var state = window.State;
+        var expanded = state.ReviewExpanded;
+        var content = Ui.Row(5,
+            new FontIcon { Glyph = "\uE9CE", FontSize = 13, Foreground = Ui.Signal, VerticalAlignment = VerticalAlignment.Center },
+            Ui.Text(L.F("待確認 %lld", count), 13, wrap: false),
+            new FontIcon { Glyph = expanded ? "\uE70E" : "\uE70D", FontSize = 9, Foreground = Ui.Tertiary, VerticalAlignment = VerticalAlignment.Center });
+        foreach (var child in content.Children.OfType<FrameworkElement>()) child.VerticalAlignment = VerticalAlignment.Center;
+        var button = Ui.Borderless(new Button { Content = content }, Ui.Secondary);
+        button.Padding = new Thickness(8, 4, 8, 4);
+        button.MinHeight = 0;
+        button.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(button, expanded ? L.T("收起待確認") : L.T("整理時有不確定的地方，點了展開回答"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, L.F("待確認 %lld 題", count));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(button, expanded ? L.T("已展開") : L.T("已收起"));
+        button.Click += (_, _) =>
+        {
+            state.ReviewExpanded = !state.ReviewExpanded;
+            window.Refresh();
+        };
+        return button;
+    }
+
+    /// <summary>紀錄（R44.1）：摘要、決議、待辦、未決問題、議題、自訂段落由上而下一頁；有待確認時編輯列右邊的「待確認 N」點了在下面展開（R44.2、R128.4）。
     /// 也可以切換成心智圖（R67）、人物（R92：條列、心智圖不變，依人整理的另外一頁）</summary>
     public FrameworkElement Page(MeetingDetail detail, ReviewTab review)
     {
@@ -371,15 +500,22 @@ public sealed class NotesTabs
             return e.Root;
         }
         if (detail.Notes is not { IsEmpty: false } notes) return Placeholder(detail);
+        anchorRows.Clear();
+        shownAnchor = host.Player.Anchor;
         var language = detail.Meeting.MeetingLanguage;
         var column = Column();
         // 加入、移除文件之後還沒重新整理（R61.8）：提示列不跟著文字大小（R59.2）
         if (host.Controller.DocumentsChanged.Contains(detail.Meeting.Id!.Value)) column.Children.Add(DocumentsBanner(detail.Meeting.Id!.Value));
         // 這場很像某個資料夾裡的會議（R98.3、M§72）：待確認條的上面
-        if (Organizing.Suggestion(detail.Meeting, window.State.Meetings, window.State.MeetingPeople, host.Recorder.MeetingId) is { } suggestion)
+        if (Organizing.Suggestion(detail.Meeting, window.State.Meetings, window.State.MeetingPeople, host.Recorder.MeetingId, window.State.FolderName) is { } suggestion)
             column.Children.Add(FolderSuggestionBanner(detail.Meeting.Id!.Value, suggestion));
-        if (detail.ReviewCount > 0) column.Children.Add(ReviewBanner(detail, review));
-        column.Children.Add(EditBar(detail));
+        if (window.State.ViewingNotes is { } viewing) column.Children.Add(VersionBanner(detail.Meeting.Id!.Value, viewing));
+        else if (detail.ReviewCount == 0 && host.Controller.ReviewFinished.Contains(detail.Meeting.Id!.Value) && window.State.DetailStatus?.IsActive != true)
+            column.Children.Add(ReviewDoneBanner(detail.Meeting.Id!.Value));
+        // 待確認不再是整條橫幅：編輯列右邊的「待確認 N」，點了在下面的卡片展開（M§102.3、R128.4）；看以前的版本時不顯示
+        var showsReview = window.State.ViewingNotes is null && detail.ReviewCount > 0;
+        column.Children.Add(EditBar(detail, showsReview));
+        if (showsReview && window.State.ReviewExpanded) column.Children.Add(Ui.NotesCard(review.Embedded(detail)));
         if (host.Settings.NotesView == "mindMap") return MindMapPage(detail, notes, column);
         ResetMindMapZoom();
         if (host.Settings.NotesView == "people")
@@ -393,13 +529,24 @@ public sealed class NotesTabs
         if (notes.OpenQuestions.Count > 0) column.Children.Add(Section(L.T("未決問題"), language, Items(notes.OpenQuestions, language, detail, NoteItemRef.OpenQuestions)));
         if (notes.Topics.Count > 0)
         {
-            var topics = new StackPanel { Spacing = 22 };
+            // 整個議題一張卡片，議題之間一條線；開始時間在議題名稱那一行的最右邊（M§101.1）
+            var topics = new StackPanel { Spacing = 12 };
             for (var t = 0; t < notes.Topics.Count; t++)
             {
                 var topic = notes.Topics[t];
                 var index = t;
-                topics.Children.Add(Ui.Column(10, Ui.Bar(Ui.Time(topic.Start, SeekIfLoaded, size: Ui.C(13)) as FrameworkElement, Ui.Heading(topic.Title, language, Ui.C(16)), null, 10),
-                    Items(topic.Points, language, detail, i => NoteItemRef.TopicPoint(index, i))));
+                if (t > 0) topics.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Fill = Ui.Divider });
+                var title = Ui.Heading(topic.Title, language, Ui.C(15));
+                var anchor = $"topic:{t}";
+                var time = TimeColumn(topic.Start, anchor, out var button, menuInset: true);
+                var header = new Grid { ColumnSpacing = 10 };
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                header.Children.Add(title);
+                Grid.SetColumn(time, 1);
+                header.Children.Add(time);
+                RegisterAnchor(anchor, header, button);
+                topics.Children.Add(Ui.Column(9, header, Items(topic.Points, language, detail, i => NoteItemRef.TopicPoint(index, i))));
             }
             column.Children.Add(Section(L.T("議題"), language, topics));
         }
@@ -444,7 +591,7 @@ public sealed class NotesTabs
     FrameworkElement FolderSuggestionBanner(long id, FolderSuggestion suggestion) =>
         SuggestionBanner("\uE8F4", Organizing.SuggestionText(suggestion, window.State.People),
             Ui.Button(L.T("不用"), () => host.Controller.DismissFolderSuggestion(id)),
-            Ui.Button(L.T("放進去"), () => host.Controller.AcceptFolderSuggestion(id, suggestion.Folder), accent: true));
+            Ui.Button(L.T("放進去"), () => host.Controller.AcceptFolderSuggestion(id, suggestion.FolderId), accent: true));
 
     /// <summary>紀錄分頁頂端的建議（資料夾）：青瓷綠的圖示、最多兩行的說明、右邊兩顆按鈕；底色是淡淡的青瓷綠（淺色 8%、深色 14%）</summary>
     static Border SuggestionBanner(string glyph, string message, Button dismiss, Button accept)
@@ -459,6 +606,84 @@ public sealed class NotesTabs
             Ui.Tint(Ui.CeladonColor, (Ui.IsDark ? 36 : 20) / 255.0));
     }
 
+    /// <summary>「版本紀錄」（R115.1、M§89）：打開時才列；目前的在最上面，再來由新到舊，正在顯示的那一項打勾</summary>
+    FrameworkElement VersionsButton(long id)
+    {
+        var flyout = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+        flyout.Opening += (_, _) =>
+        {
+            flyout.Items.Clear();
+            foreach (var entry in host.Db.NotesHistory(id))
+            {
+                var label = entry.IsCurrent ? L.F("%@（目前）", VersionLabel(entry)) : VersionLabel(entry);
+                if (VersionTime(entry) is { } time) label += "　" + time;  // l10n-skip：全形空白加時間
+                var item = new ToggleMenuFlyoutItem
+                {
+                    Text = label,
+                    IsChecked = window.State.ViewingNotes is { } v ? v.VersionId == entry.VersionId : entry.IsCurrent,
+                };
+                item.Click += (_, _) => { window.State.ViewingNotes = entry.IsCurrent ? null : entry; window.Refresh(); };
+                flyout.Items.Add(item);
+            }
+        };
+        // 只放灰色圖示（M§102.4、R128.5）：按下打開選單
+        var button = Ui.QuietIcon("\uE81C", L.T("版本紀錄"), L.T("看以前的版本、改用某一版（換範本整理前的紀錄都在這裡）"), null);
+        button.Flyout = flyout;
+        return button;
+    }
+
+    /// <summary>
+    /// 一版的說明：用的範本（知道的話；不在了寫「已刪除的範本」）・怎麼來的（最舊的一版寫「第一版」）。
+    /// 怎麼來的是存檔當時的文字（資料庫裡的原因）：簡體介面轉成簡體（M§48.2）
+    /// </summary>
+    string VersionLabel(NotesHistoryEntry entry)
+    {
+        var template = entry.TemplateId is { } id ? host.Db.Templates().FirstOrDefault(t => t.Id == id)?.DisplayName() ?? L.T("已刪除的範本") : null;
+        return string.Join("・", new[] { template, entry.Origin is { } origin ? L.Ui(origin) : L.T("第一版") }.OfType<string>());
+    }
+
+    /// <summary>一版是什麼時候的（本機時間的月/日 時:分），最舊的一版不知道</summary>
+    static string? VersionTime(NotesHistoryEntry entry) =>
+        entry.Time is { } time && DateTimeOffset.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
+            ? at.ToLocalTime().ToString("M/d HH:mm", CultureInfo.InvariantCulture) : null;
+
+    /// <summary>正在看以前的版本（R115.2、M§89，同 Mac 的 NotesVersionBanner）：哪一版、什麼時候；「回到目前的版本」「改用這一版」</summary>
+    FrameworkElement VersionBanner(long id, NotesHistoryEntry entry)
+    {
+        var time = VersionTime(entry) is { } at ? "　" + at : "";  // l10n-skip：全形空白加時間
+        var text = L.F("正在看以前的版本：%@", VersionLabel(entry)) + time;
+        var left = Ui.Row(8, new FontIcon { Glyph = "\uE81C", FontSize = 14 }, Ui.Text(text, 13, maxLines: 2));
+        var back = Ui.Button(L.T("回到目前的版本"), () => { window.State.ViewingNotes = null; window.Refresh(); });
+        var use = Ui.Button(L.T("改用這一版"), () =>
+        {
+            if (entry.VersionId is not long versionId) return;
+            window.State.ViewingNotes = null;
+            host.Controller.UseNotesVersion(id, versionId);
+            window.Refresh();
+        }, accent: true, tooltip: L.T("這一版變成目前的會議紀錄，原本的留在版本紀錄裡，可以再換回來"));
+        use.IsEnabled = window.State.DetailStatus?.IsActive != true;
+        var right = Ui.Row(8, back, use);
+        left.VerticalAlignment = VerticalAlignment.Center;
+        right.VerticalAlignment = VerticalAlignment.Center;
+        return Ui.Tinted(new Border { Child = Ui.Bar(null, left, right, 12), Padding = new Thickness(14, 8, 14, 8), CornerRadius = new CornerRadius(8) },
+            Ui.Tint(Ui.CeladonColor, (Ui.IsDark ? 36 : 20) / 255.0));
+    }
+
+    /// <summary>待確認都處理完了（R114.5、M§88，同 Mac 的 ReviewDoneBanner）：可以接著再找不確定的地方；✕ 收起</summary>
+    FrameworkElement ReviewDoneBanner(long id)
+    {
+        var left = Ui.Row(8, new FontIcon { Glyph = "\uE73E", FontSize = 14 }, Ui.Text(L.T("待確認都處理完了"), 13));
+        var close = Ui.Borderless(new Button { Content = new FontIcon { Glyph = "\uE711", FontSize = 11 }, Padding = new Thickness(6) }, Ui.Secondary);
+        ToolTipService.SetToolTip(close, L.T("不用了"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(close, L.T("不用了"));
+        close.Click += (_, _) => { host.Controller.ReviewFinished.Remove(id); window.Refresh(); };
+        var right = Ui.Row(8, Ui.Button(L.T("再找不確定的地方"), () => host.Controller.FindMoreReview(id)), close);
+        left.VerticalAlignment = VerticalAlignment.Center;
+        right.VerticalAlignment = VerticalAlignment.Center;
+        return Ui.Tinted(new Border { Child = Ui.Bar(null, left, right, 12), Padding = new Thickness(14, 8, 14, 8), CornerRadius = new CornerRadius(8) },
+            Ui.Tint(Ui.CeladonColor, (Ui.IsDark ? 36 : 20) / 255.0));
+    }
+
     /// <summary>文件有變動（R61.8，同 Mac 的 DocumentsBanner）：不用、重新整理會議紀錄</summary>
     FrameworkElement DocumentsBanner(long id)
     {
@@ -468,25 +693,6 @@ public sealed class NotesTabs
         left.VerticalAlignment = VerticalAlignment.Center;
         right.VerticalAlignment = VerticalAlignment.Center;
         return Ui.Tinted(new Border { Child = Ui.Bar(null, left, right, 12), Padding = new Thickness(14, 8, 14, 8), CornerRadius = new CornerRadius(8) }, Ui.Subtle);
-    }
-
-    /// <summary>紀錄頂部的「還有 N 題待確認」（R44.2，同 Mac 的 ReviewBanner）：點了在下面展開待確認的題目，再點收起；展開的狀態換會議就重設</summary>
-    FrameworkElement ReviewBanner(MeetingDetail detail, ReviewTab review)
-    {
-        var state = window.State;
-        var icon = new FontIcon { Glyph = "\uE9CE", FontSize = 14, Foreground = Ui.Signal, VerticalAlignment = VerticalAlignment.Center };
-        var header = Ui.Row(10, icon, Ui.Text(L.F("還有 %lld 題待確認", detail.ReviewCount), Ui.C(14), bold: true, wrap: false));
-        var expander = new Expander
-        {
-            Header = header, IsExpanded = state.ReviewExpanded,
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(expander, L.F("待確認 %lld 題", detail.ReviewCount));
-        if (state.ReviewExpanded) expander.Content = review.Embedded(detail);
-        // 展開時才建內容（題目可能很多）；只記狀態、不整頁重畫，題目裡的按鈕會自己重畫
-        expander.Expanding += (_, _) => { state.ReviewExpanded = true; expander.Content ??= review.Embedded(detail); };
-        expander.Collapsed += (_, _) => state.ReviewExpanded = false;
-        return expander;
     }
 
     /// <summary>逐字稿頂部的「我的筆記」（R44.3，同 Mac 的 UserNotesDisclosure）：收起時一行（幾行筆記、重點標記），展開是輸入框；
@@ -792,33 +998,172 @@ public sealed class AskTab
         return column;
     }
 
-    /// <summary>一組問答：問題、回答、出處（時間點，跨會議時加上會議名稱）</summary>
-    public static FrameworkElement QuestionCard(Data.QuestionRecord record, Func<long, string?>? meetingTitle, Action<string> onCitation, Action<long, string>? onMeetingCitation)
+    /// <summary>
+    /// 一組問答（R139、M§111）：問題、結論、重點（右邊的 ①②）、來源（跨會議照會議分組，同一段原文只列一次）；
+    /// 問所有會議（meetingOf 有給）時最下面一行「用哪些詞、哪段期間找到幾場會議」（R133.1、R139.4）：meetingOf 找不在垃圾桶的會議（已刪的不列），openMeeting 打開那場
+    /// </summary>
+    public static FrameworkElement QuestionCard(Data.QuestionRecord record, Func<long, string?>? meetingTitle, Action<string> onCitation, Action<long, string>? onMeetingCitation,
+        Func<long, Meeting?>? meetingOf = null, Action<long>? openMeeting = null)
     {
         // 問答是會議內容，跟著文字大小（R59.2）
-        var panel = Ui.Column(8, Ui.Text(record.Question, Ui.C(14), bold: true, select: true));
+        var panel = Ui.Column(10, Ui.Text(record.Question, Ui.C(14), bold: true, select: true));
         if (AskPrompt.Answer.Decode(record.Answer) is { } answer)
         {
-            panel.Children.Add(Ui.Text(answer.Text.Replace("**", ""), Ui.C(14), color: answer.Found ? null : Ui.Secondary, select: true));
-            foreach (var c in answer.Citations)
+            var content = new AskAnswerContent(answer, meetingTitle, id => meetingOf?.Invoke(id)?.MeetingDate);
+            void Open(AskAnswerContent.Source source)
             {
+                var c = source.Citation;
+                if (c.Time.Length == 0) return;
+                if (c.MeetingId is long m && onMeetingCitation is not null) onMeetingCitation(m, c.Time); else onCitation(c.Time);
+            }
+            // 結論（回答常用 **粗體**，畫面上拿掉記號）
+            if (content.Conclusion.Length > 0)
+                panel.Children.Add(Ui.Text(content.Conclusion.Replace("**", ""), Ui.C(14), color: answer.Found ? null : Ui.Secondary, select: true));
+            if (content.Points.Count > 0) panel.Children.Add(PointsView(content, Open));
+            if (content.Note.Length > 0) panel.Children.Add(Ui.Text(content.Note.Replace("**", ""), Ui.C(14), select: true));
+            if (content.Groups.Count > 0) panel.Children.Add(SourcesView(content, Open, openMeeting));
+            // 問所有會議：用哪些詞、哪段期間找到哪幾場（R133.1、R139.4）；沒存關鍵詞的舊問答、單場的提問不顯示
+            if (record.MeetingId is null && meetingOf is not null && answer.Keywords is { } keywords && (keywords.Count > 0 || answer.DateFrom is not null))
+                panel.Children.Add(SearchTrail(keywords, answer.MeetingIds ?? [], meetingOf, openMeeting, answer.DateFrom, answer.DateTo));
+        }
+        return Ui.Tinted(new Border { Child = panel, Padding = new Thickness(14), CornerRadius = new CornerRadius(10) }, Ui.Subtle);
+    }
+
+    static TextBlock SectionTitle(string title)
+    {
+        var text = Ui.Text(title, Ui.C(13), color: Ui.Secondary);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHeadingLevel(text, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level3);
+        return text;
+    }
+
+    /// <summary>來源的序號按鈕（①）：灰色，點了同點那個來源</summary>
+    static FrameworkElement NumberLink(AskAnswerContent.Source source, Action<AskAnswerContent.Source> open, string? label = null)
+    {
+        var link = Ui.Link(label ?? AskAnswerContent.Circled(source.Number), () => open(source));
+        Ui.SetTimeActive(link, false);   // 灰色（R127.4）；對比主題時照平台的超連結顏色
+        link.FontSize = Ui.C(13);
+        var c = source.Citation;
+        ToolTipService.SetToolTip(link, c.Time.Length == 0 ? L.T("出自這場會議的參考文件")
+            : c.MeetingId is null ? L.F("從 %@ 開始播放", c.Time) : L.F("打開這場會議，從 %@ 開始", c.Time));
+        return link;
+    }
+
+    /// <summary>重點：「•」、一句話、右邊依據的來源序號</summary>
+    static FrameworkElement PointsView(AskAnswerContent content, Action<AskAnswerContent.Source> open)
+    {
+        var column = Ui.Column(5, SectionTitle(L.T("重點")));
+        foreach (var point in content.Points)
+        {
+            var grid = new Grid { ColumnSpacing = 6 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var bullet = Ui.Text("•", Ui.C(14), color: Ui.Secondary);   // l10n-skip
+            var text = Ui.Text(point.Text.Replace("**", ""), Ui.C(14), select: true);
+            var numbers = Ui.Row(2, [.. point.Sources.Select(content.SourceOf).OfType<AskAnswerContent.Source>().Select(s => NumberLink(s, open))]);
+            numbers.Margin = new Thickness(10, 0, 0, 0);
+            Grid.SetColumn(text, 1);
+            Grid.SetColumn(numbers, 2);
+            grid.Children.Add(bullet);
+            grid.Children.Add(text);
+            grid.Children.Add(numbers);
+            column.Children.Add(grid);
+        }
+        return column;
+    }
+
+    /// <summary>來源：跨會議照會議分組（會議名字和日期，點了打開那場），下面每個「① 時間 原文」，點了跳到那一刻</summary>
+    static FrameworkElement SourcesView(AskAnswerContent content, Action<AskAnswerContent.Source> open, Action<long>? openMeeting)
+    {
+        var column = Ui.Column(8, SectionTitle(L.T("來源")));
+        foreach (var group in content.Groups)
+        {
+            var block = Ui.Column(4);
+            if (group.MeetingId is long id)
+            {
+                var title = Ui.Text(group.Title, Ui.C(13), wrap: false);
+                var header = group.Date.Length > 0 ? Ui.Row(0, title, Ui.Text(" · " + group.Date, Ui.C(13), color: Ui.Secondary, wrap: false)) : (FrameworkElement)title;   // l10n-skip
+                var link = Ui.PlainLink(new HyperlinkButton { Content = Ui.FollowForeground(header), Padding = new Thickness(0) });
+                ToolTipService.SetToolTip(link, L.T("打開這場會議"));
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(link, $"{group.Title} {group.Date}");
+                link.Click += (_, _) => openMeeting?.Invoke(id);
+                block.Children.Add(link);
+            }
+            foreach (var source in group.Sources)
+            {
+                var c = source.Citation;
+                FrameworkElement lead;
                 if (c.Time.Length == 0)
                 {
                     // 參考文件的出處（M§39.3）：沒有錄音的時間點，quote 開頭寫了文件名稱和頁數
                     var clip = new SymbolIcon(Symbol.Attach) { Foreground = Ui.Secondary };
                     ToolTipService.SetToolTip(clip, L.T("出自這場會議的參考文件"));
-                    panel.Children.Add(Ui.Split(clip, Ui.Text(c.Quote, Ui.C(13), color: Ui.Secondary, maxLines: 2), 8));
-                    continue;
+                    lead = Ui.Row(4, clip, Ui.Text(AskAnswerContent.Circled(source.Number), Ui.C(13), color: Ui.Secondary, wrap: false));
                 }
-                var label = c.MeetingId is long mid && onMeetingCitation is not null ? $"{meetingTitle?.Invoke(mid) ?? L.T("會議")} {c.Time}" : c.Time;
-                var link = Ui.Link(label, () => { if (c.MeetingId is long m && onMeetingCitation is not null) onMeetingCitation(m, c.Time); else onCitation(c.Time); });
-                if (!Ui.HighContrast) link.Foreground = Ui.Celadon;   // 對比主題時照平台的超連結顏色
-                link.FontSize = Ui.C(14);
-                panel.Children.Add(Ui.Split(link, Ui.Text(c.Quote, Ui.C(13), color: Ui.Secondary, maxLines: 2), 8));
+                else lead = NumberLink(source, open, $"{AskAnswerContent.Circled(source.Number)} {c.Time}");
+                var row = Ui.Split(lead, Ui.Text(c.Quote, Ui.C(13), color: Ui.Secondary, maxLines: 2), 8);
+                if (group.MeetingId is not null) row.Margin = new Thickness(12, 0, 0, 0);
+                block.Children.Add(row);
             }
-            if (answer.MeetingIds is { } ids && record.MeetingId is null)
-                panel.Children.Add(Ui.Text(ids.Count == 0 ? L.T("沒有找到相關的會議") : L.F("參考了 %lld 場會議", ids.Count), Ui.C(12), color: Ui.Tertiary));
+            column.Children.Add(block);
         }
-        return Ui.Tinted(new Border { Child = panel, Padding = new Thickness(14), CornerRadius = new CornerRadius(10) }, Ui.Subtle);
+        return column;
+    }
+
+    /// <summary>「「A」「B」」（英文 “A”, “B”）；最多列 5 個，多的寫「等 N 個詞」（同 Mac 的 SearchTrail.wordList）</summary>
+    public static string WordList(IReadOnlyList<string> keywords)
+    {
+        var shown = string.Join(MeetingLanguages.Ui("", ", "), keywords.Take(5).Select(k => MeetingLanguages.Ui($"「{k}」", $"“{k}”")));  // l10n-skip：引號
+        return keywords.Count > 5 ? shown + L.F("等 %lld 個詞", (long)keywords.Count) : shown;
+    }
+
+    /// <summary>
+    /// 問所有會議的回答上方（R133.1、M§107，同 Mac 的 SearchTrail）：灰字「用「A」「B」找到 N 場會議」，「N 場會議」可以點，在下面展開這幾場（日期、標題，點了打開那場的紀錄）。
+    /// 已經刪掉、在垃圾桶的不算；找不到時「用…找過，沒有相關的會議」；當時找到的後來都刪了「用…找到的會議都已經刪除」
+    /// </summary>
+    static FrameworkElement SearchTrail(IReadOnlyList<string> keywords, IReadOnlyList<long> meetingIds, Func<long, Meeting?> meetingOf, Action<long>? openMeeting,
+        string? dateFrom = null, string? dateTo = null)
+    {
+        // 「2026-11-16～2026-11-22 和「A」「B」」：日期範圍接關鍵詞（R139.4，同 Mac 的 SearchTrail.basis）；中文的日期前後空一格
+        var range = dateFrom is null ? null : dateTo is null || dateTo == dateFrom ? dateFrom : $"{dateFrom}～{dateTo}";   // l10n-skip
+        var words = string.Join(MeetingLanguages.Ui("和", " and "),
+            new[] { range is null ? null : MeetingLanguages.Ui($" {range} ", range), keywords.Count > 0 ? WordList(keywords) : null }.OfType<string>());
+        var rows = meetingIds.Select(meetingOf).OfType<Meeting>().Where(m => m.DeletedAt is null).ToList();
+        if (rows.Count == 0)
+            return Ui.Text(meetingIds.Count == 0 ? L.F("用%@找過，沒有相關的會議", words) : L.F("用%@找到的會議都已經刪除", words), Ui.C(13), color: Ui.Secondary);
+        var list = Ui.Column(4);
+        list.Margin = new Thickness(12, 0, 0, 0);
+        list.Visibility = Visibility.Collapsed;
+        foreach (var meeting in rows)
+        {
+            var title = Ui.Text(meeting.DisplayTitle, Ui.C(13), wrap: false);
+            title.Language = Ui.ContentLanguage(meeting.MeetingLanguage);
+            var row = Ui.PlainLink(new HyperlinkButton { Content = Ui.FollowForeground(Ui.Row(10, Ui.Text(meeting.MeetingDate, Ui.C(13), color: Ui.Secondary, wrap: false), title)), Padding = new Thickness(0) });
+            ToolTipService.SetToolTip(row, L.T("打開這場會議"));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row, $"{meeting.MeetingDate} {meeting.DisplayTitle}");
+            var id = meeting.Id ?? 0;
+            row.Click += (_, _) => openMeeting?.Invoke(id);
+            list.Children.Add(row);
+        }
+        // 「N 場會議」加底線、後面小箭頭；點了展開、再點收起（就地換，不整頁重畫）
+        var count = new TextBlock { Text = L.F("%lld 場會議", (long)rows.Count), FontSize = Ui.C(13), TextDecorations = Windows.UI.Text.TextDecorations.Underline };
+        var chevron = new FontIcon { Glyph = "\uE70D", FontSize = 9, VerticalAlignment = VerticalAlignment.Center };
+        var toggle = Ui.PlainLink(new HyperlinkButton { Content = Ui.Row(3, count, chevron), Padding = new Thickness(0) }, Ui.Secondary);
+        void Update()
+        {
+            var open = list.Visibility == Visibility.Visible;
+            chevron.Glyph = open ? "\uE70E" : "\uE70D";
+            ToolTipService.SetToolTip(toggle, open ? L.T("收起") : L.T("列出這幾場會議"));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, count.Text);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(toggle, open ? L.T("已展開") : L.T("已收起"));
+        }
+        toggle.Click += (_, _) =>
+        {
+            list.Visibility = list.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            Update();
+        };
+        Update();
+        var line = Ui.Row(4, Ui.Text(L.F("用%@找到", words), Ui.C(13), color: Ui.Secondary, wrap: false), toggle);
+        return Ui.Column(6, line, list);
     }
 }

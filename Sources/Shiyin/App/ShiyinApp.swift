@@ -92,6 +92,9 @@ struct AppCommands: Commands {
             // 主視窗關著時先打開，不然對話框要等到下次打開主視窗才會跳出來
             Button("匯入…") { model.openMainWindow?(); model.showFileImporter = true }
                 .keyboardShortcut("o")
+            // 貼上分享的網址匯入（R135）
+            Button("從連結匯入…") { model.showLinkImport() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
             // 建一個空的資料夾（R104、design §78）
             Button("新資料夾…") { model.openMainWindow?(); model.renameTarget = .newFolder([]) }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -102,6 +105,12 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
             .disabled(!model.recorder.isRecording)
+            // 單獨暫停麥克風、電腦聲音照錄（design §90、R116）
+            Button(model.recorder.micPaused ? "繼續錄麥克風" : "暫停麥克風") {
+                model.recorder.setMicPaused(!model.recorder.micPaused)
+            }
+            .keyboardShortcut("m", modifiers: [.command, .shift])
+            .disabled(!model.recorder.canPauseMic)
             Button("標記重點") {
                 model.addBookmark(at: model.recorder.elapsed, meetingId: model.recorder.meetingId)
                 model.noticeMessage = String(localized: "已標記 \(TimeFormat.string(model.recorder.elapsed)) 為重點")

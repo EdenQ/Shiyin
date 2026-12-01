@@ -500,7 +500,11 @@ private struct EditRuler: View {
     var body: some View {
         let steps: [Double] = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
         let step = steps.first { total > 0 && CGFloat($0 / total) * width >= 70 } ?? 3600
-        let ticks = stride(from: 0, through: max(0, total - step * 0.4), by: step).map { $0 }
+        // 離結尾太近、字會跟右邊的總長疊在一起的不畫（視窗窄時 0.4 格可能不到一個字寬）。
+        // 刻度的字置中（一半在右邊），總長的字靠右
+        let ticks = stride(from: 0, through: max(0, total - step * 0.4), by: step).filter { t in
+            width - CGFloat(t / max(1, total)) * width >= Self.labelWidth(t) / 2 + Self.labelWidth(total) + 4
+        }
         ZStack(alignment: .topLeading) {
             ForEach(ticks, id: \.self) { t in
                 let x = CGFloat(t / max(1, total)) * width
@@ -515,6 +519,11 @@ private struct EditRuler: View {
         .font(.system(size: 11).monospacedDigit())
         .foregroundStyle(.secondary)
         .frame(width: width, height: 16, alignment: .topLeading)
+    }
+
+    /// 11 點等寬數字的時間大約多寬：數字約 6.3 點、冒號約 3.3 點
+    private static func labelWidth(_ t: Double) -> CGFloat {
+        TimeFormat.string(t).reduce(0) { $0 + ($1 == ":" ? 3.3 : 6.3) }
     }
 }
 
@@ -728,7 +737,7 @@ private struct EditTranscriptList: View {
         .contentShape(Rectangle())
         .onHover { inside in hovered = inside ? line.id : (hovered == line.id ? nil : hovered) }
         .onTapGesture { click(line) }
-        .contextMenu { menu(line) }
+        .floatingContextMenu { menu(line) }
         .accessibilityElement(children: .combine)
         .accessibilityValue(kept ? "" : String(localized: "刪掉"))
         .accessibilityAction(named: Text(actionTitle(line))) { primaryAction(line) }
@@ -764,28 +773,34 @@ private struct EditTranscriptList: View {
         }
     }
 
-    @ViewBuilder
-    private func menu(_ line: MeetingEditor.Line) -> some View {
+    /// 一句的右鍵（自己畫的選單，R105.5）
+    private func menu(_ line: MeetingEditor.Line) -> [MenuEntry] {
+        let editor = editor
         let targets = editor.targetLines(for: line)
         let anyKept = targets.contains { editor.kept($0.mid) }
         let anyRemoved = targets.contains { !editor.kept($0.mid) && $0.mid >= editor.start && $0.mid <= editor.end }
-        Button("從這裡播放", systemImage: "play") { editor.seek(line.start); if !editor.isPlaying { editor.togglePlay() } }
-        Divider()
+        var items: [MenuEntry] = [
+            .action(String(localized: "從這裡播放"), icon: "play") { editor.seek(line.start); if !editor.isPlaying { editor.togglePlay() } },
+            .divider,
+        ]
         if anyKept {
-            Button(targets.count > 1 ? String(localized: "刪掉這 \(targets.count) 句") : String(localized: "刪掉這句"), systemImage: "trash") {
+            items.append(.action(targets.count > 1 ? String(localized: "刪掉這 \(targets.count) 句") : String(localized: "刪掉這句"), icon: "trash") {
                 editor.deleteLines(targets)
-            }
+            })
         }
         if anyRemoved {
-            Button(targets.count > 1 ? String(localized: "恢復這 \(targets.count) 句") : String(localized: "恢復這句"), systemImage: "arrow.uturn.backward") {
+            items.append(.action(targets.count > 1 ? String(localized: "恢復這 \(targets.count) 句") : String(localized: "恢復這句"), icon: "arrow.uturn.backward") {
                 editor.restoreLines(targets)
-            }
+            })
         }
-        Button("從這句開始（設成開頭）", systemImage: "arrow.right.to.line") { editor.setStart(targets.map(\.start).min() ?? line.start) }
-        Button("到這句結束（設成結尾）", systemImage: "arrow.left.to.line") { editor.setEnd(targets.map(\.end).max() ?? line.end) }
-        Divider()
-        Button("從這句分成兩場", systemImage: "scissors") { editor.cut(at: line.start) }
-            .disabled(editor.mergedPart != nil || !editor.kept(line.mid) || line.start <= editor.start + 1)
+        items += [
+            .action(String(localized: "從這句開始（設成開頭）"), icon: "arrow.right.to.line") { editor.setStart(targets.map(\.start).min() ?? line.start) },
+            .action(String(localized: "到這句結束（設成結尾）"), icon: "arrow.left.to.line") { editor.setEnd(targets.map(\.end).max() ?? line.end) },
+            .divider,
+            .action(String(localized: "從這句分成兩場"), icon: "scissors",
+                    enabled: !(editor.mergedPart != nil || !editor.kept(line.mid) || line.start <= editor.start + 1)) { editor.cut(at: line.start) },
+        ]
+        return items
     }
 }
 
@@ -851,7 +866,7 @@ struct MergePickerSheet: View {
         let own = model.meetings.first { $0.id == meetingId }?.meeting
         let otherLanguage = own.map { $0.language != meeting.language } ?? false
         var meta = [meeting.meetingDate, TimeFormat.string(Double(meeting.durationSeconds ?? 0))]
-        if !meeting.folder.isEmpty { meta.append(meeting.folder) }
+        if meeting.folderId != nil { meta.append(model.folderName(meeting.folderId)) }
         return Button { picked = row.id } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {

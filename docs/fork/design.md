@@ -476,7 +476,7 @@ CREATE INDEX speaker_tags_meeting ON speaker_tags(meeting_id);
 - 待辦表 `ActionItemsTable`：`Grid` 四欄：負責人、期限、事項、時間點（含「？」）；三個文字欄都 `.textSelection(.enabled)`；負責人粗體，沒有時琥珀色「未指定」；期限等寬數字、沒有時「—」；就地回答的卡片照舊在那一列下面跨四欄。
 - 議題（`TopicBlock`）：左邊 3 pt 色條（`MindMap.color(branch, dark:)`）。
   - 第一行：展開箭頭、開始時間（`TimeButton`）、標題（16 pt，太長時換行，不截斷）、「N 條」、「？N」（這個議題各重點的待確認加總，`ReviewMarker` 同樣式，點了展開那一條的題目）、複製按鈕。
-  - 有好幾段或是目前議題時多一行（縮排對齊標題）：「N 段：」和每段的開始時間（`TimeButton`），用會自動換行的 `FlowLayout` 排，段很多、字很大、視窗很窄時往下換行，不擠壓也不超出；目前議題時接著寫「目前播放位置」。
+  - 有好幾段或是目前議題時多一行（縮排對齊標題）：「N 段：」和每段的開始時間（`TimeButton`），用會自動換行的 `ForkFlowLayout`（上游 5.5 也有 `FlowLayout`，fork 的改名）排，段很多、字很大、視窗很窄時往下換行，不擠壓也不超出；目前議題時接著寫「目前播放位置」。
   - 展開／收合只由兩個按鈕觸發：展開箭頭、標題加條數（`.plain` 的 `Button`）。時間、「？」、複製按鈕是旁邊獨立的按鈕，父層沒有點擊手勢，點它們不會收合。
   - 展開時下面是重點的 `ItemList`（就地回答照舊）。目前議題的底色是那一支顏色的 8%。
 - 收合狀態：`AppModel.notesCollapsedTopics: Set<Int>?`（nil＝用預設：議題 > 5 個全部收合，否則全部展開）。換會議（`selection` 的 `didSet`）設回 nil；切到逐字稿、提問分頁再回來不會丟。段落標題列右邊「全部展開」「全部收合」。有就地回答展開在某個議題的重點下時，那個議題強制展開（不然卡片被藏起來）。

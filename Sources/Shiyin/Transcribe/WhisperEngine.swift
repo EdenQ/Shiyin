@@ -7,6 +7,14 @@ struct TranscribedSegment {
     var end: Double
     var text: String
     var lowConfidence: Bool
+    /// 每個字（詞）的時間：只有內建辨識在 iPhone 有，說話者辨識完在換人的地方切開用（design-ios §8.1、D88）
+    var words: [TranscribedWord] = []
+}
+
+struct TranscribedWord {
+    var start: Double
+    var end: Double
+    var text: String
 }
 
 enum WhisperError: LocalizedError {
@@ -96,16 +104,26 @@ enum WhisperEngine {
             }
             return natural(picked)
         }
-        let base = p.base
-        func build(_ terms: [String]) -> String {
-            terms.isEmpty ? base : base + p.glossary.replacingOccurrences(of: "%@", with: terms.joined(separator: p.separator))
-        }
+        return build(fitting(glossary, language: language), language: language)
+    }
+
+    /// 提示放得下前幾個詞（R124.4、design §98.4）
+    static func fittingTermCount(glossary: [String], language: MeetingLanguage = .zh) -> Int {
+        fitting(glossary, language: language).count
+    }
+
+    private static func build(_ terms: [String], language: MeetingLanguage) -> String {
+        let p = language.profile.whisperPrompt
+        return terms.isEmpty ? p.base : p.base + p.glossary.replacingOccurrences(of: "%@", with: terms.joined(separator: p.separator))
+    }
+
+    private static func fitting(_ glossary: [String], language: MeetingLanguage) -> [String] {
         var picked: [String] = []
         for term in glossary {
-            if build(picked + [term]).count > limit { break }
+            if build(picked + [term], language: language).count > language.profile.whisperPrompt.limit { break }
             picked.append(term)
         }
-        return build(picked)
+        return picked
     }
 
     /// 傳給 C callback 的狀態：進度與取消
@@ -178,7 +196,12 @@ enum WhisperEngine {
             _ = silenceLogs
             guard FileManager.default.fileExists(atPath: modelPath) else { throw WhisperError.modelMissing }
             var contextParams = whisper_context_default_params()
+            // 模擬器的 GPU 跑不了 whisper（design-ios §14.1）
+            #if targetEnvironment(simulator)
+            contextParams.use_gpu = false
+            #else
             contextParams.use_gpu = true
+            #endif
             contextParams.flash_attn = true
             guard let ctx = whisper_init_from_file_with_params(modelPath, contextParams) else { throw WhisperError.loadFailed }
             WhisperContexts.opened()

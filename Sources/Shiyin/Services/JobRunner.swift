@@ -8,13 +8,22 @@ let log = Logger(subsystem: "com.weiwei.shiyin", category: "app")
 /// 設定（UserDefaults）。介面用 @AppStorage 讀寫同樣的 key。
 enum AppSettings {
     static let providerKey = "llmProvider"
+    /// 舊用戶的「帳號」彈窗跳過了（R136.4）
+    static let accountPromptShownKey = "accountPromptShown"
+    static let accountPromptCloudKey = "accountPromptCloud"   // 跳舊用戶彈窗（或走完引導）時拾音雲端開放了沒（R136.8）
     static let autoSummarizeKey = "autoSummarize"
     static let compressAudioKey = "compressAudio"
     static let diarizeKey = "diarize"
     static let diarizationModelKey = "diarizationModel"
     static let splitChannelsKey = "splitChannels"
+    static let echoCancellationKey = "echoCancellation"
     static let correctTranscriptKey = "correctTranscript"
     static let liveTranscriptionKey = "liveTranscription"
+    static let liveTranslationKey = "liveTranslation"   // 逐字稿翻譯成介面語言（錄音中、會議頁、匯出，design §106.2、R132.1），預設關
+    static let liveTranslationAskedKey = "liveTranslationAsked"   // 第一次錄外語會議時問過了沒（R132.6）
+    static let translationDisplayKey = "translationDisplay"   // 翻譯在上／原文在上／只看翻譯（R132.3）
+    static let subtitleWindowKey = "subtitleWindow"   // 字幕視窗開著（R132.7）
+    static let subtitleFontSizeKey = "subtitleFontSize"
     static let autoDetectLanguageKey = "autoDetectLanguage"
     static let recordSourceKey = "recordSource"          // mic / system / both
     static let inputDeviceKey = "inputDeviceUID"
@@ -26,6 +35,8 @@ enum AppSettings {
     static let meetingDetectionKey = "meetingDetection"
     static let bookmarkHotKeyKey = "bookmarkHotKey"
     static let screenshotHotKeyKey = "screenshotHotKey"
+    static let subtitleHotKeyKey = "subtitleHotKey"   // 錄音中 ⌃⌥⌘T 打開或收起字幕視窗（R132.7）
+    static let micHotKeyKey = "micHotKey"   // 錄音中 ⌃⌥⌘M 暫停或繼續錄麥克風（R116.6）
     static let compatibleSendsImagesKey = "compatibleSendsImages"
     static let idleStopKey = "idleStop"
     static let textSizeKey = "contentTextSize"   // 會議內容的文字大小，−1～5，0 是 100%（design §38.5）
@@ -37,6 +48,10 @@ enum AppSettings {
     static let recordingIslandKey = "recordingIsland"   // 在螢幕上方顯示錄音島，預設開（design §57.2）
     static let autoStopOnMeetingEndKey = "autoStopOnMeetingEnd"   // 會議結束時倒數後自動停止錄音，預設開（design §69）
     static let transcriptViewKey = "transcriptView"   // 逐字稿：original（原文）／clean（精簡，design §70）
+    static let seenSharesKey = "seenShares"            // 看過的「與我分享」：id → 版本（新的、更新過的才通知，design §99.4）
+    static let shareNoticeShown = "shareNoticeShown"   // 第一次透過伺服器分享時的說明看過了（R125.3）
+    static let emailShareItems = "emailShareItems"     // 「用 email 寄出」上次勾的附件：pdf、docx、shiyin（R125.11）
+    static let glossarySortKey = "glossarySort"       // 詞彙表的排序：added（加入順序）／recent（最近加入）／alpha（字母順序，design §100.3）
     static let meetingSortKey = "meetingSort"   // 會議列表的排序（design §71）
     static let meetingGroupingKey = "meetingGrouping"   // 會議列表的分組（design §71）
     static let sidebarCollapsedKey = "sidebarCollapsed"   // 側欄收起來的段落（design §75）
@@ -60,11 +75,12 @@ enum AppSettings {
     /// 使用者選過的整理工具；沒選過（或不是認得的值）是 nil（R35）
     static var chosenProvider: LLMProvider? { LLMProvider(rawValue: d.string(forKey: providerKey) ?? "") }
 
-    /// 沒選過時自動用這台 Mac 上有的 CLI（先 claude 再 codex），都沒有就先不整理（R35.1、design §19.6）。
+    /// 沒選過時自動用這台 Mac 上有的 CLI（先 claude、再 codex、最後 agy），都沒有就先不整理（R35.1、R121.3、design §19.6）。
     /// 每次都重新找：之後裝了 CLI 就自動用上
     static var detectedProvider: LLMProvider {
         if Paths.findTool("claude") != nil { return .claude }
         if Paths.findTool("codex") != nil { return .codex }
+        if Paths.findTool("agy") != nil { return .antigravity }
         return .none
     }
 
@@ -96,9 +112,20 @@ enum AppSettings {
     static var diarizationModel: Diarizer.Model { Diarizer.Model(rawValue: d.string(forKey: diarizationModelKey) ?? "") ?? .standard }
     /// 線上會議的麥克風、電腦聲音分開轉錄（design §17.3）；還在評估，設定裡沒有開關，測試時用 defaults 打開
     static var splitChannels: Bool { flag(splitChannelsKey, default: false) }
+    /// 錄「麥克風＋電腦聲音」的會議，轉錄前消除喇叭的回音（design §97、R123）
+    static var echoCancellation: Bool { flag(echoCancellationKey, default: true) }
     /// 轉錄完先找出可能聽錯的字（design §17.4）；評估後預設開啟（§17.6）
     static var correctTranscript: Bool { flag(correctTranscriptKey, default: true) }
     static var liveTranscription: Bool { flag(liveTranscriptionKey, default: true) }
+    static var liveTranslation: Bool { flag(liveTranslationKey, default: false) }
+    static func setLiveTranslation(_ on: Bool) {
+        d.set(on, forKey: liveTranslationKey)
+        d.set(true, forKey: liveTranslationAskedKey)
+    }
+    static var liveTranslationAsked: Bool { flag(liveTranslationAskedKey, default: false) }
+    static var translationDisplay: TranslationDisplay { d.string(forKey: translationDisplayKey).flatMap(TranslationDisplay.init) ?? .translationFirst }
+    static var subtitleWindow: Bool { flag(subtitleWindowKey, default: false) }
+    static var subtitleFontSize: Double { d.object(forKey: subtitleFontSizeKey) == nil ? 22 : min(40, max(16, d.double(forKey: subtitleFontSizeKey))) }
     /// 錄音開始後自動偵測主要語言（design §18.8、R16）
     static var autoDetectLanguage: Bool { flag(autoDetectLanguageKey, default: true) }
     static var recordSource: String { d.string(forKey: recordSourceKey) ?? "mic" }
@@ -124,6 +151,8 @@ enum AppSettings {
     static var bookmarkHotKey: Bool { flag(bookmarkHotKeyKey, default: true) }
     /// 錄音中按 ⌃⌥⌘S 截圖（R109.1、design §83.2）
     static var screenshotHotKey: Bool { flag(screenshotHotKeyKey, default: true) }
+    static var subtitleHotKey: Bool { flag(subtitleHotKeyKey, default: true) }
+    static var micHotKey: Bool { flag(micHotKeyKey, default: true) }
     /// OpenAI 相容 API 整理時附上會議中的畫面（design §83.5），預設關
     static var compatibleSendsImages: Bool { flag(compatibleSendsImagesKey, default: false) }
     /// 很久沒人說話時提醒，30 分鐘後自動停止（design §35、R48.5）
@@ -160,27 +189,31 @@ struct RevisePayload: Codable {
     var answers: [ReviewAnswer]
 }
 
-/// 整理工作的 payload：draft 是用即時逐字稿整理草稿（design §21.3）；people 是只補上每個人的重點，其他段落不動（design §66）
+/// 整理工作的 payload：draft 是用即時逐字稿整理草稿（design §21.3）；people 是只補上每個人的重點，其他段落不動（design §66）；
+/// review 是再找不確定的地方，只加待確認（design §88）
 struct SummarizePayload: Codable {
     var draft = false
     var people = false
+    var review = false
 
-    init(draft: Bool = false, people: Bool = false) { (self.draft, self.people) = (draft, people) }
+    init(draft: Bool = false, people: Bool = false, review: Bool = false) { (self.draft, self.people, self.review) = (draft, people, review) }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         draft = (try? c.decode(Bool.self, forKey: .draft)) ?? false
         people = (try? c.decode(Bool.self, forKey: .people)) ?? false
+        review = (try? c.decode(Bool.self, forKey: .review)) ?? false
     }
 
-    /// people 是 false 時不寫：草稿的 payload 跟以前一字不差
+    /// people、review 是 false 時不寫：草稿的 payload 跟以前一字不差
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(draft, forKey: .draft)
         if people { try c.encode(true, forKey: .people) }
+        if review { try c.encode(true, forKey: .review) }
     }
 
-    private enum CodingKeys: String, CodingKey { case draft, people }
+    private enum CodingKeys: String, CodingKey { case draft, people, review }
 }
 
 /// 轉錄工作的 payload（design §35.3）：until 是只轉錄到第幾秒（沒人說話太久而自動停止的錄音）；
@@ -218,12 +251,14 @@ final class JobRunner {
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored var onFinished: ((Job, Error?) -> Void)?
     /// 自動放進資料夾了（design §72）：會議 id、資料夾
-    @ObservationIgnored var onOrganized: ((Int64, String?) -> Void)?
+    @ObservationIgnored var onOrganized: ((Int64, Int64?) -> Void)?
     @ObservationIgnored var onAudioReplaced: ((Int64) -> Void)?
     /// 正式版取代了使用者改過的草稿（design §21.3）
     @ObservationIgnored var onEditedDraftReplaced: ((Int64) -> Void)?
     /// 重新辨識說話者做完（分出幾位）或失敗（design §23.3）
     @ObservationIgnored var onRediarized: ((Int64, Result<Int, Error>) -> Void)?
+    /// 再找不確定的地方做完：會議 id、多找到幾題（design §88）
+    @ObservationIgnored var onMoreReview: ((Int64, Int) -> Void)?
 
     /// 使用者按了「改在這台電腦轉錄」的工作（R50.5）：只在記憶體，app 重開後照設定
     @ObservationIgnored private var localJobs: Set<Int64> = []
@@ -315,7 +350,7 @@ final class JobRunner {
             case .transcribe: try await transcribe(job, lane: lane)
             case .summarize:
                 let payload = (try? JSONDecoder().decode(SummarizePayload.self, from: Data((job.payload ?? "{}").utf8))) ?? SummarizePayload()
-                notify = try await summarize(job, lane: lane, answers: nil, draft: payload.draft, peopleOnly: payload.people)
+                notify = try await summarize(job, lane: lane, answers: nil, draft: payload.draft, peopleOnly: payload.people, review: payload.review)
             case .revise:
                 let payload = try JSONDecoder().decode(RevisePayload.self, from: Data((job.payload ?? "{}").utf8))
                 notify = try await summarize(job, lane: lane, answers: payload.answers)
@@ -387,15 +422,29 @@ final class JobRunner {
     /// 自己的詞＋公司的詞（R53.2）：轉錄、猜說話者、校正、整理共用
     private func glossaryTerms() throws -> [String] { CompanyGlossary.merged(try db.glossary().map(\.term)) }
 
+    /// 轉錄用的詞彙表（R124、design §98.3）：跟這場有關的詞排前面，提示放不下的才是不相關的詞。
+    /// 要讀之前十幾場的逐字稿、逐詞比對，在背景做；log 不寫詞
+    private func transcriptionGlossary(_ meetingId: Int64) async throws -> [String] {
+        let terms = try glossaryTerms()
+        guard terms.count > 1 else { return terms }
+        let db = self.db, started = Date()
+        let ranked = try await Task.detached(priority: .userInitiated) {
+            GlossaryOrder.rank(terms, try db.glossaryContext(meetingId), groups: try db.glossaryGroups(of: terms))
+        }.value
+        log.info("transcribe glossary: \(terms.count) terms, \(ranked.related) related, \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        return ranked.terms
+    }
+
     // MARK: 轉錄（design §6）
 
     private func transcribe(_ job: Job, lane: JobLane) async throws {
         guard let meeting = try db.meeting(job.meetingId) else { return }
         let startedAt = Date()
         let payload = (try? JSONDecoder().decode(TranscribePayload.self, from: Data((job.payload ?? "{}").utf8))) ?? TranscribePayload()
+        let glossary = try await transcriptionGlossary(job.meetingId)
         func makePipeline(local: Bool) throws -> TranscriptionPipeline {
             var pipeline = TranscriptionPipeline(options: .current(language: meeting.meetingLanguage,
-                                                                    glossary: try glossaryTerms(),
+                                                                    glossary: glossary,
                                                                     channels: meeting.channels, minSpeakers: meeting.minSpeakers, local: local))
             pipeline.stage = { [weak self] in self?.running[lane]?.stage = $0 }
             pipeline.progress = { [weak self] value in Task { @MainActor in self?.running[lane]?.progress = value } }
@@ -544,9 +593,12 @@ final class JobRunner {
                                     voices: voices, inherited: inherited)
             try db.setSpeakerCheck(job.meetingId, output.quality?.mergeRisk)
             ForkSpeakerTags.afterTranscription(db, job.meetingId)   // MA-FORK(F2)：照新的說話者重新對（F2.10）
-            // 沿用使用者取的名字：用新的、比較乾淨的分群重新學聲紋（自動帶入的名字本來就不學）
+            // 沿用使用者取的名字：用新的、比較乾淨的分群重新學聲紋（自動帶入的名字本來就不學）。
+            // 使用者說過不要用這個人的聲音（R130.2）：照名字沿用那個選擇，不偷偷學回去（design §104.1）
+            let declined = Set(old.filter { !$0.learnVoice }.map { $0.name.lowercased() })
             for (idx, item) in inherited where item.source != "voiceprint" {
-                try db.learnVoiceprint(job.meetingId, idx: idx, name: item.name, source: item.source)
+                try db.learnVoiceprint(job.meetingId, idx: idx, name: item.name, source: item.source,
+                                       learn: !declined.contains(item.name.lowercased()))
             }
             if AppSettings.voiceprints { try db.matchVoiceprints(job.meetingId) }
             if AppSettings.summarizerReady, try db.speakers(job.meetingId).contains(where: { $0.nameSource == "default" }) {
@@ -723,7 +775,8 @@ final class JobRunner {
     // MARK: 整理（design §8）
 
     /// 回傳要不要發通知：草稿沒做（正式逐字稿已經好了）、正式版取代了草稿時不發
-    private func summarize(_ job: Job, lane: JobLane, answers: [ReviewAnswer]?, draft: Bool = false, peopleOnly: Bool = false) async throws -> Bool {
+    private func summarize(_ job: Job, lane: JobLane, answers: [ReviewAnswer]?, draft: Bool = false, peopleOnly: Bool = false,
+                           review: Bool = false) async throws -> Bool {
         guard let meeting = try db.meeting(job.meetingId) else { return false }
         // 草稿（design §21.3）：正式逐字稿已經好了就不做（短的會議轉錄比較快）
         if try draft && !db.segments(job.meetingId).isEmpty { return false }
@@ -734,7 +787,8 @@ final class JobRunner {
                 : String(localized: "整理工具設定為「不整理」，請到設定改成 Claude、Codex 或 API"))
         }
         running[lane]?.provider = provider
-        running[lane]?.stage = draft ? String(localized: "整理草稿") : answers == nil ? String(localized: "整理") : String(localized: "校稿")
+        running[lane]?.stage = draft ? String(localized: "整理草稿") : review ? String(localized: "找不確定的地方")
+            : answers == nil ? String(localized: "整理") : String(localized: "校稿")
         let segments = try db.segments(job.meetingId, kind: draft ? "live" : "final")
         guard !segments.isEmpty || !meeting.userNotes.isEmpty else { throw LLMError.failed(String(localized: "還沒有逐字稿，請先完成轉錄")) }
         let templates = try db.templates()
@@ -745,6 +799,12 @@ final class JobRunner {
             guard meeting.decodedNotes != nil else { return false }
             definition = TemplateDefinition(description: definition.description, sections: ["people"], custom: [], instruction: definition.instruction)
         }
+        // 再找不確定的地方（design §88）：範本不要任何段落，只剩待確認
+        if review {
+            guard meeting.decodedNotes != nil else { return false }
+            definition = TemplateDefinition(description: definition.description, sections: [], custom: [], instruction: definition.instruction)
+        }
+        let asked = review ? try db.askedReviewQuestions(job.meetingId) : []
         let context = NotesContext(
             meeting: meeting, segments: segments,
             speakers: Dictionary(uniqueKeysWithValues: try db.speakers(job.meetingId).map { ($0.idx, $0.name) }),
@@ -756,6 +816,8 @@ final class JobRunner {
         if let answers {
             guard let notes = meeting.decodedNotes else { return false }
             prompt = NotesPrompt.revise(context, notes: notes, answers: answers)
+        } else if review, let notes = meeting.decodedNotes {
+            prompt = NotesPrompt.moreReview(context, notes: notes, asked: asked)
         } else {
             prompt = NotesPrompt.summarize(context)
         }
@@ -777,16 +839,30 @@ final class JobRunner {
             try db.saveNotes(job.meetingId, notes: current, by: nil, reason: String(localized: "補上每個人的重點"), source: .edit)
             return false
         }
+        if review {
+            // 去掉空的、問過的（同一題只留一次），接在現在的紀錄後面；其他段落不動
+            var seen = Set(asked.map(MeetingNotes.questionKey))
+            let found = notes.reviewItems.filter { item in
+                let key = MeetingNotes.questionKey(item.question)
+                return !key.isEmpty && seen.insert(key).inserted
+            }
+            if !found.isEmpty, var current = try db.meeting(job.meetingId)?.decodedNotes {
+                current.reviewItems += found
+                try db.saveNotes(job.meetingId, notes: current, by: nil, reason: String(localized: "再找不確定的地方"), source: .edit)
+            }
+            onMoreReview?(job.meetingId, found.count)
+            return false
+        }
         if draft {
             // 整理草稿的期間正式逐字稿好了、或已經有會議紀錄：丟掉草稿
             guard try db.segments(job.meetingId).isEmpty, try db.meeting(job.meetingId)?.notes == nil else { return false }
-            try db.saveNotes(job.meetingId, notes: notes, by: provider.rawValue, reason: String(localized: "草稿"), source: .draft)
+            try db.saveNotes(job.meetingId, notes: notes, by: provider.rawValue, reason: String(localized: "草稿"), source: .draft, template: template?.id)
             return true
         }
         let hadDraft = try db.meeting(job.meetingId)?.notesDraft ?? 0
         let replacedEdited = try db.saveNotes(job.meetingId, notes: notes, by: provider.rawValue,
                                               reason: answers == nil ? String(localized: "重新整理") : String(localized: "校稿"),
-                                              source: answers == nil ? .generated : .revised)
+                                              source: answers == nil ? .generated : .revised, template: template?.id)
         if replacedEdited { onEditedDraftReplaced?(job.meetingId) }
         // 整理完有標題了，照資料夾的條件放（design §72）
         if let folder = try db.autoFile(job.meetingId) { onOrganized?(job.meetingId, folder) }

@@ -20,7 +20,11 @@ public sealed class MainState
     public List<TemplateRecord> Templates { get; private set; } = [];
     public List<GlossaryTerm> Glossary { get; private set; } = [];
     public List<GlossarySuggestion> GlossarySuggestions { get; private set; } = [];
+    /// <summary>排隊等轉錄的會議 id，照轉錄的順序（M§96.2）</summary>
+    public List<long> TranscribeQueue { get; private set; } = [];
     public long? Selection { get; private set; }
+    /// <summary>側欄「與我分享」選到的那一場（分享的 id，R125.5）：右邊是預覽；選了會議就清掉</summary>
+    public string? SelectedShared { get; private set; }
     /// <summary>
     /// 會議列表的多選（R88、M§62）：兩場以上時右邊顯示「已選取 N 場會議」；Selection 照舊是目前這場（會議頁、播放）。
     /// 換資料夾、進出垃圾桶、搜尋時清掉；重讀列表時拿掉已經不在列表裡的
@@ -32,11 +36,13 @@ public sealed class MainState
     public DetailTab Tab { get; private set; } = DetailTab.Summary;
     /// <summary>紀錄頂部「還有 N 題待確認」有沒有展開（R44.2）；換會議就收起</summary>
     public bool ReviewExpanded { get; set; }
+    /// <summary>正在看以前的哪一版會議紀錄（R115.2、M§89）：null 是目前的；換會議、紀錄變了就回到目前的</summary>
+    public NotesHistoryEntry? ViewingNotes { get; set; }
     /// <summary>逐字稿頂部「我的筆記」有沒有展開（R44.3）；換會議就收起</summary>
     public bool UserNotesExpanded { get; set; }
     public bool ShowTrash { get; private set; }
-    /// <summary>側欄目前只看的資料夾；null 是所有會議（R9.2）</summary>
-    public string? FolderFilter { get; private set; }
+    /// <summary>側欄目前只看的資料夾（id，R118）；null 是所有會議（R9.2）</summary>
+    public long? FolderFilter { get; private set; }
     /// <summary>會議列表的篩選（R97.3、M§71）：只放記憶體，打開拾音時是空的</summary>
     public MeetingFilter Filter { get; private set; } = new();
     /// <summary>每場會議連到哪些人物（「有誰參加」篩選、資料夾的條件和建議）</summary>
@@ -53,6 +59,10 @@ public sealed class MainState
     public long? SelectedPerson { get; private set; }
     /// <summary>右邊顯示人物頁：選了「人物」，而且不在垃圾桶、沒在搜尋（搜尋的結果是會議）</summary>
     public bool ShowsPeople => Sidebar == SidebarMode.People && !ShowTrash && !SearchActive;
+    /// <summary>右邊顯示詞彙表（R129）：選了「詞彙」，而且不在垃圾桶、沒在搜尋</summary>
+    public bool ShowsGlossary => Sidebar == SidebarMode.Glossary && !ShowTrash && !SearchActive;
+    /// <summary>這場會議排在轉錄隊伍的第幾個（0 是下一個；不算正在轉的那場）；沒有在排隊等轉錄是 null</summary>
+    public int? QueuePosition(long meetingId) => TranscribeQueue.IndexOf(meetingId) is var i and >= 0 ? i : null;
 
     /// <summary>畫面要重畫（在 UI 執行緒）</summary>
     public event Action? Changed;
@@ -91,6 +101,14 @@ public sealed class MainState
             var done = new ManualResetEventSlim();
             if (dispatcher.TryEnqueue(() => { try { Ui.Guard(Release); } finally { done.Set(); } })) done.Wait(TimeSpan.FromSeconds(5));
         };
+        // 分享的狀態（名單、連結、進度、與我分享，R125）：只重畫，不重讀資料庫
+        host.Controller.SharesChanged += () => host.Post(() => Changed?.Invoke());
+        host.Controller.SharedItemGone += id => host.Post(() =>
+        {
+            if (SelectedShared != id) return;
+            SelectedShared = null;
+            Changed?.Invoke();
+        });
         // 分割會議換好錄音檔：重新載入播放器（檔名可能沒變，要強制重新載入）
         host.Controller.AudioReplaced += id => host.Post(() =>
         {
@@ -125,6 +143,8 @@ public sealed class MainState
 
     void LoadLists()
     {
+        // 正在看的那場移到垃圾桶時改選下一場（R9.3）：先記住重讀前側欄看到的順序
+        var shown = Selection is not null && !ShowTrash ? Groups.SelectMany(g => g.Rows).Select(r => r.Id).ToList() : null;
         try
         {
             Meetings = host.Db.MeetingRows();
@@ -135,12 +155,13 @@ public sealed class MainState
             GlossarySuggestions = [.. host.Db.GlossarySuggestions().Where(s => !host.Enterprise.Glossary.Contains(s.Term))];
             MeetingPeople = host.Db.MeetingPeople();
             FolderRules = host.Db.FolderRules();
-            FolderNames = host.Db.FolderNames();
+            FolderList = host.Db.Folders();
+            TranscribeQueue = host.Controller.TranscribeQueue();
         }
         catch (Microsoft.Data.Sqlite.SqliteException e) { Log.Error($"reload failed: {e.SqliteErrorCode}"); }
         if (Selection is long id && !Meetings.Any(m => m.Id == id) && !Trash.Any(m => m.Id == id)) Selection = null;
-        // 資料夾不見了（刪除、改名）就回到所有會議；資料夾表裡的（R104：會議都移走了也還在）、有自動加入條件的資料夾沒有會議也留著（M§72）
-        if (FolderFilter is { } folder && !Folders.Any(f => f.Name == folder)) FolderFilter = null;
+        // 看的資料夾被刪掉、合併掉了就回到所有會議（只看資料夾表；R104：會議都移走了的、只有條件的也在表裡）
+        if (FolderFilter is long folder && !FolderList.Any(f => f.Id == folder)) FolderFilter = null;
         // 多選裡已經不在列表的（移到垃圾桶、永久刪除、還原之後）拿掉，剩不到兩場就清掉（M§62）
         if (multiSelection.Count > 0)
         {
@@ -150,6 +171,11 @@ public sealed class MainState
         }
         if (SearchActive) SearchResults = host.Controller.Search(SearchQuery);
         LoadPeople();
+        if (shown is not null && Selection is long current && Trash.Any(m => m.Id == current))
+        {
+            var listed = Meetings.Select(m => m.Id).ToHashSet();
+            Select(MeetingList.NeighborAfter(current, shown, shown.Where(i => !listed.Contains(i)).ToHashSet()));
+        }
     }
 
     /// <summary>人物列表（M§60.1）：改名、合併、刪除、新的會議都會變；選的人不在了就清掉</summary>
@@ -172,6 +198,15 @@ public sealed class MainState
         Changed?.Invoke();
     }
 
+    /// <summary>側欄選到「詞彙」（R129.2）：側欄的那一列、設定頁的「打開詞彙表」、DEBUG 的 openglossary；在垃圾桶裡時先出來（搜尋由主視窗清掉）</summary>
+    public void ShowGlossary()
+    {
+        if (ShowTrash) ShowTrash = false;
+        Sidebar = SidebarMode.Glossary;
+        multiSelection.Clear();
+        Changed?.Invoke();
+    }
+
     /// <summary>改名之後選這個名字的人（改成已經有的名字時合併過去，選那個人）</summary>
     public void SelectPersonNamed(string name)
     {
@@ -191,7 +226,10 @@ public sealed class MainState
     public void ReloadDetail(bool forceAudio = false)
     {
         var previous = Detail?.Meeting;
+        var previousNotes = Detail?.Meeting.Notes;
         Detail = Selection is long id ? MeetingDetail.Load(host.Db, id) : null;
+        // 紀錄變了（整理完、改用某一版、編輯）：回到目前的版本（R115.6）
+        if (ViewingNotes is not null && (Detail is null || previous?.Id != Detail.Meeting.Id || previousNotes != Detail.Meeting.Notes)) ViewingNotes = null;
         if (Detail is null)
         {
             host.Player.Unload();
@@ -226,7 +264,7 @@ public sealed class MainState
     public MeetingGrouping EffectiveGrouping => ShowTrash ? MeetingGrouping.None : MeetingList.Effective(Grouping, FolderFilter);
 
     /// <summary>分組後的列表（不分組時一段、標題是空的）</summary>
-    public List<MeetingGroup> Groups => MeetingList.Groups(FilteredMeetings, EffectiveGrouping, Sort, ShowTrash);
+    public List<MeetingGroup> Groups => MeetingList.Groups(FilteredMeetings, EffectiveGrouping, Sort, ShowTrash, FolderName);
 
     /// <summary>「我」的名字（R80）：「有我的待辦的」用；沒有設定「我」是 null</summary>
     public string? MyName => MeetingList.MyName(People);
@@ -234,13 +272,16 @@ public sealed class MainState
     /// <summary>篩選的說明（列表上方那一列）</summary>
     public string FilterSummary => MeetingList.FilterSummary(Filter, People, Templates);
 
-    public FolderRule? RuleFor(string folder) => FolderRules.FirstOrDefault(r => r.Folder == folder);
+    public FolderRule? RuleFor(long folderId) => FolderRules.FirstOrDefault(r => r.FolderId == folderId);
 
-    /// <summary>資料夾表裡的名字（R104、M§78：自己建的空資料夾、會議都移走了的資料夾也在）</summary>
-    public List<string> FolderNames { get; private set; } = [];
+    /// <summary>所有資料夾（R104、M§78：自己建的空資料夾、會議都移走了的資料夾也在；R118：其他地方都記 id，名字問 FolderName）</summary>
+    public List<Folder> FolderList { get; private set; } = [];
 
-    /// <summary>側欄的資料夾和場數：資料夾表、會議的資料夾、自動加入條件三者的聯集，依名稱排序（沒有會議的是 0 場）</summary>
-    public List<(string Name, int Count)> Folders => Organizing.Folders(Meetings, FolderRules, FolderNames);
+    /// <summary>側欄的資料夾和場數：資料夾表裡的每一個，依名稱排序（沒有會議的是 0 場）</summary>
+    public List<(long Id, string Name, int Count)> Folders => Organizing.Folders(Meetings, FolderList);
+
+    /// <summary>資料夾的名字（R118：只用來顯示）；null、找不到是空字串</summary>
+    public string FolderName(long? id) => id is long folderId ? FolderList.FirstOrDefault(f => f.Id == folderId)?.Name ?? "" : "";
 
     public void SetSort(MeetingSort sort)
     {
@@ -265,8 +306,8 @@ public sealed class MainState
         Changed?.Invoke();
     }
 
-    /// <summary>新會議要放進的資料夾：正在看某個資料夾時就放那裡</summary>
-    public string CurrentFolder => ShowTrash ? "" : FolderFilter ?? "";
+    /// <summary>新會議要放進的資料夾：正在看某個資料夾時就放那裡（null 是不放）</summary>
+    public long? CurrentFolder => ShowTrash ? null : FolderFilter;
 
     public MeetingStatus? DetailStatus => Detail is null ? null : host.Controller.Status(Detail);
 
@@ -279,14 +320,22 @@ public sealed class MainState
             multiSelection.Clear();
             clearedMulti = true;
         }
+        // 選了會議：「與我分享」的預覽收起來
+        var clearedShared = id is not null && SelectedShared is not null;
+        if (clearedShared) SelectedShared = null;
+        // 看著詞彙表時點會議：回到會議（R129，同 Mac 的 clickMeetingRow）
+        var leftGlossary = id is not null && Sidebar == SidebarMode.Glossary;
+        if (leftGlossary) Sidebar = SidebarMode.Meetings;
         if (Selection == id)
         {
-            if (clearedMulti) Changed?.Invoke();
+            if (clearedMulti || clearedShared || leftGlossary) Changed?.Invoke();
             return;
         }
         Selection = id;
         ReviewExpanded = false;
         UserNotesExpanded = false;
+        ViewingNotes = null;
+        host.Controller.ReviewFinished.Clear();
         ReloadDetail();
         Changed?.Invoke();
     }
@@ -305,6 +354,17 @@ public sealed class MainState
         }
         multiSelection.Clear();
         Select(ids.Count == 1 ? ids.First() : null);
+    }
+
+    /// <summary>側欄點「與我分享」的一場（R125.5）：右邊換成預覽</summary>
+    public void SelectShared(string id)
+    {
+        Sidebar = SidebarMode.Meetings;
+        multiSelection.Clear();
+        Selection = null;
+        SelectedShared = id;
+        ReloadDetail();
+        Changed?.Invoke();
     }
 
     public void Reveal(long id)
@@ -370,7 +430,7 @@ public sealed class MainState
         Changed?.Invoke();
     }
 
-    public void SetFolder(string? folder)
+    public void SetFolder(long? folder)
     {
         if (FolderFilter != folder) multiSelection.Clear();
         FolderFilter = folder;
@@ -378,7 +438,7 @@ public sealed class MainState
     }
 
     /// <summary>側欄點「所有會議」或資料夾（M§60.2）：回到會議模式、只看那個資料夾，畫面重畫一次</summary>
-    public void ShowMeetings(string? folder)
+    public void ShowMeetings(long? folder)
     {
         if (FolderFilter != folder) multiSelection.Clear();
         Sidebar = SidebarMode.Meetings;
@@ -394,6 +454,7 @@ public sealed class MainState
         if (ShowTrash == trash) return;
         ShowTrash = trash;
         Selection = null;
+        SelectedShared = null;
         multiSelection.Clear();
         ReloadDetail();
         Changed?.Invoke();
@@ -408,5 +469,5 @@ public sealed class MainState
     }
 }
 
-/// <summary>側欄是會議還是人物（M§60.2）</summary>
-public enum SidebarMode { Meetings, People }
+/// <summary>側欄選到的：會議、人物（M§60.2）、詞彙（R129、M§103：下面的列表照舊是會議）</summary>
+public enum SidebarMode { Meetings, People, Glossary }

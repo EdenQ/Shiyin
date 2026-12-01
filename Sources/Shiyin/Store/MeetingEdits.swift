@@ -114,6 +114,8 @@ extension AppDatabase {
             guard var meeting = try Meeting.fetchOne(db, key: id) else { return nil }
             let now = Clock.now()
             let others = plan.pieces.map(\.meetingId).reduce(into: [Int64]()) { if $1 != id && !$0.contains($1) { $0.append($1) } }
+            // 麥克風暫停的標示（design §90.2）：編輯後時間對不上，拿掉
+            for meetingId in [id] + others { try db.execute(sql: "DELETE FROM mic_pauses WHERE meeting_id = ?", arguments: [meetingId]) }
 
             // 快照：第一次編輯才存（§81.3）
             var record = try MeetingEditRecord.fetchOne(db, key: id)
@@ -247,7 +249,7 @@ extension AppDatabase {
 
             // 會議紀錄：舊的存成版本，時間點先移到切口（重新整理之前議題時間軸大致對得上）
             if !plan.keepsWhole(id), let notes = meeting.decodedNotes, let old = meeting.notes {
-                var version = NotesVersion(meetingId: id, notes: old, reason: String(localized: "編輯會議前"))
+                var version = NotesVersion(meetingId: id, notes: old, reason: String(localized: "編輯會議前"), templateId: meeting.notesTemplate)
                 try version.insert(db)
                 let mapped = notes.mappingTimes { plan.snap(id, $0) }
                 meeting.notes = mapped.jsonString()
@@ -265,6 +267,8 @@ extension AppDatabase {
             }
             meeting.durationSeconds = Int(plan.duration.rounded())
             if let audioExtension { meeting.audioFile = "\(id).\(audioExtension)" }
+            // 合併了別場就不再是當初匯入的那份（再匯入時「取代」不碰它，design §99.4）
+            if !others.isEmpty { meeting.sharedId = nil }
             meeting.updatedAt = now
             try meeting.update(db)
             try db.execute(sql: "DELETE FROM speaker_undo WHERE meeting_id = ?", arguments: [id])
@@ -336,7 +340,7 @@ extension AppDatabase {
             }
 
             if let notes = meeting.notes, notes != snapshot.notes {
-                var version = NotesVersion(meetingId: id, notes: notes, reason: String(localized: "還原編輯前"))
+                var version = NotesVersion(meetingId: id, notes: notes, reason: String(localized: "還原編輯前"), templateId: meeting.notesTemplate)
                 try version.insert(db)
             }
             meeting.notes = snapshot.notes

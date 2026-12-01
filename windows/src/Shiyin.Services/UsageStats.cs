@@ -37,12 +37,13 @@ public sealed class UsageStats(string file, AppSettings settings, HttpClient htt
     [
         ("engines", ["breeze", "builtin", "whisperJa", "qwen", "server"]),   // server：企業伺服器轉錄（R52.2）
         ("meetingLanguages", ["zh", "en", "ja"]),
-        ("summarizer", ["claudeCode", "codex", "api", "local", "enterprise"]),
+        ("summarizer", ["claudeCode", "codex", "antigravity", "api", "local", "enterprise"]),   // antigravity：R121.8
         ("review", ["answered", "confirmed", "skipped"]),   // 待確認送出的題數（R41.7、M§31.3）
+        ("shares", ["shared", "imported", "stopped", "linkImported"]),   // 分享會議（R125.10、M§99.4）
         ("errors", ["recording", "transcribe", "diarize", "summarize"]),
         // 整理失敗的種類、當時的整理工具（R47、M§34.5）；summarizeDraftErrors 在 Numbers
         ("summarizeErrors", SummarizeErrorKinds),
-        ("summarizeErrorProviders", ["claudeCode", "codex", "api", "local", "enterprise"]),
+        ("summarizeErrorProviders", ["claudeCode", "codex", "antigravity", "api", "local", "enterprise"]),
         // 「其他」是哪一種（R86、M§61.1）：FailureCause 的鍵
         ("summarizeOther", Enum.GetValues<FailureCause>().Select(c => c.Key()).ToArray()),
     ];
@@ -168,6 +169,7 @@ public sealed class UsageStats(string file, AppSettings settings, HttpClient htt
     {
         LLMProvider.Claude => "claudeCode",
         LLMProvider.Codex => "codex",
+        LLMProvider.Antigravity => "antigravity",
         LLMProvider.OpenAICompatible =>
             OpenAICompatibleApi.Normalized(settings.CompatibleBaseUrl) is { } url && OpenAICompatibleApi.IsLocal(url) ? "local" : "api",
         LLMProvider.Anthropic or LLMProvider.OpenAI or LLMProvider.Gemini => "api",
@@ -183,7 +185,7 @@ public sealed class UsageStats(string file, AppSettings settings, HttpClient htt
         LLMException { Kind: LLMErrorKind.MissingKey } => "missingKey",
         LLMException { Kind: LLMErrorKind.NotConfigured } => "notConfigured",
         LLMException { Kind: LLMErrorKind.Rejected } => "keyRejected",
-        LLMException { Kind: LLMErrorKind.Limited } => "limited",
+        LLMException { Kind: LLMErrorKind.Limited or LLMErrorKind.Quota } => "limited",
         LLMException { Kind: LLMErrorKind.Unreachable } => "unreachable",
         LLMException { Kind: LLMErrorKind.BadOutput or LLMErrorKind.BadAnswer } => "badOutput",
         TimeoutException => "timeout",
@@ -202,6 +204,9 @@ public sealed class UsageStats(string file, AppSettings settings, HttpClient htt
         if (answered + confirmed + skipped <= 0) return;
         Add(c => { c.Add("review", "answered", answered); c.Add("review", "confirmed", confirmed); c.Add("review", "skipped", skipped); });
     }
+
+    /// <summary>分享會議（R125.10）：shared、imported、stopped、linkImported；不記標題、信箱、人數</summary>
+    public void ShareEvent(string key) => Add(c => c.Add("shares", key, 1));
 
     public void Failed(Failure kind) => Add(c => c.Add("errors", kind.ToString().ToLowerInvariant(), 1));
 
