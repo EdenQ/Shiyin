@@ -541,7 +541,7 @@ CREATE INDEX speaker_tags_meeting ON speaker_tags(meeting_id);
   - 報錯，因為不會查表：三元運算一邊是變數、`"…".uppercased()` 這類字串方法、`as String`、`+` 串接（中間夾註解也一樣）、`??`、`verbatim:`、`String(format:`、`ui(zh:`／`text(zh:`、陣列字典裡的字串、`// l10n-skip` 的行、不在任何呼叫裡的字串。
   - 報錯，但其實會查表（保守，用白名單或改寫）：參數型別是 `LocalizedStringKey` 的自訂 View（例如 `CustomLookup("…")`；確認參數型別後可以把名稱加進 `LOOKUP_CALLS`，不要只看名字像就加）、多一層括號 `Text(("…"))`、`LocalizedStringKey(stringLiteral:)`、`String(localized: "鍵", defaultValue: "…")` 的 `defaultValue`（編譯器抽的是鍵的位置）、條件裡有 `?`（`x?.y ? "a" : "b"`）。
   - 白名單 `fork/brand-allow.txt`：`<路徑> | <字串常值的全文>`，太長時寫開頭加「…」；比對的是那一個字串，不是整行。用不到的條目也報錯，原始碼改了要一起刪。
-- 怎麼確定掃描器沒有放過不查表的字串：Swift 編譯器的 `-emit-localized-strings` 會寫出每個檔真正進翻譯表的字串和**位置**（行、欄，欄是 UTF-8 位元組）。`brand.py crosscheck <stringsdata 資料夾>` 逐個核對：掃描器放行的品牌字串，編譯器在同一個位置一定要抽得到，否則失敗；編譯器抽到、掃描器報錯的列成「保守」。產生 stringsdata：`swift build -c debug --arch arm64 --disable-keychain --scratch-path <別的資料夾> --target Shiyin -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc <資料夾>`（2026-11-18 對整個 repo：品牌字串 105 個、放行 83 個，不一致 0、保守 0）。`brand-test.py` 也對一個小的 probe 檔跑同樣的核對。
+- 怎麼確定掃描器沒有放過不查表的字串：Swift 編譯器的 `-emit-localized-strings` 會寫出每個檔真正進翻譯表的字串和**位置**（行、欄，欄是 UTF-8 位元組）。`brand.py crosscheck <stringsdata 資料夾>` 逐個核對：掃描器放行的品牌字串，編譯器在同一個位置一定要抽得到，否則失敗；例外只有屬性包裝的初值（`@State private var x = "…"`）：編譯器記在屬性包裝 `@` 的那一欄，同一行、那一欄正好是這一行的 `@`、而且 `@` 和字串之間是同一個宣告（`var … =`）時才算抽到，不放寬成整檔有同一個鍵就算（REV-UP55 P3-1）；編譯器抽到、掃描器報錯的列成「保守」。產生 stringsdata：`swift build -c debug --arch arm64 --disable-keychain --scratch-path <別的資料夾> --target Shiyin -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc <資料夾>`（2026-11-18 對整個 repo：品牌字串 105 個、放行 83 個，不一致 0、保守 0）。`brand-test.py` 也對一個小的 probe 檔跑同樣的核對。
 - 為什麼建置時用掃描器、不直接用編譯器的 stringsdata（DF7）：stringsdata 要在編譯時加旗標，等於改上游 `build-app.sh` 的 `swift build` 那一行（加旗標也會讓整個模組重編），或每次建置另外多編一次整個 Shiyin 模組（約 50 秒）；`check-sources` 也就不能在沒有編譯的情況下快速跑。掃描器只放行兩種能證明的寫法，其他保守報錯，誤報可以用白名單處理，不會默默漏掉；它的正確性改由 `crosscheck`（合併上游後、改掃描器時）和測試裡的編譯器核對來保證。
 - 上游新增不查表的品牌字時，建置失敗，看那一處是要加接點、還是列白名單。
 
@@ -1017,6 +1017,11 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
          - 任何不是重新轉錄自己的重新學、經過 `remembersVoice` 的取名都算：改名小視窗、套用建議、仍要存、只改名、F2 標記、合併說話者後的重新學。
          - `willStore` 在同一筆學習交易裡，先把 `ma_retranscribe_pending` 的 `payload` 裡這個編號的沿用項目拿掉（`ForkRetranscribe.supersede`），再判斷要不要存聲紋（「只改名」照樣回 false 不存）。F2 標記說話者可能併在一起而不存的路徑，也一樣先拿掉。
          - 交易回滾的話，失效也一起回滾。同批其他沒被使用者動過的項目照常重試；之後 `after`、啟動時 `retryAll` 都不會再學這一位。
+     - **保留 R130.2 的「不學」**（5.5.1，REV-UP55 P2-1）：上游 `saveTranscript` 把舊說話者的 `learn_voice` 跟著名字帶過去，但 `learnVoiceprint` 的 `learn` 預設 true，UPDATE 會把 0 寫回 1 再存聲紋。所以自動重學：
+       - 學之前比的欄位多一個 `learnVoice`：是 false（改名時沒勾「用這段聲音認得他」、人物頁按了「不要用這場的聲音認他」）就跳過，不學、不改旗標；`after` 的 log 另外記 `opted out` 幾位。是 true 才呼叫，`learn: true` 明寫。
+       - 比過之後、學的交易之前，使用者可能剛好關掉。學的交易裡 UPDATE 已經先把旗標寫成 1，事後讀不到原本的值，所以寫入連線上放一個暫存觸發器（`CREATE TEMP TRIGGER … BEFORE UPDATE OF learn_voice ON speakers`），把被覆寫前的 `learn_voice` 記進暫存表 `temp.ma_learn_before`（每位一列，每次 UPDATE 換掉）。`willStore` 在重學（有預期名字）時讀這一列：不是 1（或讀不到）就丟 `Stale`，整筆學習回滾，旗標維持 0、不存聲紋。
+       - 暫存表、觸發器只在寫入連線、不寫進資料庫檔（不是 migration，不影響降版），`after` 每次開頭 `IF NOT EXISTS` 建；其他取名的路徑也會觸發記錄，但只有重學會讀。
+       - 使用者之後重新勾選（`learn_voice` 回 1）再重新轉錄，照常學。啟動時重試舊的 pending 也走同一個 `after`，一樣跳過。
   3. 一筆交易：存對不上的舊名字建議（見下），刪掉 `ma_retranscribe_pending`。
 - 任何一步失敗，pending 還在，下次整個重做：
   - 第 1 步已經刪掉的是對不上的舊聲紋，本來就要刪；
@@ -1206,6 +1211,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 
 - `brand.json` 的 `phrases`：「還沒有拾音：%@」（繁中、簡中）、「Don't have Shiyin yet? %@」「 Don't have Shiyin? %@」（英文）換成空字串。
 - 格式碼檢查（§F7.2 `checked`）原本要求換前換後的格式碼一樣；拿掉型的 phrase 標 `"dropsFormat": true` 時，換後可以少掉那幾個格式碼（多的引數 `String(format:)` 不用）。沒標的照舊嚴格。
+  - 少掉的只能是**實際命中的那幾個 phrase** 自己拿掉的格式碼：每個命中的 phrase 算 `from` 減 `to` 的格式碼差額（Counter），乘上命中次數加總，換後少掉的每一種都不能超過這個額度；句子裡其他的插值（例如「寄給 %@。還沒有拾音：%@」的收件人）少了就失敗（REV-UP55 P3-2）。
 - `EmailDraft.body` 那句是長句的後半，拿掉後句尾是「。」／「.」。`ShareMailText.body` 那句是單獨一段，上游在前面接 `"\n\n"`：改寫那 1 行為 `Brand.paragraph(String(localized: …))`（`Fork/Upstream55/ForkUpstream55.swift` 的 extension；空字串時連空行都不加），內文最後不會多出空行（1 行接點）。
 - `required` 檢查原本看「換完有沒有 `to`」，拿掉型的 phrase 看不出來：這幾條另外列 `absent`（換完不能再出現的字，例如「還沒有會議助手」「雲端即將推出」），上游改了句子、對不到就建置失敗（`brand-test.py` 有改壞句子的案例）。
 
@@ -1223,6 +1229,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 ### F15.8 改名防呆和「用這段聲音認得他」
 
 - 見 §F12 的 5.5.1 段。
+- 重新轉錄後的自動重學保留 R130.2 的不學選擇：`learn_voice` 是 0 的不學、不改回 1（§F12.9 第 2 步，REV-UP55 P2-1）。
 
 ### F15.9 版本、說明
 
@@ -1233,7 +1240,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 
 - 授權：`git merge-base HEAD refs/upstream-tags/v5.5.0` 是 `c7b8874d`、`git merge-base --is-ancestor 8a677542 HEAD` 失敗、`LICENSE` 是 MIT。
 - `check.sh` 完整模式、`isolation-check`、`hotkey-id-check`、`check-fork-migrations`、`brand.py check-sources`／`crosscheck`、`brand-test.py`、`l10n.py check`；上游三份 docs 跟 `v5.5.0` 沒有差異。
-- DEBUG 版（測試 bundle id、暫存 `SHIYIN_HOME`）：雙聲道 `record-sim` 中 `hotkey mic` 兩次（WAV 那段左聲道 0、`mic_pauses` 一筆、即時逐字稿照樣有字）、`hotkey screenshot`、`hotkey subtitle`；F2 匯出、匯入封包的標記；F12 擋下後 `learnVoice: false`；用 `muteHotKey=false` 的暫存設定網域啟動看 `micHotKey`；舊資料庫複本升級（v17～v24 後 fork 的表照舊）；`defaults read` 前後比對。
+- DEBUG 版（測試 bundle id、暫存 `SHIYIN_HOME`）：雙聲道 `record-sim` 中 `hotkey mic` 兩次（WAV 那段左聲道 0、`mic_pauses` 一筆、即時逐字稿照樣有字）、`hotkey screenshot`、`hotkey subtitle`；F2 匯出、匯入封包的標記；F12 擋下後 `learnVoice: false`；重新轉錄後自動重學保留 `learn_voice=0`（#16：manual／suggestion 不學、學之前剛好關掉、舊 pending 重試、重新勾選後照常學）；用 `muteHotKey=false` 的暫存設定網域啟動看 `micHotKey`；舊資料庫複本升級（v17～v24 後 fork 的表照舊）；`defaults read` 前後比對。
 
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
 
