@@ -424,45 +424,10 @@ CREATE INDEX speaker_tags_meeting ON speaker_tags(meeting_id);
 - 端到端：多人真人錄音用模擬錄音（`record-sim`），在某人單獨講話時用 `tagspeaker now`、`tagspeaker line` 標記 → 停止 → 轉錄完那些說話者改成標的名字；重新轉錄後名字還在。
 - 畫面：在真的畫面上用 AX 按過「正在說話」的名字、＋ 的輸入框和「加入」、一行的選單（名單、其他名字…的「標記」、清除標記）、錄完的提示「查看」、逐字稿的「套用到…」「刪除標記」。英文介面看過。
 
-## F3. 錄音中靜音麥克風（F3，DF3）
+## F3. 錄音中靜音麥克風（F3，DF3；5.5.1 退場，DF18）
 
-錄音來源是「麥克風＋電腦聲音」（`source == "both"`）時，錄音中可以讓麥克風那一聲道變成無聲，電腦聲音照常錄。
-
-### F3.1 寫檔（`RecordingWriter`）
-
-- `setMuted(channel, Bool)`。`append`：靜音的聲道放進 `pending` 的是同樣長度的 0，`acceptedFrames` 照算，所以兩個聲道照樣對齊（§5.2 的補靜音規則不用改），錄音秒數不受影響。
-- `levels`、`silentSeconds`、`recent`（每 100 毫秒的音量）照真的聲音算：忘了打開的提醒（§F3.2）要知道現場有沒有人在說話。檔案、即時轉錄、語言偵測拿到的都是 0。
-- 即時轉錄的單聲道混音：麥克風靜音時只用電腦聲音那一聲道（不跟 0 平均，音量才不會小一半）。
-- 正式轉錄、說話者辨識、壓縮、匯出都讀檔案，不用改：那段麥克風本來就是 0。
-
-### F3.2 `Recorder`
-
-- `micMuted`（畫面觀察）、`setMicMuted(_:)`、`toggleMicMute()`：只有 `source == "both"`、錄音中才有作用。`begin` 時設回 false；`pause`、`resume` 不動它。
-- 收音提醒（§26.1）：`micMuted` 時 `checkLevels` 不判斷，正在顯示的收音提示收掉；打開麥克風時 `noisySeconds`、`quietSeconds` 歸零（30 秒的音量紀錄照留，是真的聲音）。
-- 忘了停止錄音（§35）：不改。即時逐字稿在跑時只聽得到電腦聲音；沒在跑時 `soundsLikeSpeech` 看的是真的聲音，現場有人說話也算有人在（R48.4 寧可晚停）。
-- 忘了打開的提醒（`muteHint`，F3.4）：靜音中、沒暫停時每秒記一筆（`soundsLikeSpeech` 拆成看單一聲道）：麥克風像說話、電腦聲音像說話。最近 20 秒裡麥克風像說話 ≥ 10 秒、電腦聲音 ≤ 2 秒就顯示。「知道了」（`dismissMuteHint`）這次靜音不再顯示；再按一次靜音時紀錄清掉、重新算。打開麥克風就收掉。第一次顯示時呼叫 `onMuteHint`，AppModel 照收音提醒的規則送通知（主視窗不在最前面、同一場最多一次，kind `muted`）。
-
-### F3.3 介面
-
-- 錄音畫面（§5.4）上方：麥克風的圖示換成按鈕（`mic.fill`／靜音時紅色的 `mic.slash.fill`），靜音時音量條變淡（透明度 0.35）、後面寫「麥克風已靜音」。滑鼠提示「靜音麥克風（⇧⌘M）：現場的聲音不錄，電腦聲音照常錄」／「打開麥克風（⇧⌘M）」。只錄麥克風時圖示照舊不能按。
-- 提示列（跟收音提醒同一區、同樣式）：「麥克風靜音中，現場好像有人在說話。要錄進去的話，打開麥克風。」[打開麥克風]（`borderedProminent`）[知道了]。
-- 選單列（§31.5 的錄音區）：麥克風音量條上面一列「靜音麥克風」／「打開麥克風」按鈕，靜音時寫「麥克風已靜音」；同一句提示和兩顆按鈕。圖示（`menuBarSymbol`）：有提示時照舊是警示的樣子，否則靜音時是 `mic.slash.circle.fill`。
-- 「檔案」選單：「麥克風靜音」／「打開麥克風」（⇧⌘M），不是 `both` 的錄音時不能按。
-- 全域快捷鍵 ⌃⌥⌘M（`GlobalHotKey` 第 3 組）：跟標記重點一樣只在錄音中註冊，而且只在 `both` 的錄音（`onStarted` 時看 `AppSettings.muteHotKey`），停止時取消註冊（開始、停止都由 `ForkMute.install` 包住 `recorder.onStarted`、`onFinished` 做，§F0.7）。按了切換，靜音播「Bottle」、打開播「Pop」（標記重點是「Tink」），人在 Teams 裡也知道按到了。
-- 設定「錄音與轉錄 → 提醒與快捷鍵」多一個開關：「錄音中按 ⌃⌥⌘M 靜音或打開麥克風（麥克風＋電腦聲音的錄音）」，`muteHotKey`，預設開。
-
-### F3.4 DEBUG
-
-- `micmute on|off|toggle`：等於按錄音畫面的麥克風圖示；`micmute dismiss`：提示列的「知道了」。
-- `hotkey mute`：模擬按下 ⌃⌥⌘M（上游 `hotkey` 的子指令，由 `ForkDebug.intercept` 先接，§F0.7）。
-- `state` 的 `recorder.micMuted`、`recorder.muteHint`、`recorder.muteCheck`（最近 20 秒麥克風、電腦聲音像說話的秒數）；`hotkey.muteRegistered`。
-
-### F3.5 驗證
-
-- 模擬錄音（`record-sim <檔案> 1 1`，兩個聲道是同一個檔）：`python3 scripts/fork/f3-mute-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾>` 用一直有聲音的測試音錄一段、`micmute on`、快捷鍵解除再靜音、`off`，依這次錄音的會議（`recorder.meetingId`）的 `audio_file` 讀檔（等轉錄後壓成 M4A，用 afconvert 解碼），檢查兩個聲道、靜音那段麥克風是 0、電腦聲音照常、沒靜音的區間兩個聲道都有聲音。不要掃 `audio/` 下所有的檔：同一個 home 裡別的測試放的靜音 WAV 會被當成錄音。舊的做法是停止後用 numpy 讀 WAV：靜音那段左聲道全是 0、右聲道照常，檔案長度等於錄音秒數；即時逐字稿在靜音那段照樣有字（電腦聲音那一聲道）。
-- 提醒：模擬錄音的兩個聲道一樣，電腦聲音一直有聲音，不會提示；用 `recordstall <秒數> 1` 讓電腦聲音停一段（停的部分補 0），靜音中 20 秒左右出現提示、`micmute dismiss` 收掉、再靜音一次又會出現。
-- 收音提醒在靜音時不出現；快捷鍵只在 `both` 的錄音中註冊。
-- 畫面：`windowshot` 看錄音畫面、選單列的靜音狀態和提示列。真的畫面上按圖示、真的按 ⌃⌥⌘M 待使用者。
+- 4.7.x～5.1.2 的做法（`Fork/Mute/`、`RecordingWriter.setMuted`、`ForkMute.hotKeyID`、`muteHotKey`、DEBUG `micmute`、`f3-mute-check.py`）在 5.5.1 整個拿掉，改用上游的暫停麥克風（上游 design §90、R116）；舊的設計見 git 歷史（`5271543`）。
+- 留下來的 fork 行為只有 §F15.2（暫停時即時轉錄的混音只用電腦聲音）和 §F15.1 的設定搬移。
 
 ## F4. 紀錄條列頁的閱讀與複製（F4，DF4）
 
@@ -517,6 +482,10 @@ CREATE INDEX speaker_tags_meeting ON speaker_tags(meeting_id);
 - 收合狀態：`AppModel.notesCollapsedTopics: Set<Int>?`（nil＝用預設：議題 > 5 個全部收合，否則全部展開）。換會議（`selection` 的 `didSet`）設回 nil；切到逐字稿、提問分頁再回來不會丟。段落標題列右邊「全部展開」「全部收合」。有就地回答展開在某個議題的重點下時，那個議題強制展開（不然卡片被藏起來）。
 - 議題膠囊（議題 > 5 個）：編輯列下面一列 `ScrollView(.horizontal)`，每個議題一個膠囊（色點、標題、有好幾段時「×N」），目前議題外框青瓷綠；點了展開並捲到那個議題。
 - 文字大小（R59）：條目、時間點、議題標題跟著放大；複製按鈕、膠囊、「全部展開」不跟著（同編輯列）。
+- 5.5.1（F15.7）：上游 R127 把條列改成卡片、時間點靠右的灰色欄（`TimeColumn`）、正在播放的那一條有淡底（`PlayingRowBackground`）；fork 保留 F4 的排版，只帶入：
+  - `NoteRow` 照上游 R127.3：點這條的時間點播放時（`model.player.anchor == ref.anchor`）整列淡底、時間點變強調色，直到點了別的時間點、在播放條上換位置或換會議；時間點的播放用上游帶 `anchor` 的版本。
+  - R127.4、R128.6「青瓷綠只給狀態」：時間點平常 `.tertiary`、滑過 `.secondary`（原本滑過是青瓷綠，F4.2 改寫），正在播放的才是青瓷綠；決議的色條、✓ 照舊（是段落的識別色，不是按鈕）；「加到提醒事項」照上游改灰色。
+  - 上游元件改了的地方（`TimeButton`、`NotesSection`、`ActionItemsTable`、`TopicBand`、`AutoSpeakerName`）逐一比對 fork 的複本，功能性的改動（新參數、選單改成自己畫的、就地編輯）帶進複本，樣式依上面的取捨。
 
 ### F4.5 DEBUG
 
@@ -782,6 +751,8 @@ CREATE INDEX speaker_tags_meeting ON speaker_tags(meeting_id);
 
 - 換會議時清掉還沒回答的防呆：放進既有的 `ForkAppState.selectionChanged()`（上游那一行不變）。
 - 資料庫只用 fork 自己的表（§F12.4），不改上游的表、不改上游函式的簽章。
+
+- 5.5.1（F15.8）：上游 `AppModel.renameSpeaker(_:to:source:learnVoice:)` 多了「用這段聲音認得他」（R130）。開頭的防呆接點把 `learnVoice` 一起傳給 `ForkVoiceGuard.holds`，擋下的項目記住它；使用者回答後照原本的選擇再呼叫（「只改名」一律 `learnVoice: false`，對上游就是 R130.2 的不學）。改寫既有的 1 行接點，行數不變。
 
 ### F12.2 分數（`ForkVoiceScores`，DF12）
 
@@ -1191,6 +1162,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 - `ForkMute.hotKeyID` 改成 `0x4D41_0001`（「MA」＋序號）。fork 之後新的快捷鍵都用 `0x4D41_xxxx`，上游照它自己的小數字往上加，不會撞。
 - 靜態檢查 `scripts/fork/hotkey-id-check.py`：讀上游 `GlobalHotKey.swift` 的 `static let …ID: UInt32 = N` 和 `Sources/Shiyin/Fork/**` 的 `hotKeyID: UInt32 = N`，fork 的 ID 不能跟上游的重複、也不能在 `0x4D41_0000` 區段外；有問題 exit 1。check.sh 的 I1（接點隔離）一起跑。
 - 驗證：DEBUG 版錄音中（`both`）`shiyinctl hotkey` 分別模擬 ⌃⌥⌘M、⌃⌥⌘S，靜音切換、畫面多一張，互不影響。
+- 5.5.1（F15.3）：同一組按鍵註冊兩次時（不同 ID），`RegisterEventHotKey` 對後一組回錯誤，那組沒有作用。上游 5.5 的 ⌃⌥⌘M（暫停麥克風）跟 F3 的就是這樣。檢查多比按鍵組合：上游的 `register(Self.xxxID, key: kVK_ANSI_X)` 跟 fork 檔裡 `register(…, key: kVK_ANSI_X)`（修飾鍵都是 ⌃⌥⌘）不能重複。F3 退場後 fork 沒有自己的快捷鍵，檢查照跑（沒有 fork 的不算錯）。
 
 ### F14.2 錄音畫面、錄音島
 
@@ -1202,6 +1174,62 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 - `check.sh` 完整模式（含 #1 建置、#2 migration、#3 品牌逐鍵比對 5.0.5、#5～#10、#14～#16、#11、#12）；`brand.py crosscheck`；`git diff refs/upstream-tags/v5.1.1 -- docs/requirements.md docs/design.md docs/tasks.md` 沒有差異。
 - DEBUG 版錄音中一起用：截圖（`screenshot` 類的 DEBUG 指令或 `hotkey`）、定時停止、靜音、標記說話者；`state` 在錄音島開著時可以用。
 - 使用者在電腦前：錄音島變擠後的樣子、截圖權限的系統詢問、匯出帶畫面（tasks UP51）。
+
+## F15. 合併上游 5.5.0（F15，DF18、DF19）
+
+照 `docs/fork/upstream-sync.md` §2.3：上游 2026-11-15 起又重寫了一次歷史（內容只差文件 4 行），用舊的 `edbd063`（重寫前的 v5.1.1，fork 已經合過）當 `--merge-base` 做 `merge-tree`，`commit-tree -p <fork> -p c7b8874d` 接回新的歷史。只合到 `v5.5.0`（MIT 的最後一版）；`8a677542`（改成 AGPL）以後的都不帶。
+
+順序：文件 → F3 退場（在 5.1.2 的程式上先拿掉，可以單獨編譯，合併的衝突少 10 塊）→ 合併 → 修正 → 版本。
+
+### F15.1 F3 退場（DF18）
+
+- 刪 `Sources/Shiyin/Fork/Mute/`、`scripts/fork/f3-mute-check.py`；上游檔裡 F3 的接點全部拿掉（RecordingIsland、ShiyinApp、Recorder、RecordingWriter、GlobalHotKey（`register`／`unregister` 改回 private、handler 那行）、AppModel（選單列圖示、`mainWindowInFront` 改回 private）、IslandView、MenuBar、RecordingView），共 29 行。`ForkStartup`、`ForkDebug`（`hotkey mute`）、check.sh（F3 那項）跟著改。
+- 設定搬移（`ForkStartup.install`，不加接點）：`muteHotKey` 是 false、而且還沒搬過（fork 自己的鍵 `maMuteHotKeyMigrated`）時，把上游的 `micHotKey` 設成 false；搬完記下，之後使用者在上游的設定打開就照上游。`muteHotKey` 本身留著不刪（降回 5.1.2 時照舊）。
+
+### F15.2 暫停時即時轉錄的混音（DF18）
+
+- 上游 §90：暫停時麥克風那一聲道寫 0，即時轉錄的混音照舊兩聲道平均，電腦聲音只剩一半大。
+- `RecordingWriter` 寫檔後混音前 2 行接點：讀上游的 `micMuted`（同一把鎖），暫停中、兩聲道時 `onMix?(frames[1])`。檔案、正式轉錄不變。
+- 驗證：雙聲道 `record-sim`，暫停中即時逐字稿照樣有字。
+
+### F15.3 快捷鍵按鍵組合檢查
+
+- 見 §F14.1 的 5.5.1 段。
+
+### F15.4 藏起雲端（DF19）
+
+- `AccountChooser.visibleRows`（引導、設定的帳號頁、舊用戶的彈窗共用）：上游那行後面 1 行接點把 `.cloud` 拿掉（`ForkCloud.hidden`，固定 true）。
+- 帳號彈窗（R136.4）：`ForkStartup.install` 把上游的 `accountPromptShown`、`accountPromptCloud` 設成 true（只在沒設過時），`AppModel` 判斷時就當已經看過；上游以後把雲端打開（`CloudService.released`）時也不會再跳。合併上游新版時要看這兩個鍵的判斷有沒有改。
+- 字串：引導、彈窗裡「拾音雲端即將推出」的說法用 `brand.json` 的 `phrases` 拿掉（中、簡、英）。其他「拾音雲端」的字串只在登入雲端後出現（藏起來之後到不了），`keep` 保留上游的名稱「拾音雲端」「Shiyin Cloud」，不換成「會議助手雲端」（會議助手沒有雲端，不能寫成自己的服務）。`AccountViews` 那句沒查翻譯表的 accessibilityHint 在藏起來的那一格裡，列進 `brand-allow.txt`。
+
+### F15.5 分享、郵件文字裡的官網
+
+- `brand.json` 的 `phrases`：「還沒有拾音：%@」（繁中、簡中）、「Don't have Shiyin yet? %@」「 Don't have Shiyin? %@」（英文）換成空字串。
+- 格式碼檢查（§F7.2 `checked`）原本要求換前換後的格式碼一樣；拿掉型的 phrase 標 `"dropsFormat": true` 時，換後可以少掉那幾個格式碼（多的引數 `String(format:)` 不用）。沒標的照舊嚴格。
+- `EmailDraft.body` 那句是長句的後半，拿掉後句尾是「。」／「.」。`ShareMailText.body` 那句是單獨一段，上游在前面接 `"\n\n"`：改寫那 1 行為 `ForkBrand.paragraph(String(localized: …))`（空字串時連空行都不加），內文最後不會多出空行（1 行接點）。
+
+### F15.6 分享的封包帶標記
+
+- 見 §F-DB.3（`exportBundle(meetingId:)` 2 行，`export` 那 1 行拿掉）。
+
+### F15.7 紀錄條列頁
+
+- 見 §F4.4 的 5.5.1 段。
+
+### F15.8 改名防呆和「用這段聲音認得他」
+
+- 見 §F12 的 5.5.1 段。
+
+### F15.9 版本、說明
+
+- Info.plist 5.5.1／37。Release 說明的「- 基於上游 拾音 5.5.0」後面再一行「- 基於上游 5.5.0（MIT 授權），不含上游 5.5.1 之後的改動」（英文「- Based on upstream 5.5.0 (MIT); upstream changes from 5.5.1 on are not included」）：開頭符合 `releaseNotes.appDrop`，`release-notes.py app` 一起拿掉，不用改程式。
+- README 中英補 5.2～5.5 的功能（F13.5 的限制：不寫官網、雲端、Ko-fi、Windows）。
+
+### F15.10 驗證
+
+- 授權：`git merge-base HEAD refs/upstream-tags/v5.5.0` 是 `c7b8874d`、`git merge-base --is-ancestor 8a677542 HEAD` 失敗、`LICENSE` 是 MIT。
+- `check.sh` 完整模式、`isolation-check`、`hotkey-id-check`、`check-fork-migrations`、`brand.py check-sources`／`crosscheck`、`brand-test.py`、`l10n.py check`；上游三份 docs 跟 `v5.5.0` 沒有差異。
+- DEBUG 版（測試 bundle id、暫存 `SHIYIN_HOME`）：雙聲道 `record-sim` 中 `hotkey mic` 兩次（WAV 那段左聲道 0、`mic_pauses` 一筆、即時逐字稿照樣有字）、`hotkey screenshot`、`hotkey subtitle`；F2 匯出、匯入封包的標記；F12 擋下後 `learnVoice: false`；用 `muteHotKey=false` 的暫存設定網域啟動看 `micHotKey`；舊資料庫複本升級（v17～v24 後 fork 的表照舊）；`defaults read` 前後比對。
 
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
 
@@ -1245,11 +1273,18 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
   - 刪會議由外鍵 CASCADE。
   - 前一版以為「編輯會議一定改變說話者的聲紋雜湊」，所以不處理；實際上裁切、分割可能完全不變，已修正。
 
+- **上游 5.2～5.5**（5.5.1 檢查，§F15）：
+  - v17（範本記錄）、v19（轉錄排隊順序）、v20（詞彙群組）、v21、v22（分享）、v23（`speakers.learn_voice`）、v24（`mic_pauses`）、v18（資料夾 id）都註冊在 `ForkMigrations.register` 之前（§F-DB.1）。
+  - 編輯會議（`MeetingEdits`）、分割會刪掉那場的 `mic_pauses`（上游 §90.2）；fork 的 `speaker_tags`、`ma_meeting_edit_tags` 照上面同一組入口，不受影響。
+  - 透過企業伺服器分享（R125，`Shares.sharePackage`）打包時用 `exportBundle(meetingId:)`，從連結匯入（R135）走 `MeetingPackage.importPackage`：標記的匯出改在 `exportBundle(meetingId:)` 帶入（§F-DB.3），匯入原本的接點就有。
+  - v18 把資料夾改用 id（會改共用設定裡側欄的資料夾鍵）；fork 沒有記資料夾名稱，不用處理。
+  - v23 的 `learn_voice`：重新轉錄、重新辨識時上游照名字沿用「不學」（R130.2），跟 F12.15 的名字跟著聲音在同一段存檔裡；F12.15 先決定名字，上游再照名字決定學不學。
+
 ### F-DB.3 封包帶標記（F2.8，2026-11-18 使用者決定）
 
 - 匯出：封包裡多一個 fork 自己的檔 `ma-speaker-tags.json`：`[{start, end, name, kind}]`（時間是錄音檔的秒數，同 `speaker_tags`）；沒有標記時不寫這個檔，封包跟上游的一樣。封包的格式版本（`manifest.json`）、`meeting.json` 都不變：上游的拾音匯入時只讀它認得的檔，會略過這個檔、照常匯入。
   - 原本（0c）寫的是在 `meeting.json` 加 `maSpeakerTags` 鍵；實作改成另外的檔：不用改上游的 `MeetingJSON` 結構，接點少一個，上游以後改 `meeting.json` 也不會跟 fork 衝突。
-  - 接點：`ExportBundle` 多一個 `speakerTags`（Exporters 1 行）；`AppModel.export` 的 `.package` 前由 `ForkSpeakerTags.attach` 帶入（1 行）；`MeetingPackage.export` 壓縮前 `writePackage`、`importPackage` 加完標記重點後 `readPackage`（各 1 行）。
+  - 接點：`ExportBundle` 多一個 `speakerTags`（Exporters 1 行）；`ForkSpeakerTags.attach` 在 `AppModel.exportBundle(meetingId:)` 包住建出來的 `ExportBundle`（5.5.1 起，2 行；原本在 `export` 的 `.package` 前 1 行，上游的分享不經過那裡，F15.6）；`MeetingPackage.export` 壓縮前 `writePackage`、`importPackage` 加完標記重點後 `readPackage`（各 1 行）。
 - 匯入：有這個檔就把標記加進新會議（`kind` 只收 `line`、`now`；時間不合理、名字空白的略過，讀不出來整個略過，不讓匯入失敗：封包可能來自別人）。沒有（舊封包、上游拾音匯出的）照常匯入、沒有標記。標記不重新套用到說話者（封包裡的說話者名字已經是套用後的結果）；之後重新轉錄、重新辨識說話者時照 F2.7、F2.10 再對一次。
 - 驗證（5.0.1，DEBUG 版暫存 SHIYIN_HOME）：帶 5 個標記的會議 `export package` → `import`，新會議的標記跟原本逐條相同；沒有標記的會議匯出的封包裡沒有 `ma-speaker-tags.json`、匯入成功、0 個標記。上游 5.0 的匯入程式只讀 `manifest.json`、`meeting.json`、`transcript.json`、`documents.json` 和錄音，不會讀到 fork 的檔（看程式碼確認，沒有另外建上游的 app 測）。
 
@@ -1269,11 +1304,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 | §44 本地 MCP | 給 AI 工具的英文訊息、`serverInfo` 照上游寫 Shiyin，不換品牌（F7.3）；設定頁和錯誤訊息這些查翻譯表的文字建置時換成會議助手 |
 | §49、§50（R73、R74） | 4.7.6 帶入上游 4.8.1 的寫法（F6）。§49.2、R73.6、R74.6 的 Windows 部分 fork 不做 |
 | §50.2 重新連接在背景 | fork 補的同步規則（DF5）：音源上會被兩個執行緒碰到的值都用 `LockedValue`（`NSLock`，每次讀寫只短暫拿鎖）存。`MicrophoneInput.deviceUID`：換麥克風時主執行緒寫、`deviceQueue` 上的 `start()` 讀；`current`（正在收音的裝置）：`start()` 在背景寫、主執行緒更新畫面時讀。`MicrophoneSource`、`FileSource` 一樣。不用 `deviceQueue.sync` 包住換麥克風：那會等整個重新連接做完，畫面又卡住（R74.4）。`start()` 一開始讀一次 UID 當這次的快照，中途換了就由 `restartAgain` 再做一次。`LockedValue` 的類別在 `Fork/DF5/LockedValue.swift`，用到的地方留在上游的 AudioSources、標 `MA-FORK(DF5)`。驗證：`LockedValue` 原樣放進不碰硬體的 ThreadSanitizer 小程式（`scripts/fork/tsan-lockedvalue/run.sh`），背景一直 `start()`、主執行緒一直換 UID、讀 current，沒有資料競態；改回普通屬性時 TSan 報告競態。上游的同一段沒有加鎖（上游仍有這個競態），上游哪天自己加鎖時刪掉 fork 的 |
-| 上游 5.0 的錄音島（R81、§57） | 靜音中（F3.7）：收起時紅點換成劃掉的麥克風（有提醒時琥珀色）；滑過去在音量下面寫「麥克風靜音中」加「打開麥克風」；靜音中好像有人說話的提醒（F3.4）跟錄音畫面的提示列一樣出現在島上，順序同提示列（沒人說話 → 靜音中好像有人說話 → 藍牙 → 收音）。`Fork/Mute/ForkIslandMute.swift` |
 | 上游 5.0 的錄音島放在哪個螢幕（R81.1、§57.1） | 上游用 `NSScreen.main`（目前在用的螢幕）；fork 預設固定在內建螢幕，設定可以改回上游的行為或選主視窗所在的螢幕（F11、§F11、DF11）。上游 `place` 其他的算法（瀏海、位置、動畫）不變，只換「哪個螢幕」 |
-| 上游 5.0 的收音檢查（R75、§51.1） | 靜音中不做麥克風的提醒（F3.5），但上游新的「錄不到電腦聲音」（系統音訊權限被拒）照樣提示：`checkLevels` 在 `checkSystemPermission` 和 `guard hasMic` 之後 1 行接點 |
-| 上游 5.0 的選單列圖示（`hint.symbol`） | 上游的收音提醒圖示優先，再來是 F3 的「忘了打開」提醒（`mic.badge.xmark`）、靜音中（`mic.slash.circle.fill`） |
-| 上游 5.0 的設定十一頁（R108） | F3 的「錄音中按 ⌃⌥⌘M 靜音」開關放在「錄音」頁的「提醒與快捷鍵」最後（`Fork/Mute/ForkMuteSettingsRow`，經 F0 的共用列 `ForkRecordingSettingsRows`，§F0.7） |
 | 上游 5.0 的會議頁上方（R84）、彈窗（R106） | `speakerChip` 的來源是 `tag` 時用 fork 的 `ForkTaggedSpeakerName`（上游 `AutoSpeakerName` 的複本，後面標「標記」，§F0.2）；說話者名字彈窗的「從錄音時的標記帶入」說明和「不是他」照舊（F2.9） |
 | §21.4 聲紋、§21.5 猜說話者、R33 待確認的說話者題目 | 建議的原因在顯示時改寫成依據（分數、第二像、兩人很像、建議過時），AI 猜的標「依內容猜」；自動帶入的名字用 fork 的 `ForkAutoSpeakerName`（上游 `AutoSpeakerName` 的複本，選單最上面多一行依據）；上游 `renameSpeaker` 取名前先檢查聲音（防呆）；人物頁多「聲音特徵」可以刪單份（F12、§F12、DF12～DF14）。上游存的建議、`matchVoiceprints`、`learnVoiceprint` 的規則不變 |
 | 上游 5.0 的就地編輯（R100）、加到提醒事項（R76） | 條列模式整頁是 fork 的 `ForkNotesList`（§F0.2）；段落用 `ForkNotesSection`：fork 的條數、色條、複製鈕加上上游的 `accessory`（「待辦」的「加到提醒事項」放在複製鈕後面）；條目在編輯中用上游的 `NoteItemEditor`，其他時候用 fork 的 `NoteRow`，接上 `noteItemActions`（右鍵、⋯），可以就地編輯的條目不設成可選取；待辦表（`ForkActionItemsTable`）保留 fork 的欄位順序（負責人、期限、事項、時間點），負責人加上游的頭像，事項接上就地編輯和提醒事項的勾。上游的 `NotesSection`、`ActionItemsTable` 不動 |
@@ -1282,7 +1313,13 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 | 上游 5.0 的提醒事項（R101） | 列表名稱「會議助手」、舊名「拾音」列表沿用（F7.5、§F7.3 的接點） |
 | 上游 5.1 的全域快捷鍵（R109 截圖 ⌃⌥⌘S，`GlobalHotKey.screenshotID = 3`） | fork 的 ⌃⌥⌘M 原本用 ID 3，跟上游撞號；5.1.2 改成 fork 自己的區段（DF17），`scripts/fork/hotkey-id-check.py`（check.sh I1）擋重複。`GlobalHotKey` 的 handler 裡 fork 那 1 行接點留在上游的 switch 前（§F14） |
 | 上游 5.1 錄音畫面的即時逐字稿插畫面（R109、design §83.4） | 用上游的 `ForEach(enumerated)`＋`ScreenRow`，每一句的列是 fork 的 `LiveLineRow`（F2.2，含 `.id(line.id)`）；1 行接點不變（§F14） |
-| 上游 5.1 的錄音島（截圖鈕、`ViewThatFits`、截圖權限提示） | F7.7 的「打開 MA」接點搬到 `controlButtons` 的「打開拾音」那行；`hintKey`／`hint` 裡 fork 的靜音提示在上游截圖提示前（§F14） |
+| 上游 5.1 的錄音島（截圖鈕、`ViewThatFits`、截圖權限提示） | F7.7 的「打開 MA」接點搬到 `controlButtons` 的「打開拾音」那行（§F14） |
+| 上游 5.2.2～5.5 的暫停麥克風（R116、§90、§90.1、§90.2） | 取代 fork 的 F3（DF18）。暫停時即時轉錄的混音只用電腦聲音那一聲道（`RecordingWriter` 2 行接點，§F15.2）；上游是跟 0 平均 |
+| 上游 5.5 的即時翻譯（R132、§106）、錄音畫面的暫停時段列 | 即時逐字稿每一句的列是 fork 的 `LiveLineRow`（F2.2）：多收上游的譯文、顯示方式，裡面用上游的 `LiveLineText`；暫停時段的 `MicPauseRow` 在上游的行（`LiveLineRow` 前）；辨識中那一行前面照舊空出名字欄（§F15） |
+| 上游 5.5 的帳號（R136、§109） | 雲端那一格不顯示、帳號彈窗不跳（F15.4、DF19）；公司的伺服器照上游 |
+| 上游 5.5 的分享、email（R125、R134、§99、§108） | 封包帶標記（§F-DB.3）；「還沒有拾音：<官網>」整句拿掉（§F15.5） |
+| 上游 5.5 的紀錄卡片（R127、R128、§101、§102） | 條列頁照 F4，帶入正在播放的底色、時間點的顏色規則（§F4.4 的 5.5.1 段） |
+| 上游 5.5 的聲紋可以不學（R130、§104） | 改名防呆照使用者在改名視窗的選擇（§F12 的 5.5.1 段）；人物頁 fork 的「聲音特徵」在上游的會議列表後面，跟上游每場的聲音圖示並存 |
 | 上游 5.1 的 migration `v16`（`documents.at`） | 放在 `ForkMigrations.register` 前（§F-DB.1）；已跑過 fork migration 的資料庫之後補跑 `v16`，兩者無關 |
 
 ## DF. fork 的決策紀錄
@@ -1306,3 +1343,5 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 | DF15 | 重新轉錄時用聲紋對應舊、新說話者（雙向最像、≥ 0.80）沿用名字，對不上的存成建議；存檔後刪掉跟同編號新說話者對不上（< 0.50）的舊聲紋，沿用的使用者取名用新聲音重新學（F12.15，2026-11-24 使用者決定）。偏離上游 `saveTranscript`「照編號沿用、不動聲紋」：重新分群會照出現順序重新編號，同一個編號可能是別人（使用者的 #11：重新轉錄後 Kiki 的編號變成別人，舊聲紋跟新說話者只像 0.20，名字也掛錯）。0.80 的依據：同一場重新轉錄前後同一個聲音 0.88～0.98（#11），使用者的資料裡不同人最高 0.56～0.60（EV-voiceprint、AN-vpclean）；再加雙向最像，避免兩位聲音接近時對錯。只改既有的接點行，不新增接點。對不上的建議、存檔後待處理的結果存在 fork 的表（`ma_retranscribe_suggestion`、`ma_retranscribe_pending`，跟 `saveTranscript` 同一筆交易寫入），用說話者指紋判斷是不是同一批說話者；刪、學、存建議各自一筆交易，pending 到最後才消耗，失敗留著重試（REV-F12c P2-1～P2-3）。重試前每一項核對存檔後預期的名字、來源、人物、聲音雜湊，使用者改過就跳過；編輯會議時兩張表用快照保存、還原，分割照編號複製建議，不再以「聲紋雜湊一定會變」當前提（REV2-F12c）；使用者在 pending 期間自己取名（包括同名「只改名」）就在那筆學習交易裡讓這位的項目失效，不只比四個欄位（REV3-F12c）。高信心自動帶名時保留上游的自動名字、舊名字照樣當建議問（「『Other』是 Old 嗎？」，2026-11-24 使用者決定）：改成預設名稱要動上游 `matchVoiceprints` 的自動帶名，而且聲紋 ≥ 0.88、領先 0.15 本身就是很強的證據，讓使用者在待確認一鍵選擇即可 | 照時間重疊對應（rediarize 的做法）：`saveTranscript` 先刪舊段落才算名字，要在刪之前留一份得多 1 行接點，而且重新轉錄時段落邊界也會變。只刪舊聲紋、名字照編號：名字掛錯時會把錯的人的新聲音學進去，更糟。對不上的名字直接丟掉：使用者自己取的名字會消失，所以存成建議讓使用者一鍵套回。結果放記憶體（第一版）：存檔回滾後殘留、重啟後遺失、刪了舊聲紋卻學失敗就無法重試（REV-F12c） |
 | DF16 | 拿掉 app 裡原作者的署名、贊助，改附上游 `LICENSE` 全文；「基於上游」只留在 GitHub Release；fork 停用官網的 workflow（F13，2026-11-25 使用者決定） | 保留「改自 juinwei7 的開源專案拾音」一句、不附 MIT 全文（現況）：使用者不要 app 裡有原作者的字句，而且 MIT 要求散布時附上著作權與許可聲明，一句話不算。在 app 顯示時過濾「基於上游」：要加 Swift 接點，已經裝好的舊版仍會顯示。連 GitHub Release 也拿掉：看不出基於上游哪一版，合併上游時要靠它對照（DF6）。在 GitHub 網頁停用官網：repo 裡看不出來，要使用者操作。改 bundle id、鑰匙圈、資料夾等識別：現有使用者的設定、API key、權限、更新會斷 |
 | DF17 | fork 的全域快捷鍵 ID 用 `0x4D41_xxxx`（「MA」＋序號），上游的 ID 照上游的小數字；靜態檢查擋重複（F14.1，2026-11-25 合併上游 5.1.1 時） | 照上游的規則接在後面（3、4…）：上游下一版再加快捷鍵又會撞，而且撞了不報錯。改上游 `register` 讓它撞號時報錯：要多改上游的行（接點已滿）。不同的 signature：`register` 的 signature 寫死在上游，同樣要改上游 |
+| DF18 | fork 的 F3 靜音退場，改用上游 5.2.2～5.5 的暫停麥克風（R116、§90）；只留暫停時即時轉錄的混音用電腦聲音（2 行），F3.4 的提醒不留（F15.1、F15.2，2026-12-01 使用者決定） | 兩個並存：同一組 ⌃⌥⌘M、⇧⌘M 註冊兩次，後一組沒作用；錄音畫面、選單列、錄音島各有兩個麥克風按鈕；要藏起上游的需要的接點遠超過 100。保留 F3、拿掉上游的：上游的逐字稿標示、`mic_pauses`、Windows 對齊都要自己維護，每次合併在同樣的地方衝突。保留 F3.4 的提醒：上游暫停時麥克風的音量記成 0，要多 5～6 行接點拿真的音量，先不做，用過覺得需要再加 |
+| DF19 | 上游的「拾音雲端」（R136）在 fork 不顯示：帳號的雲端那一格用 1 行接點拿掉，舊用戶的帳號彈窗用 `ForkStartup` 設成已看過，「即將推出」的字串用 phrases 拿掉，其他雲端字串保留上游的名稱（F15.4，2026-12-01 使用者決定） | 照上游：會議助手的介面寫「會議助手雲端・即將推出」，像是 fork 自己的服務。品牌不換「拾音雲端」、照樣顯示：介面上出現上游的服務和作者的商業方案，跟 F13 不放原作者資訊的方向不合。改上游的 `CloudService.released`：本來就是 false，問題是停用的那一格照樣顯示 |

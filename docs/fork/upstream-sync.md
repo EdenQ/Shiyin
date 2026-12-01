@@ -39,6 +39,15 @@
   完整模式的摘要（`summary.md`，路徑印在最後）附在交接裡；FAIL 要修到沒有，「需人工」的截圖、品牌差異看過一次，第 13 項（實機 app 內更新）交給使用者。範圍、項目、安全規則見 fork design §F0.4。check.sh 沒包的：`brand.py crosscheck`（合併後跑一次，fork design §F7.4）；上游文件跟上游的 tag 比對要沒有差異（`git diff refs/upstream-tags/vX.Y.Z -- docs/requirements.md docs/design.md docs/tasks.md`）；fork 對上游的補充（fork design §F-UP）、資料庫規則的清單（§F-DB.2）照上游的新寫法檢查一次。
 - 時機：上游發布新版後 1～3 天決定跟不跟；修正版（patch）通常直接跟，大版本先等它的第一個修正版。分工照 CLAUDE.md 現行的 Herdr 角色：Claude Code 做合併的實作和 Release；Codex 負責同步、審查、驗證、merge、push。
 
+### 2.3 第二次重寫（合併 5.5.0 時，2026-12-01）與授權
+
+- 上游在 2026-11-30 前後又重寫了一次：從 2026-11-15 的 `92d8a25c`（重寫後 `e05034d3`）起，內容只差 `docs/requirements.md`、`docs/tasks.md` 共 4 行（拿掉「參考另一個會議紀錄 app」的字樣），程式完全相同。`v5.0.0`、`v5.1.0`、`v5.1.1`（和 `win-v5.0.0`、`win-v5.1.0`）的 tag 被強制更新，舊 SHA 存在 `refs/upstream-tags-legacy/`（§4）。fork 的歷史裡是舊的（5.1.2 合的 `edbd063`），`git merge-base main refs/upstream-tags/v5.5.0` 只到 `3980efd`（v4.8.1）。
+- 合併 5.5.0 的做法（§F15）：
+  1. `git -c merge.conflictStyle=diff3 merge-tree --write-tree --merge-base=edbd063 <fork> refs/upstream-tags/v5.5.0`（舊的 `edbd063` 跟重寫後的 v5.1.1 只差那 4 行文件）。
+  2. 解完衝突，`git commit-tree <tree> -p <fork> -p c7b8874d`（`c7b8874d` 是 v5.5.0 的 commit）。
+  3. 驗證：`git merge-base HEAD refs/upstream-tags/v5.5.0` 是 `c7b8874d`。之後的同步回到 §2.2 的一般 merge。
+- **授權**：上游從 5.5.1 起（`8a677542`，2026-11-30）改成 GNU AGPL-3.0；5.5.0（含）以前是 MIT（上游 README 也這樣寫）。fork 目前**只合到 `v5.5.0`**：不 merge 上游 main、`v5.5.1` 以後的 tag，也不 cherry-pick 或照抄那之後的程式。要不要接受 AGPL 由使用者另外決定（接受時要附 AGPL 全文、「關於」顯示授權和原始碼位置、README 寫明修改，見 2026-12-01 的 AN-license 評估；不構成法律意見）。合併前檢查：`git merge-base --is-ancestor 8a677542 <要合的 tag>` 必須失敗，`git show <tag>:LICENSE` 是 MIT。
+
 ## 3. refs 的命名空間
 
 | refs | 內容 |
@@ -52,7 +61,7 @@
 
 ## 4. 新舊 SHA 對照（上游重寫歷史前後，同一個 tag）
 
-`git rev-parse refs/upstream-tags-legacy/<tag>^{commit}` 對 `git rev-parse refs/upstream-tags/<tag>^{commit}`。fork 的歷史裡只有舊的（`9e0f9ef` 以前）。
+`git rev-parse refs/upstream-tags-legacy/<tag>^{commit}` 對 `git rev-parse refs/upstream-tags/<tag>^{commit}`。fork 的歷史裡只有舊的（第一次重寫：`9e0f9ef` 以前；第二次：`edbd063` 以前）。
 
 | tag | 重寫前（legacy） | 重寫後（upstream-tags） | 備註 |
 |---|---|---|---|
@@ -81,7 +90,10 @@
 | win-v4.7.2 | `a6ef50b` | `21e056d` | 舊的只留 win- 的 tag（同名的 Mac tag 是 fork 的發布）；新的也在 `refs/upstream-tags/v4.x.y` |
 | v4.8.0 | `0ed2031` | `468a206` |  |
 | v4.8.1 | `25e79a6` | `3980efd` | §2.1 先合的那一版 |
-| v5.0.0 | `7e5b274` | `7e5b274` | 重寫之後才發布，前後相同 |
+| v5.0.0 | `7e5b274` | `41876197` | 第一次重寫之後才發布；第二次重寫（§2.3）時改了 |
+| v5.1.0 | `7345b7c` | `15774333` | 第二次重寫（§2.3） |
+| v5.1.1 | `edbd063` | `46f6e529` | 第二次重寫；舊的是 5.1.2 合的那一版、5.5.1 合併的 `--merge-base` |
+| win-v5.0.0、win-v5.1.0 | `68fd1463`、`c56e81ac` | `5af1b216`、`7081456d` | 第二次重寫；fork 不做 Windows |
 
 - `refs/tags/v4.5.0`～`v4.7.2` 在本機和 origin 上是 **fork 自己的發布**，跟上游同版號的發布不是同一個 commit；上游的在 `refs/upstream-tags/v4.5.0`～`v4.7.2`（上游 Mac、Windows 同一個 commit 發布，所以跟同版號的 `win-` tag 相同）。
 - 用法：上游的說明、issue 引用舊 SHA 時，用這張表找重寫後的 commit；fork 的 commit 訊息引用上游時，寫重寫後的 SHA。
