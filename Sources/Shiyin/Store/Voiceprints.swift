@@ -140,7 +140,7 @@ extension AppDatabase {
             guard let personId = person?.id else { return }
             try db.execute(sql: "UPDATE speakers SET person_id = ?, name_source = ?, learn_voice = ? WHERE meeting_id = ? AND idx = ?",
                            arguments: [personId, source, learn, meetingId, idx])
-            if learn, try ForkSpeakerTags.remembersVoice(db, meetingId: meetingId, idx: idx, source: source) { try Self.storeVoiceprint(db, meetingId: meetingId, idx: idx, personId: personId) }   // MA-FORK(F2)：可能併了好幾個人的標記名字不存聲紋（F2.9），F12 的來源紀錄（DF14）
+            if try ForkSpeakerTags.remembersVoice(db, meetingId: meetingId, idx: idx, source: source), learn { try Self.storeVoiceprint(db, meetingId: meetingId, idx: idx, personId: personId) }   // MA-FORK(F2)：可能併了好幾個人的標記名字不存聲紋（F2.9）；F12 的來源紀錄、只改名的記號一律先記（DF14），再照上游的 learn
         }
     }
 

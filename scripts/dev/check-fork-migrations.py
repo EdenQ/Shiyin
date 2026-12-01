@@ -17,9 +17,15 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--scratch-path', type=Path, default=Path.home() / 'Library/Caches/ShiyinBuild')
 args = parser.parse_args()
 source = (ROOT / 'Sources/Shiyin/Store/AppDatabase.swift').read_text()
-match = re.search(r'private static var migrator: DatabaseMigrator \{\n(.*?)\n    \}\n', source, re.S)
+# 上游 5.3 起 migrator 是 makeMigrator(sidebarKeys:)（v18 改側欄設定的鍵，測試不寫 UserDefaults）；5.2 以前是 private static var
+match = (re.search(r'static func makeMigrator\(sidebarKeys: Bool = true\) -> DatabaseMigrator \{\n(.*?)\n    \}\n', source, re.S)
+         or re.search(r'private static var migrator: DatabaseMigrator \{\n(.*?)\n    \}\n', source, re.S))
 if not match:
     raise SystemExit('Cannot locate the app migrator')
+# 上游 5.3～5.5 的 migration 用到的 SQL 常數（nonisolated static let …SQL）：原樣帶進測試程式
+TRIPLE = '"' * 3
+sql_consts = '\n'.join(m.group(0) for m in re.finditer(
+    r'    nonisolated static let \w+SQL = (?:' + TRIPLE + r'\n.*?\n\s*' + TRIPLE + r'|"[^"\n]*")\n', source, re.S))
 old_source = subprocess.run(['git', '-C', str(ROOT), 'show', 'v4.7.6:Sources/Shiyin/Store/AppDatabase.swift'],
                             capture_output=True, text=True, check=True).stdout
 old_match = re.search(r'private static var migrator: DatabaseMigrator \{\n(.*?)\n    \}\n', old_source, re.S)
@@ -44,11 +50,16 @@ enum AppSettings {
 }
 enum AppMigrations {
     static func make() -> DatabaseMigrator {
+        let sidebarKeys = false   // v18：測試不改側欄設定的鍵
+        _ = sidebarKeys
 __APP_MIGRATOR__
     }
     // v14 換側欄設定的鍵：測試不寫 UserDefaults
     static var seriesKeysReplaced: [Int64: String] = [:]
     static func replaceSeriesKeys(_ names: [Int64: String]) { seriesKeysReplaced = names }
+    // v18 換資料夾的鍵：測試不寫 UserDefaults
+    static func replaceFolderKeys(_ ids: [String: Int64]) {}
+__SQL_CONSTS__
 __SEARCH_HELPERS__
 }
 enum OldForkMigrations {
@@ -268,7 +279,7 @@ with tempfile.TemporaryDirectory(prefix='ma-fork-regression-') as work:
     work = Path(work)
     swift = work / 'main.swift'
     swift.write_text(HARNESS.replace('__APP_MIGRATOR__', match.group(1)).replace('__OLD_MIGRATOR__', old_match.group(1))
-                     .replace('__SEARCH_HELPERS__', helpers).replace('__SEARCH_HIT__', search_hit))
+                     .replace('__SEARCH_HELPERS__', helpers).replace('__SEARCH_HIT__', search_hit).replace('__SQL_CONSTS__', sql_consts))
     # Only Meeting is needed by the migration search helpers. Omit its UI-only
     # diarization-quality property so this database test does not load audio engines.
     records = (ROOT/'Sources/Shiyin/Model/Records.swift').read_text().split('struct Segment:', 1)[0]

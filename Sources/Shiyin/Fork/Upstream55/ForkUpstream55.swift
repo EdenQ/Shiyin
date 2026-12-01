@@ -1,6 +1,6 @@
 import Foundation
 
-/// 合併上游 5.5.0 時 fork 的決定（fork design §F15、DF18、DF19）。由 `ForkStartup.install` 呼叫，不另外加接點。
+/// 合併上游 5.5.0 時 fork 的決定（fork design §F15、DF18、DF19）。`install` 由 `ForkStartup.install` 呼叫。
 @MainActor
 enum ForkUpstream55 {
     /// F3 退場後設定只搬一次（fork 自己的鍵，§F15.1）
@@ -10,7 +10,6 @@ enum ForkUpstream55 {
 
     static func install(_ defaults: UserDefaults = .standard) {
         migrateMuteHotKey(defaults)
-        ForkCloud.markAccountPromptSeen(defaults)
     }
 
     /// F15.1：F3 的 ⌃⌥⌘M 關掉過的使用者，上游的暫停麥克風快捷鍵也設成關（只做一次，之後照上游的設定）
@@ -25,15 +24,9 @@ enum ForkUpstream55 {
 
 /// 上游的「拾音雲端」（R136）在會議助手不顯示（F15.4、DF19）
 enum ForkCloud {
-    /// 帳號的雲端那一格（引導、設定、彈窗共用的 `AccountChooser.visibleRows`，`// MA-FORK(F15)` 1 行）
+    /// 帳號的雲端那一格（引導、設定、彈窗共用的 `AccountChooser.visibleRows`）、舊用戶的帳號彈窗（R136.4，
+    /// `AppModel.promptAccountIfNeeded` 開頭）：各 `// MA-FORK(F15)` 1 行
     nonisolated static let hidden = true
-
-    /// 舊用戶的「帳號」彈窗（R136.4）當成已經看過；`accountPromptCloud` 也設成 true，上游以後打開雲端時不會再跳
-    @MainActor
-    static func markAccountPromptSeen(_ defaults: UserDefaults) {
-        if !defaults.bool(forKey: AppSettings.accountPromptShownKey) { defaults.set(true, forKey: AppSettings.accountPromptShownKey) }
-        if !defaults.bool(forKey: AppSettings.accountPromptCloudKey) { defaults.set(true, forKey: AppSettings.accountPromptCloudKey) }
-    }
 }
 
 extension Brand {

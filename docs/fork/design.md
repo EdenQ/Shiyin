@@ -1199,7 +1199,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 ### F15.4 藏起雲端（DF19）
 
 - `AccountChooser.visibleRows`（引導、設定的帳號頁、舊用戶的彈窗共用）：上游那行後面 1 行接點把 `.cloud` 拿掉（`ForkCloud.hidden`，固定 true）。
-- 帳號彈窗（R136.4）：`ForkStartup.install` 把上游的 `accountPromptShown`、`accountPromptCloud` 設成 true（只在沒設過時），`AppModel` 判斷時就當已經看過；上游以後把雲端打開（`CloudService.released`）時也不會再跳。合併上游新版時要看這兩個鍵的判斷有沒有改。
+- 帳號彈窗（R136.4）：`AppModel.promptAccountIfNeeded` 開頭 1 行接點，`ForkCloud.hidden` 時直接回去，不跳也不寫設定。原本打算在 `ForkStartup` 把 `accountPromptShown`、`accountPromptCloud` 設成 true（不用接點），DEBUG 實測主視窗的 `onAppear` 比 `AppModel.start()` 早判斷，彈窗照樣跳出來，改成接點（實作時發現）。DEBUG 的 `accountprompt`（直接打開彈窗）不受影響。
 - 字串：引導、彈窗裡「拾音雲端即將推出」的說法用 `brand.json` 的 `phrases` 拿掉（中、簡、英）。其他「拾音雲端」的字串只在登入雲端後出現（藏起來之後到不了），`keep` 保留上游的名稱「拾音雲端」「Shiyin Cloud」，不換成「會議助手雲端」（會議助手沒有雲端，不能寫成自己的服務）。`AccountViews` 那句沒查翻譯表的 accessibilityHint 在藏起來的那一格裡，列進 `brand-allow.txt`。
 
 ### F15.5 分享、郵件文字裡的官網
@@ -1348,4 +1348,4 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 | DF16 | 拿掉 app 裡原作者的署名、贊助，改附上游 `LICENSE` 全文；「基於上游」只留在 GitHub Release；fork 停用官網的 workflow（F13，2026-11-25 使用者決定） | 保留「改自 juinwei7 的開源專案拾音」一句、不附 MIT 全文（現況）：使用者不要 app 裡有原作者的字句，而且 MIT 要求散布時附上著作權與許可聲明，一句話不算。在 app 顯示時過濾「基於上游」：要加 Swift 接點，已經裝好的舊版仍會顯示。連 GitHub Release 也拿掉：看不出基於上游哪一版，合併上游時要靠它對照（DF6）。在 GitHub 網頁停用官網：repo 裡看不出來，要使用者操作。改 bundle id、鑰匙圈、資料夾等識別：現有使用者的設定、API key、權限、更新會斷 |
 | DF17 | fork 的全域快捷鍵 ID 用 `0x4D41_xxxx`（「MA」＋序號），上游的 ID 照上游的小數字；靜態檢查擋重複（F14.1，2026-11-25 合併上游 5.1.1 時） | 照上游的規則接在後面（3、4…）：上游下一版再加快捷鍵又會撞，而且撞了不報錯。改上游 `register` 讓它撞號時報錯：要多改上游的行（接點已滿）。不同的 signature：`register` 的 signature 寫死在上游，同樣要改上游 |
 | DF18 | fork 的 F3 靜音退場，改用上游 5.2.2～5.5 的暫停麥克風（R116、§90）；只留暫停時即時轉錄的混音用電腦聲音（2 行），F3.4 的提醒不留（F15.1、F15.2，2026-12-01 使用者決定） | 兩個並存：同一組 ⌃⌥⌘M、⇧⌘M 註冊兩次，後一組沒作用；錄音畫面、選單列、錄音島各有兩個麥克風按鈕；要藏起上游的需要的接點遠超過 100。保留 F3、拿掉上游的：上游的逐字稿標示、`mic_pauses`、Windows 對齊都要自己維護，每次合併在同樣的地方衝突。保留 F3.4 的提醒：上游暫停時麥克風的音量記成 0，要多 5～6 行接點拿真的音量，先不做，用過覺得需要再加 |
-| DF19 | 上游的「拾音雲端」（R136）在 fork 不顯示：帳號的雲端那一格用 1 行接點拿掉，舊用戶的帳號彈窗用 `ForkStartup` 設成已看過，「即將推出」的字串用 phrases 拿掉，其他雲端字串保留上游的名稱（F15.4，2026-12-01 使用者決定） | 照上游：會議助手的介面寫「會議助手雲端・即將推出」，像是 fork 自己的服務。品牌不換「拾音雲端」、照樣顯示：介面上出現上游的服務和作者的商業方案，跟 F13 不放原作者資訊的方向不合。改上游的 `CloudService.released`：本來就是 false，問題是停用的那一格照樣顯示 |
+| DF19 | 上游的「拾音雲端」（R136）在 fork 不顯示：帳號的雲端那一格、舊用戶的帳號彈窗各用 1 行接點拿掉，「即將推出」的字串用 phrases 拿掉，其他雲端字串保留上游的名稱（F15.4，2026-12-01 使用者決定） | 照上游：會議助手的介面寫「會議助手雲端・即將推出」，像是 fork 自己的服務。品牌不換「拾音雲端」、照樣顯示：介面上出現上游的服務和作者的商業方案，跟 F13 不放原作者資訊的方向不合。改上游的 `CloudService.released`：本來就是 false，問題是停用的那一格照樣顯示 |

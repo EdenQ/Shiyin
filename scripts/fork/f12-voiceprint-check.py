@@ -350,6 +350,19 @@ def main():
     ctl('mavoice', 'choose', 'cancel'); settle()
     check('取消新名字：沒有建立 Zed', person_id('Zed') is None)
 
+    # F15.8（5.5.1）：上游改名視窗的「用這段聲音認得他」不勾（speaker … learn=0）時，防呆擋下、選「仍要存」也照不勾：不存、記成不學
+    ctl('speaker', B, 2, 'Lin', 'learn=0'); settle()
+    st = state('guard-learn0-held')
+    g = st['guard']
+    check('F15.8：learn=0 的改名也經過防呆（擋下 1 位）', len(g) == 1 and g[0]['idx'] == 2 and g[0]['name'] == 'Lin', json.dumps(g, ensure_ascii=False))
+    ctl('mavoice', 'choose', 'keep'); settle()
+    row, p2 = speaker_row(B, 2), prints_of(B, 2)
+    learn2 = q('SELECT learn_voice FROM speakers WHERE meeting_id = ? AND idx = ?', (B, 2))
+    check('F15.8：擋下後「仍要存」照使用者不勾：名字 Lin、沒有這位的聲紋、learn_voice=0',
+          row and row[0] == 'Lin' and not p2 and learn2 and learn2[0][0] == 0, f'{row} {p2} {learn2}')
+    learn1 = q('SELECT learn_voice FROM speakers WHERE meeting_id = ? AND idx = ?', (B, 1))
+    check('F15.8：前面沒指定的「仍要存」照上游預設學：learn_voice=1', learn1 and learn1[0][0] == 1, f'{learn1}')
+
     B3 = unit(5)
     setvoice(B, 3, B3)
     ctl('mavoice', 'rename', B, 3, 'Dan'); settle()

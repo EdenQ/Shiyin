@@ -2661,6 +2661,7 @@ extension AppModel {
     /// 舊用戶更新後跳一次「帳號」彈窗（R136.4、R136.8、design §109.3）：完成過引導、沒登入、不在錄音，而且還沒跳過
     /// （或跳的時候雲端還沒開放、現在開放了，再跳一次）；已經登入公司伺服器的人直接記成跳過了。打開時就記，當掉也不會一直跳
     func promptAccountIfNeeded() {
+        guard !ForkCloud.hidden else { return }   // MA-FORK(F15)：會議助手不跳帳號彈窗（F15.4；主視窗出來時就判斷，比 ForkStartup 早）
         let defaults = UserDefaults.standard
         let shown = defaults.bool(forKey: AppSettings.accountPromptShownKey)
         let sawCloud = defaults.bool(forKey: AppSettings.accountPromptCloudKey)

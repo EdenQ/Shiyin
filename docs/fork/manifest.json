@@ -331,7 +331,7 @@
         {
           "file": "Sources/Shiyin/Store/Voiceprints.swift",
           "line": 143,
-          "hook": "if learn, try ForkSpeakerTags.remembersVoice(db, meetingId: meetingId, idx: idx, source: source) { try Self.storeVoiceprint(db, meetingId: meetingId, idx: idx, personId: personId) }"
+          "hook": "if try ForkSpeakerTags.remembersVoice(db, meetingId: meetingId, idx: idx, source: source), learn { try Self.storeVoiceprint(db, meetingId: meetingId, idx: idx, personId: personId) }"
         },
         {
           "file": "Sources/Shiyin/Views/MeetingDetailView.swift",
@@ -1088,6 +1088,7 @@
       "upstreamFiles": [
         "Sources/Shiyin/Capture/RecordingWriter.swift",
         "Sources/Shiyin/IO/ShareMailText.swift",
+        "Sources/Shiyin/Store/AppModel.swift",
         "Sources/Shiyin/Views/AccountViews.swift"
       ],
       "symbols": [
@@ -1123,6 +1124,11 @@
           "file": "Sources/Shiyin/IO/ShareMailText.swift",
           "line": 21,
           "hook": "+ Brand.paragraph(String(localized: \"還沒有拾音：\\(website)\"))"
+        },
+        {
+          "file": "Sources/Shiyin/Store/AppModel.swift",
+          "line": 2664,
+          "hook": "guard !ForkCloud.hidden else { return }"
         },
         {
           "file": "Sources/Shiyin/Views/AccountViews.swift",

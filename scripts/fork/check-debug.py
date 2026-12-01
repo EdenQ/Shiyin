@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument('item', choices=['f2-record', 'f2-apply', 'f2-edit' 'f4-items', 'shots'])
+ap.add_argument('item', choices=['f2-record', 'f2-apply', 'f2-edit', 'f4-items', 'shots'])
 ap.add_argument('home', type=Path)
 ap.add_argument('ctl', type=Path)
 ap.add_argument('--out', type=Path, required=True)
