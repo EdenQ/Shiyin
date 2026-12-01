@@ -4,6 +4,30 @@
 > 上游任務在 fork 這邊的實測狀態寫在這裡。需求在 `docs/fork/requirements.md`，設計在 `docs/fork/design.md`。
 > 規則同 CLAUDE.md：每項都有驗證方式；`[~]` 是程式完成、還差要使用者的驗證。要使用者在電腦前測的，照場次排在 `docs/fork/acceptance-mac.md`。「design §F#」指 fork design，「design §數字」「D#」「R#」指上游文件。
 
+## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定）
+
+只做 Mac。在新的分支實作（從 main），先跑 §F16.9 的案例重現錯誤，再改程式；測試用另外的 `SHIYIN_HOME`、測試 bundle id 的 DEBUG 版、合成聲紋，正式資料庫和正式網域的設定不動。
+
+- [ ] **VP2a 原因與交易內判斷**（F16.1、F16.2、F16.5、F16.9、F16.10）：`Fork/Voiceprints/LearnGate.swift` 的 `ForkVoiceLearn.learn`、`renameReason`、`opened`；接點 1、2、3、6、7、15、16、17（design §F16.8）；防呆放行改成同步呼叫的上下文；拿掉 5.5.1 的 TEMP 觸發器，F12.15 改用 `retranscribeRetry`；來源在 INSERT 成功後同一筆交易記；清舊的 pending；靜態檢查「生產程式不准直接呼叫 `learnVoiceprint`」。manifest 加 F16、`isolation-check.py --write`。
+  - 驗證：§F16.9 案例 1、5、6、8、9、11；5.5.1 的 #16 全過。
+- [ ] **VP2b 重建時保存不學**（F16.5）：migration `ma_voice_learn_v1`；接點 4、5、18；`ForkRetranscribe.named` 寫 pending 和 `declined`；`applySpeakerTags` 消耗 pending。
+  - 驗證：§F16.9 案例 4、5，含「重建提交後、套標記前結束 app 再重開」；DEBUG 的重新辨識用接點 18 注入合成分群（測試會議放一個無聲的 WAV，讓上游讀檔照常），走真的 `JobRunner.rediarize`，不另外複製上游的程式。
+- [ ] **VP2c 合併、復原、改名、刪單份、人物頁**（F16.3、F16.4、F16.6～F16.8）：接點 8～14；`ForkSpeakerUndo`；人物頁「刪除這份，這場也不再學」（新字串跑 `l10n.py check`、`apply`）。
+  - 驗證：§F16.9 案例 2、3、6、7、10、11。
+- [ ] **VP2d 整體驗證**：
+  - check.sh 完整模式（含新的 #17）；
+  - `dump-golden` 跑兩次、跟 `shared/golden/expected/` 逐檔相同（不得為了測試略過接點）；
+  - `isolation-check`（接點 ≤ 100，超過照 §F16.8 整併）、`check-fork-migrations`（舊資料庫升級）、品牌、翻譯表；
+  - 真人錄音（AMI ES2004a/b，`~/Library/Caches/ShiyinSpike/eval32/ami-vp/`）用獨立的測試版跑一次真的重新辨識、重新轉錄：沿用的名字、標記重新對上、不學的說話者沒有新聲紋。
+  - commit 訊息寫跑了什麼、結果；交 Codex 審查（驗收條件照 REV-voiceprint：真的 Swift 寫入流程、第三位不變、各門檻、中途結束與重試、兩個 pool、MCP 唯讀）。
+- [ ] **VP2 使用者實測**（要使用者在電腦前，DEBUG 測試版或發布後）：
+  - 改名視窗不勾 → 合併另一位進來 → 再打開改名視窗，勾選是空的、人物頁那場沒有聲音圖示；
+  - 合併後按復原：提示寫「合併時刪掉的聲音樣本不會回來」，原本的勾選回來；
+  - 人物頁「不要用這場」→ 重新辨識說話者 → 那場仍然沒有聲音圖示；
+  - 關掉「記住說話者的聲音」→ 重新辨識 → 人物頁的聲紋份數沒有變多；關掉時把錯的名字改成別人 → 原本那個人的那場不見；
+  - 人物頁「刪除這份，這場也不再學」的提示；
+  - 英文介面看一次。
+
 ## 合併上游 5.5.0（F15，design §F15、DF18、DF19；2026-12-01 使用者決定）
 
 - [~] **UP55 真的畫面**（F15.1～F15.8）：程式完成，DEBUG 版驗過暫停麥克風（快捷鍵、錄音檔、`mic_pauses`、即時逐字稿）、截圖、字幕的快捷鍵、封包帶標記、改名防呆和「用這段聲音認得他」、設定搬移、舊資料庫升級（見合併分支的 commit）。還差（要使用者在電腦前）：

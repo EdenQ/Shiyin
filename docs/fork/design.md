@@ -823,6 +823,8 @@ CREATE INDEX speaker_tags_meeting ON speaker_tags(meeting_id);
 
 ### F12.4 來源紀錄（`ForkVoiceSources`，DF14）
 
+> F16 起：生產的路徑在存聲紋的同一筆交易直接記來源，不再用 pending、意圖字典（§F16.5）；下面的 pending 機制只留給上游舊路徑（GoldenDump）。
+
 **migration `ma_voiceprint_source_v1`**：
 
 ```sql
@@ -943,6 +945,8 @@ CREATE TABLE ma_voiceprint_pending (
 - 測完 `defaults read` 正式網域前後比對：完全相同（check.sh #12）。
 
 ### F12.9 重新轉錄後名字跟著聲音（F12.15，DF15）
+
+> F16 起：重學的核對改在 `ForkVoiceLearn.learn` 交易最前面（`retranscribeRetry`），取代 5.5.1 的 TEMP 觸發器（`installLearnGuard`、`learnedBefore`）；沒對上的名字建議多記 `declined`（§F16.3）。
 
 程式在 `Fork/Voiceprints/Retranscribe.swift`（`ForkRetranscribe`）。
 
@@ -1242,6 +1246,257 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 - `check.sh` 完整模式、`isolation-check`、`hotkey-id-check`、`check-fork-migrations`、`brand.py check-sources`／`crosscheck`、`brand-test.py`、`l10n.py check`；上游三份 docs 跟 `v5.5.0` 沒有差異。
 - DEBUG 版（測試 bundle id、暫存 `SHIYIN_HOME`）：雙聲道 `record-sim` 中 `hotkey mic` 兩次（WAV 那段左聲道 0、`mic_pauses` 一筆、即時逐字稿照樣有字）、`hotkey screenshot`、`hotkey subtitle`；F2 匯出、匯入封包的標記；F12 擋下後 `learnVoice: false`；重新轉錄後自動重學保留 `learn_voice=0`（#16：manual／suggestion 不學、學之前剛好關掉、舊 pending 重試、重新勾選後照常學）；用 `muteHotKey=false` 的暫存設定網域啟動看 `micHotKey`；舊資料庫複本升級（v17～v24 後 fork 的表照舊）；`defaults read` 前後比對。
 
+## F16. 聲紋學習照使用者的選擇（F16，DF20）
+
+需求 F16.1～F16.11。依據：AN-voiceprint（盤點、probe）、REV-voiceprint（Codex 複審：先前的方案 A「在既有接點事後判斷＋TEMP 觸發器」不可行）、2026-12-01 使用者決定。只做 Mac。
+
+**做法一句話**：每一次會寫聲紋的操作帶一個**有型別的原因**，在那筆寫入交易的**最前面**（還沒刪樣本、沒連人、沒寫旗標之前）用資料庫當下的值決定四件事；重建說話者時在**同一筆重建交易**裡把「不學」寫到新的說話者上，暫時對不上的名字存成有範圍、用完就消耗的 pending；復原用 fork 的附表，跟上游快照**以 SHA-256 綁定**。不再用 TEMP 觸發器、不再用全域的意圖字典判斷授權。
+
+### F16.1 原因（`ForkVoiceLearn.Reason`，`Fork/Voiceprints/LearnGate.swift`）
+
+| 原因 | 誰傳 | 意思 |
+|---|---|---|
+| `explicitOn` | 改名視窗：勾選跟打開時顯示的不同（使用者勾上）；人物頁「用這場」走自己的函式（§F16.5） | 使用者明確要學 |
+| `explicitOff` | 改名視窗：使用者取消勾選；防呆「只改名」 | 使用者明確不學 |
+| `suggestion` | 套用建議、全部套用（`source == "suggestion"`） | R130.3：學。例外：F12.15「重新轉錄前的名字」建議來自不學的說話者（`ma_retranscribe_suggestion.declined = 1`）→ 等於 `explicitOff` |
+| `guardKeep(Bool)` | 防呆「仍要存」放行後的那次改名（F15.8：照改名視窗的勾選；沒經過改名視窗是 `true`） | 明確 |
+| `keepCurrent` | 名字選單、「是別人」、「套用到」標記、改名視窗勾選沒動過、改名視窗不顯示勾選（nil）、待確認回答「不是，是某某」 | 沿用資料庫當下的 `learn_voice` |
+| `tag` | F2 套用標記（首次轉錄、重新轉錄、重新辨識之後） | 沿用；F2.9 合併風險另外擋存 |
+| `merge` | 合併說話者後的重學 | 沿用（旗標已在合併交易裡決定，§F16.4） |
+| `rebuildInherit(declined: Set<String>)` | 重新辨識沿用名字的重學（上游 `declined` 照傳） | 沿用（旗標已在重建交易裡寫好）；名字在 `declined` 裡就寫 0 |
+| `retranscribeRetry(expect)` | F12.15 存檔後的重學、啟動時重試 | 先核對名字、來源、人物、聲音雜湊、`learn_voice == 1`，不合丟 `ForkRetranscribe.Stale`（整筆回滾，什麼都沒改） |
+
+- **明確與否看呼叫的地方，不看 Bool 是不是 nil**（Codex 意見 8）：重新辨識、重新轉錄也會傳 Bool。
+- 改名視窗「沒動過」的判斷：兩個改名視窗打開時預填勾選的那一行改成 `ForkVoiceLearn.opened(detail, idx)`（回傳原本的值，並記下這場這位「顯示的值」）；`renameSpeaker` 時傳進來的值跟記下的相同 → `keepCurrent`，不同 → 明確。記錄用一次就拿掉，換會議時清掉。
+- 待確認回答「不是，是某某」照 `keepCurrent`：說話者是預設名稱，旗標幾乎都是 1，結果跟 R130.3 相同；只有重建帶過來的不學（0）時不學（偏保守，F16.5 優先）。
+- 防呆的放行（`ForkVoiceGuard.releases`）改成**這次同步呼叫的上下文**：`holds()` 進來先清掉上一個，放行時設定，`renameSpeaker` 裡算原因時讀並清掉。`perform` 是同步的（`AppModel.swift:2536`），同一個呼叫裡不會被別的操作插入；全域關閉、清空名字、改回預設、取消、throw 都不會留下東西給下一次（候選 5、Codex 意見 5）。
+- `ForkVoiceSources.intents`（`noteNaming`／`noteTagging`／`takeIntent`）只留給上游舊路徑（§F16.7），生產的路徑不用。
+
+### F16.2 決策：交易最前面決定四件事
+
+`ForkVoiceLearn.learn(_ app:, meetingId:, idx:, name:, source:, reason:)` 一筆 `pool.write`，順序：
+
+1. 讀這位說話者（沒有就結束，什麼都不改）。
+2. `retranscribeRetry`：核對 expect，不合丟 `Stale`。
+3. 用「全域開關、這列的 `learn_voice`、原因、名字是否預設」決定：**人物連結**（重新連／保留／清掉）、**刪舊樣本**（這場這位）、**旗標**（0／1／不變）、**可不可以新增樣本**。
+4. 照決定：刪樣本 → 連人（預設名稱：清 `person_id`、`deleteOrphanPeople`）→ `UPDATE speakers SET person_id, name_source, learn_voice`。
+5. 不是 `retranscribeRetry` 時：`ForkRetranscribe.supersede`（使用者或其他流程的決定讓 F12.15 pending 裡這位失效，同 5.5.1）。
+6. 可以新增、而且通過品質（F2.9 合併風險、8 秒、有聲紋、> 0.95 重複、每人 30 份由上游的 `storeVoiceprint` 做）：呼叫 `AppDatabase.forkStoreVoiceprint`（接點，§F16.8）；之後 `SELECT id FROM voiceprints WHERE meeting_id = ? AND speaker_idx = ? AND person_id = ?`（第 3 步已刪光這位的，有就是剛存的；淘汰只刪最舊的）。**有新的 id 才**在同一筆交易寫 `ma_voiceprint_source`（F16.10）。`merge` 時另外把 id 記進復原附表（§F16.4）。
+7. `explicitOn`、`suggestion`（學）、`guardKeep(true)`：從 `ma_voice_rebuild_declined` 拿掉這個名字。
+
+決策表（「目前」＝第 1 步讀到的 `learn_voice`）：
+
+| 原因 | 全域開：連結／刪舊／旗標／新增 | 全域關：連結／刪舊／旗標／新增 |
+|---|---|---|
+| `explicitOn`、`suggestion`、`guardKeep(true)` | 重新連／刪／1／可以 | 保留／不刪／1／不行 |
+| `explicitOff`、`guardKeep(false)`、宣告不學的建議 | 重新連／刪／0／不行 | 保留／不刪／0／不行 |
+| `keepCurrent`、`merge`、`tag` | 重新連／刪／不變／目前是 1 才可以（`tag` 另受 F2.9） | 保留／不刪／不變／不行 |
+| `rebuildInherit` | 重新連／刪／名字在 declined → 0，否則不變／是 1 才可以 | 保留／不刪／同左／不行 |
+| `retranscribeRetry` | 核對（要 1）→ 重新連／刪／不變／可以 | 不會呼叫（呼叫的人看開關） |
+| 名字是預設（任何原因） | 清連結／刪／不變／不行 | 清連結／刪／不變／不行 |
+
+- 全域關閉時，生產上實際走到 `learn` 的只有重新辨識的沿用（上游迴圈沒看開關）；改名、標記、合併、重新轉錄的重學由呼叫的人先看開關。表裡全域關閉那一欄是整體的保證。
+- **不變量**：`learn_voice = 0` 的說話者，那場那位沒有聲紋（合併、復原、刪除並不再學也照這條刪）。全域關閉的操作只會讓聲紋變少。
+
+### F16.3 重建時保存「不學」
+
+**重新辨識**（上游 `reassignSpeakers`，`Voiceprints.swift:186`）：同一筆寫入交易裡兩行接點。
+- 刪舊說話者之前：`let forkRebuild = try ForkVoiceLearn.beforeRebuild(db, meetingId, inherited: inherited)`。讀舊說話者（名字、來源、人物、旗標），算每位沿用的新說話者的旗標：
+  - 舊新對應：沿用的 `(name, source, personId)` 對到舊說話者——同名（Swift `lowercased()`）且人物相同的優先，只有同名的次之；
+  - 對到的舊說話者有任何一位是 0 → 0；都是 1 → 1；
+  - 自動帶入（`voiceprint`）的沿用也算（N3）；
+  - 沒被沿用、旗標是 0 的舊名字（標記的、沒對上的）放進 pending。
+- 新說話者都插好之後：`try ForkVoiceLearn.afterRebuild(db, meetingId, forkRebuild)`：寫新說話者的 `learn_voice`，寫 pending。
+- 之後上游的重學迴圈（`JobRunner.swift:599–602`）改呼叫 `ForkVoiceLearn.learn(… reason: .rebuildInherit(declined: declined))`；全域關閉照 §F16.2 不存。
+
+**重新轉錄**（上游 `saveTranscript`）：用既有的接點 `ForkRetranscribe.named`（不加行）。聲音對上、照編號沿用的，上游本來就帶 `learnVoice`；`named` 另外：
+- 標記名字（F2.3 不沿用）和 F12.15 沒對上的舊名字裡旗標是 0 的，放進 pending；
+- `Payload.Unmatched` 多 `declined: Bool?`（JSON 可選，舊的 pending 解成 nil＝false）；`after` 第 3 步寫建議時寫 `ma_retranscribe_suggestion.declined`。
+
+**pending**（新表 `ma_voice_rebuild_declined`，§F16.6）：
+- 一場一列：`op_id`（UUID，這次重建）、`kind`（rediarize／retranscribe）、`names_json`（`[{"key": <Swift lowercased>, "uncertain": Bool}]`）。
+- 跟重建在**同一筆交易**寫；已經有一列（上次沒用完）就**聯集**，換新的 `op_id`。
+- 消耗：F2 套用標記的交易（`applySpeakerTags`，fork 的程式）一開始讀，套上名字的說話者名字在清單裡就同一個 UPDATE 寫 `learn_voice = 0`；交易最後刪掉這一列。沒有標記也刪（`guard !tags.isEmpty` 之前）。
+- 明確打開這個名字（§F16.2 第 7 步）時從清單拿掉。
+- 會議刪除由外鍵刪。
+- 跨重啟：重建已提交、套名還沒做時 app 結束 → pending 留在資料庫；下次這場的套名或重建照樣讀到（Codex 意見 3、5）。
+- 同名多位、有一位是 0：寫 0（Q7 保守）；`uncertain` 只給 log 和 DEBUG 看。
+
+**F12.15 的 Stale**：`retranscribeRetry` 在 `learn` 的第 2 步核對（還沒刪樣本），取代 5.5.1 的 TEMP 觸發器和 `willStore` 裡的核對；`debugOptOutBeforeLearn` 的測試照樣有效。
+
+### F16.4 合併、復原、改名、刪單份、人物頁的交易順序
+
+**合併說話者**（上游 `mergeSpeakers` 的 writer，已取得 `a`（目標）、`b`（來源））：
+- 在寫完合併的聲紋那一行後加接點 `try ForkVoiceLearn.merged(db, meetingId, into: a, from: b)`：
+  - 目標旗標 = `a.learnVoice && b.learnVoice`；
+  - 結果是 0 就刪目標這場的聲紋；
+  - 在復原附表記 `merge_into = into`。
+- 不分名字來源、不分全域開關；不從畫面快取推算（Codex 意見 6）。
+- 之後 `AppModel.swift:1517` 的重學改呼叫 `ForkVoiceLearn.learn(… reason: .merge)`，只有旗標是 1 才存。
+
+**說話者復原**（附表 `ma_speaker_undo_extra`，以快照的 SHA-256 綁定）：
+- `saveSpeakerUndo` 寫完 `speaker_undo` 後：`try ForkSpeakerUndo.saved(db, meetingId: meetingId, snapshot: json)`：
+  - 存 `snapshot_sha = SHA-256(json)`、每位的 `learn_voice`、建議三欄、空的 `merge_samples`、`merge_into = NULL`；
+  - 同一場只有一列（取代）。
+- `undoSpeakerEdit` 刪現有說話者**之前**：`let forkUndo = try ForkSpeakerUndo.begin(db, meetingId, snapshot: json)`：
+  - 讀現在每位說話者（編號、名字、聲音雜湊、旗標、建議）；
+  - 附表的 `snapshot_sha` 等於這份快照才用；
+  - 用的話刪掉 `merge_samples` 裡還在的聲紋（只刪這場、非 enroll）。
+- 迴圈裡每位重建時：`try ForkSpeakerUndo.fill(db, &row, forkUndo)`：
+  - 有附表：旗標 = 快照的值 且（現在同一位——同編號、同名、同聲音雜湊——的值，沒有同一位當 1）；建議 = 快照的；
+  - 沒有附表或對不上（舊快照，Q2）：同一位就用現在的旗標和建議，否則 0、建議空；
+  - 結果是 0 就刪這場這位的聲紋。
+- 復原最後刪附表這一列。
+- 合併時被刪的舊聲紋不還原（F16.4）。
+- 30 份淘汰掉的、孤兒人物不處理：復原本來就不還原聲紋。
+
+**還原編輯前**（R81.3，上游 `restoreEdit`）：
+- 刪說話者之前：`let forkNow = try ForkVoiceLearn.currentSpeakers(db, id)`。
+- 放回快照的每位時：`try ForkVoiceLearn.keepRejection(db, &speaker, forkNow)`：同一位現在是 0 → 0（不學優先），並刪他的聲紋。
+
+**合併兩場會議**（R81、Q6，上游 `applyEdit` 的 `speakerMap` 迴圈）：`try ForkVoiceLearn.mergedMeeting(db, into: id, to: to, other: other, from: from, keptSeconds: seconds * ratio)`。
+- 留下的秒數 > 0，而且是對到這場既有的說話者 → 目標旗標 = 兩者 AND；0 就刪目標這場的聲紋。
+- 複製的新說話者本來就帶原旗標。
+
+**全域關閉時改名**（Q3，上游 `db.renameSpeaker` 的交易）：
+- 在 INSERT…ON CONFLICT 之前加接點 `try ForkVoiceLearn.renaming(db, meetingId, idx: idx, to: name)`。
+- 只在全域關閉、這位現在的名字不是預設、新名字是預設或 `lowercased()` 不同時才做：
+  - 刪這場這位的聲紋；
+  - `person_id = NULL`；
+  - `deleteOrphanPeople`；
+  - `ForkRetranscribe.supersede`。
+- 不建人、不學；其他場不動。
+- 同一筆交易，改名失敗一起回滾。
+- 匯入封包、GoldenDump 用的是新建的說話者（沒有人物），不受影響。
+
+**刪除這份，這場也不再學**（Q5，fork 的人物頁與 `ForkVoiceSources.deleteAndStop`）：
+- 一筆交易：
+  1. 讀這份（人、場、編號、向量，enroll 不行）；
+  2. 刪這份；
+  3. 那場那位說話者還在、`person_id` 相同、跟這份的相似度 ≥ 0.50（`unlikeThreshold`，有效、同維度）→ `learn_voice = 0`，並刪那場那位其他的聲紋；
+  4. 否則只刪這份。
+- 回傳有沒有改成不學。提示：「已刪除，之後不再用這場的聲音認他」或「已刪除這份；這場的說話者已經變了，沒有改『不學』」。
+- 原本的「刪除這份…」照 F12.12。
+
+**人物頁「用這場／不要用這場」**（上游 `setMeetingVoice`）：
+- `if on { storeVoiceprint }` 那一行改成 `if on { try ForkVoiceLearn.peopleOn(db, meetingId:, idx:, personId:) }`：
+  - 全域關閉時不存（UI 本來就不顯示，資料庫這一層再擋一次，Q4）；
+  - 開著時存，有新 id 記來源 `people`。
+- 旗標照上游寫（on 是 1、off 是 0）。
+
+### F16.5 來源紀錄
+
+- 生產的路徑都在 `ForkVoiceLearn.learn`、`peopleOn` 裡，INSERT 成功後同一筆交易寫 `ma_voiceprint_source`，不再經過 `ma_voiceprint_pending`。
+- 新的來源值：`people`（「人物頁打開」）。`rediarize`、`merge`、`tag`、`retranscribe`、`manual`、`suggestion` 照原因給，不再查 `jobs` 表推測。
+- 上游舊路徑（§F16.7）照舊用 pending。啟動時 `resolveIfNeeded` 之後，刪掉配不到聲紋、超過 60 秒的 pending（Codex：舊 pending 可能配錯後來的樣本）。
+
+### F16.6 §F-DB（migration `ma_voice_learn_v1`，只新增 fork 的表和欄位，上游的表不改）
+
+```sql
+CREATE TABLE ma_voice_rebuild_declined (
+  meeting_id INTEGER PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+  op_id      TEXT NOT NULL,
+  kind       TEXT NOT NULL,            -- rediarize / retranscribe
+  names_json TEXT NOT NULL,            -- [{"key": Swift lowercased, "uncertain": Bool}]
+  created_at TEXT NOT NULL
+);
+CREATE TABLE ma_speaker_undo_extra (
+  meeting_id         INTEGER PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+  snapshot_sha       TEXT NOT NULL,     -- SHA-256(speaker_undo.snapshot)：只有完全相同的快照才用
+  speakers_json      TEXT NOT NULL,     -- [{"idx", "learn", "suggestedName", "suggestionReason", "suggestionTime"}]
+  merge_samples_json TEXT NOT NULL DEFAULT '[]',
+  merge_into         INTEGER,
+  created_at         TEXT NOT NULL
+);
+ALTER TABLE ma_retranscribe_suggestion ADD COLUMN declined INTEGER NOT NULL DEFAULT 0;
+```
+
+- 附表不用 `created_at` 對應快照：`Clock.now()` 只到秒，同一秒兩次調整會同值（Codex 意見 7）。上游在改名、重新轉錄、編輯等地方直接刪 `speaker_undo`，附表留著也不會被誤用（SHA 不合）；下一次存快照時取代，會議刪除時外鍵刪。
+- **為什麼不把欄位加進上游的 `SpeakerSnapshot`**（Codex 建議 E）：`shared/golden/fixtures.json` 的 `db/07-merge`、`09-undo`、`12-reassign`、`36/38/42-split` 會把 `speaker_undo.snapshot` 的 JSON 原文傾印進標準答案，加欄位會改變 `shared/golden/expected/`（兩平台共用）；加隨機的操作 id 更會讓兩次結果不同。附表在 fork 的表，標準答案不變。
+- 標準答案的 `db/schema.sql` 不含 `ma_` 表（現況），新 migration 不影響。
+
+### F16.7 相容性
+
+- **GoldenDump**（`Debug/GoldenDump.swift:1220`，獨立的 pool）：照舊呼叫上游的 `learnVoiceprint(learn:)`、`setMeetingVoice`、`mergeSpeakers`、`undoSpeakerEdit`、`renameSpeaker`、`applyEdit`、`restoreEdit`。
+  - 上游的 `learnVoiceprint` **不改**（保留上游語意：`learn` 參數就是使用者的選擇），只剩 GoldenDump 和 DEBUG 用。
+  - 新的接點在 GoldenDump 的 pool 裡照樣執行：不依賴 TEMP、不依賴 `ForkStartup`。
+  - 用 fixtures 的資料推算，結果跟上游相同：合併、復原、編輯時旗標都是 1、zh 沒有建議；`setMeetingVoice` 在預設的全域開啟下照存。實作後一定要跑 `dump-golden` 逐檔比對。
+- **靜態檢查**（加進 `isolation-check.py` 或 `check-fork-migrations`）：`Sources/` 裡除了 `Debug/GoldenDump.swift`、`Store/Voiceprints.swift` 自己，不准再有 `.learnVoiceprint(` 的呼叫。避免之後新的路徑繞過原因。
+- **MCP**（`App/main.swift:6`、唯讀的 pool）：不寫入，不需要任何初始化。
+- **F10 備份、VACUUM、重開**：所有狀態都在 main schema 的表裡，跟著備份、重開都在；沒有 TEMP 物件。
+- **舊資料**：
+  - `speaker_undo` 沒有附表 → Q2 的規則；
+  - `ma_retranscribe_pending` 的 payload 沒有 `declined` → false；
+  - `ma_voiceprint_pending` 舊列照 §F16.5 清；
+  - 5.5.1 的 TEMP 觸發器不再建立（舊程式建的 TEMP 物件只存在當次執行，不在檔案裡）。
+
+### F16.8 接點（目前 78/100）
+
+每行行尾標 `// MA-FORK(F16)`。「改」是把上游既有的一行換成 fork 的呼叫，也算一行。
+
+| # | 檔:位置 | 內容 | 行數 |
+|---|---|---|---|
+| 1 | `Store/AppModel.swift:1882` | 改名的學習 → `ForkVoiceLearn.learn(… reason: ForkVoiceLearn.renameReason(…))` | 1（改） |
+| 2 | `Store/AppModel.swift:1517` | 合併後重學 → `reason: .merge` | 1（改） |
+| 3 | `Services/JobRunner.swift:600–601` | 重新辨識的沿用重學 → `reason: .rebuildInherit(declined:)`（兩行併成一行） | 1（改） |
+| 4 | `Store/Voiceprints.swift` `reassignSpeakers` 刪說話者前 | `beforeRebuild` | 1 |
+| 5 | 同上，插完新說話者後 | `afterRebuild` | 1 |
+| 6 | `Store/Voiceprints.swift` `setMeetingVoice` 的存 | `peopleOn` | 1（改） |
+| 7 | `Store/Voiceprints.swift` | `static func forkStoreVoiceprint(…) { try storeVoiceprint(…) }`（同 `forkSaveSpeakerUndo` 的做法） | 1 |
+| 8 | `Store/SpeakerEdits.swift` `mergeSpeakers` | `ForkVoiceLearn.merged` | 1 |
+| 9 | `Store/SpeakerEdits.swift` `saveSpeakerUndo` | `ForkSpeakerUndo.saved` | 1 |
+| 10 | `Store/SpeakerEdits.swift` `undoSpeakerEdit` 刪說話者前 | `ForkSpeakerUndo.begin` | 1 |
+| 11 | 同上，迴圈裡 | `ForkSpeakerUndo.fill` | 1 |
+| 12 | `Store/MeetingEdits.swift` `restoreEdit` 刪說話者前 | `currentSpeakers` | 1 |
+| 13 | 同上，放回說話者的迴圈 | `keepRejection` | 1 |
+| 14 | `Store/MeetingEdits.swift` `applyEdit` 的 `speakerMap` 迴圈 | `mergedMeeting` | 1 |
+| 15 | `Store/AppDatabase.swift:1072` `renameSpeaker` | `ForkVoiceLearn.renaming` | 1 |
+| 16 | `Views/MeetingDetailView.swift:224` | 預填勾選 → `ForkVoiceLearn.opened(detail, idx)` | 1（改） |
+| 17 | `Views/TranscriptTab.swift:544` | 同上 | 1（改） |
+| 18 | `Services/JobRunner.swift` `rediarize` 的 `let output = try await task.value` | DEBUG 注入合成的分群結果：`ForkVoiceDebug.rediarizeOutput(job.meetingId) ?? task.value`（release 版永遠是 nil） | 1（改） |
+
+- 合計 **+18 → 96/100**。實作後以 `isolation-check.py` 的計數為準。
+- 既有接點：
+  - `learnVoiceprint` 裡的 `remembersVoice` 留給上游舊路徑；
+  - `renameSpeaker` 開頭的 `ForkVoiceGuard.holds` 不動（行為改在 fork 裡）；
+  - `saveTranscript` 的 `ForkRetranscribe.named` 不動（內容擴充）。
+- **超過 100 時的整併**（依序，直到夠）：
+  1. 7 改成 fork 自己的複本，加文字比對檢查（同 DF8）：−1；
+  2. 12、13 併成一行（`restoreEdit` 的放回迴圈前一次處理）：−1；
+  3. 16、17 改由 `ForkVoiceScores.annotate`（既有接點）記下載入時的值、`renameReason` 比對：−2，代價是視窗打開後資料庫又改了時判斷較粗（F16.1 寫的情況會退回「以資料庫為準」）；
+  4. 14（合併兩場）延後到下一版：−1。
+
+### F16.9 驗證（check.sh 新增 #17 `voice-learn`，`scripts/fork/f16-voice-learn-check.py`）
+
+DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id、合成聲紋，跑**真的 Swift 流程**（透過 shiyinctl 和 `mavoice`）。全域開關用啟動參數 `-voiceprints NO` 重開（`AppSettings.flag` 讀 `bool(forKey:)`）。
+
+每一步之後倒出：
+- `speakers`（旗標、人物、建議三欄）；
+- `voiceprints`（id、人、場、編號、向量雜湊）；
+- `ma_voiceprint_source`、`ma_voiceprint_pending`、`ma_voice_rebuild_declined`、`ma_speaker_undo_extra`。
+
+逐筆比預期，包括沒參與的第三位。案例：
+
+1. 改名：視窗勾選打開／取消／沒動過（打開後資料庫改成 0 → 不學）、名字選單、套用建議、待確認、防呆三個選項；取消、全域關、改回預設之後下一筆合併的來源是 `merge`。
+2. 合併：目標 × 來源的旗標四種組合 × 名字來源（manual、suggestion、tag、voiceprint、default）× 全域開／關。
+3. 復原：新快照（含合併的混合樣本被拿掉、快照後人物頁關掉的保留）、舊快照（把 `speaker_undo` 換成升級前格式、刪附表）、同一秒連續兩次調整再復原、F2「只改這句」再復原、附表的 SHA 對不上。
+4. 重新辨識（#18 的注入）：沿用、自動帶入（N3）、標記重新對上到不同編號、同名兩位一位不學、全域關閉（沒有新聲紋、名字沿用）；**重建提交後、套標記前結束 app**（DEBUG 在 `afterRebuild` 之後丟錯），重開再套用仍不學。
+5. 重新轉錄（`mavoice retranscribe`）：沿用、標記、沒對上的建議（`declined`）、套用那個建議不學；5.5.1 的 `learn_optout` 四項照舊。
+6. 全域關閉改名：改成別人、改回預設、只差大小寫、同名；注入中途錯誤時名字、連結、聲紋一起回滾。
+7. 刪除並不再學：同一位、重新轉錄後編號被別人用了、會議已刪。
+8. 人物頁 on/off（全域開；全域關時 DB 層不新增）。
+9. 品質：7 秒、> 0.95 重複、第 31 份、F2 合併風險 0.4（`Diarizer.swift:40`），旗標照允許、沒有樣本、沒有來源紀錄。
+10. 合併兩場會議、還原編輯前（Q6、不學優先）。
+11. 不變量：每一步之後檢查「0 的說話者那場沒有聲紋」。
+
+另外：
+- `dump-golden` 跑兩次，跟 `shared/golden/expected/` 逐檔相同。
+- 靜態檢查（§F16.7）。
+- `isolation-check`、`check-fork-migrations`（舊資料庫升級）都過。
+- 5.5.1 的 #16 全過。
+- 真人錄音：AMI ES2004a/b 用獨立的測試版跑一次真的重新辨識和重新轉錄。
+- 使用者實測見 tasks VP2。
+
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
 
 ### F-DB.1 規則
@@ -1356,3 +1611,4 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 | DF17 | fork 的全域快捷鍵 ID 用 `0x4D41_xxxx`（「MA」＋序號），上游的 ID 照上游的小數字；靜態檢查擋重複（F14.1，2026-11-25 合併上游 5.1.1 時） | 照上游的規則接在後面（3、4…）：上游下一版再加快捷鍵又會撞，而且撞了不報錯。改上游 `register` 讓它撞號時報錯：要多改上游的行（接點已滿）。不同的 signature：`register` 的 signature 寫死在上游，同樣要改上游 |
 | DF18 | fork 的 F3 靜音退場，改用上游 5.2.2～5.5 的暫停麥克風（R116、§90）；只留暫停時即時轉錄的混音用電腦聲音（2 行），F3.4 的提醒不留（F15.1、F15.2，2026-12-01 使用者決定） | 兩個並存：同一組 ⌃⌥⌘M、⇧⌘M 註冊兩次，後一組沒作用；錄音畫面、選單列、錄音島各有兩個麥克風按鈕；要藏起上游的需要的接點遠超過 100。保留 F3、拿掉上游的：上游的逐字稿標示、`mic_pauses`、Windows 對齊都要自己維護，每次合併在同樣的地方衝突。保留 F3.4 的提醒：上游暫停時麥克風的音量記成 0，要多 5～6 行接點拿真的音量，先不做，用過覺得需要再加 |
 | DF19 | 上游的「拾音雲端」（R136）在 fork 不顯示：帳號的雲端那一格、舊用戶的帳號彈窗各用 1 行接點拿掉，「即將推出」的字串用 phrases 拿掉，其他雲端字串保留上游的名稱（F15.4，2026-12-01 使用者決定） | 照上游：會議助手的介面寫「會議助手雲端・即將推出」，像是 fork 自己的服務。品牌不換「拾音雲端」、照樣顯示：介面上出現上游的服務和作者的商業方案，跟 F13 不放原作者資訊的方向不合。改上游的 `CloudService.released`：本來就是 false，問題是停用的那一格照樣顯示 |
+| DF20 | 聲紋學習改成「每次寫入帶有型別的原因，在寫入交易最前面用資料庫當下的值決定連結、刪舊樣本、旗標、能否新增」；重建說話者時在同一筆重建交易把「不學」寫到新的說話者，暫時對不上的名字存成有範圍、用完即消耗的 pending；說話者復原用 fork 附表、以快照的 SHA-256 綁定（F16，2026-12-01 使用者決定 Q1、Q3、Q5、N2；REV-voiceprint） | 在上游 `learnVoiceprint` 既有接點裡事後判斷＋TEMP 觸發器記被覆寫前的值、拒絕名單（AN-voiceprint 方案 A）：判斷時舊樣本已刪、人已連、來源已寫，回 false 也回不到原狀；AFTER UPDATE 會在判斷前就把拒絕名單清掉（REV-voiceprint 已重現）；TEMP 只在同一條寫入連線，GoldenDump 的獨立 pool、重開 app、重建與套名之間結束都會漏。直接改上游 `learnVoiceprint` 的簽章與語意（方案 B 整個搬進上游）：違反 §F0、上游行數多，GoldenDump 的上游語意也跟著變。各入口自己傳 `learn`（方案 D 單獨用）：規則分散，新的路徑容易漏。永久的 `(會議, 名字)` 拒絕表（方案 C）：多一份要跟人物改名、分割合併、復原保持一致的第二份真相。把旗標、建議加進上游 `SpeakerSnapshot`（方案 E）：標準答案會傾印快照 JSON，`shared/golden/expected/` 會變。以 Bool 是否 nil 判斷明確：重新辨識、重新轉錄也傳 Bool，改名視窗傳的是預填值 |
