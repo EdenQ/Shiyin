@@ -27,29 +27,39 @@ Meeting Assistant is a fork of [Shiyin 拾音](https://github.com/juinwei7/Shiyi
 
 - **Recording**: microphone only, microphone + computer audio (Zoom, Meet, Teams), or computer audio only; live transcript, levels, pause, highlights, notes; input alerts; reconnects when you switch headphones; reminds you to record when an online meeting starts; recovers recordings after a crash. ⌃⌥⌘R starts or stops recording and ⌃⌥⌘B marks a highlight from any app
 - **Tag speakers while recording**: tap a name on the recording screen to mark who is talking; after recording the tags are matched to the identified speakers, and skipped when they don't match or conflict
-- **Mute the microphone while recording**: when recording an online meeting with microphone + computer audio, press ⌃⌥⌘M or the microphone icon on the recording screen; muted stretches of the microphone aren't recorded, with a reminder if you forget to unmute
+- **Pause the microphone while recording**: when recording an online meeting with microphone + computer audio, press ⌃⌥⌘M in any app (or ⇧⌘M, the microphone icon on the recording screen, the menu bar or the recording island); while paused only computer audio is recorded, and the transcript marks the paused stretch
+- **Live translation**: for meetings in another language, the live transcript can be translated into your interface language as you record (translation first, original first, or translation only), with floating subtitles on ⌃⌥⌘T; finished transcripts can be translated too, and exported with the translation. It uses macOS's built-in translation on this Mac
 - **Recording island**: the small window at the top of the screen while recording; keep it on the built-in display, the display with the main window, or follow the display you're using
 - **Screens during meetings**: while recording, press ⌃⌥⌘S (or Screenshot on the recording island or the recording screen) to capture what's shared on screen, or paste or drag in photos; each screen is tied to its moment in the recording, shows up in the transcript, and the text on it is searchable. Meeting notes use what's on the screens (notes tools that can see images get the images too), and exported notes, transcripts and .shiyin packages include them. The first screenshot asks for macOS Screen Recording permission
 - **Stop timer**: next to the recording clock, choose 30 minutes to 3 hours from now, or a specific time, and recording stops and transcribes on its own; a 30-second countdown comes first, and Keep Recording carries on
-- **Local transcription**: whisper.cpp + Breeze ASR 25 (MediaTek), or optionally Qwen3-ASR 1.7B or macOS speech recognition; Japanese and Korean meetings use Whisper large-v3-turbo, Cantonese uses Qwen3-ASR. Long recordings are transcribed in chunks, so even 4-hour meetings stay within memory
+- **Local transcription**: whisper.cpp + Breeze ASR 25 (MediaTek), or optionally Qwen3-ASR 1.7B or macOS speech recognition; Japanese and Korean meetings use Whisper large-v3-turbo, Cantonese uses Qwen3-ASR. Long recordings are transcribed in chunks, so even 4-hour meetings stay within memory; with microphone + computer audio, speaker echo can be removed before transcription; queued meetings can be moved to the front with Transcribe Next
 - **Meeting language**: Chinese, English, Japanese, Cantonese or Korean per meeting, detected automatically after recording starts
-- **Speakers and voice matching**: each transcript segment is labeled with a speaker; once you name someone, their voice is recognized in later meetings, with the reason shown (how similar, who came second). Naming a speaker whose voice doesn't match that person asks first; the People page lists each person's voice samples, flags samples to check, and lets you delete one. After transcribing again, names follow the voices, and names that no longer match become questions to confirm
-- **Meeting notes**: templates for general meetings, 1:1s, interviews, lectures and brainstorms, or your own; Claude Code, Codex CLI, Anthropic API, OpenAI API, Gemini API, OpenAI-compatible APIs (including local Ollama and LM Studio), or no notes. Edit and undo; mind map; topic timeline; add reference documents (PDF, Word, PowerPoint, images)
+- **Speakers and voice matching**: each transcript segment is labeled with a speaker; once you name someone, their voice is recognized in later meetings, with the reason shown (how similar, who came second). Naming a speaker whose voice doesn't match that person asks first; the People page lists each person's voice samples, flags samples to check, and lets you delete one. After transcribing again, names follow the voices, and names that no longer match become questions to confirm When naming a speaker you can choose not to use that voice, and the People page can turn off a single meeting's voice
+- **Glossary**: add the correct spelling of names and terms under Glossary in the main window's sidebar, in groups, with import and export; transcription puts the words related to this meeting first
+- **Meeting notes**: templates for general meetings, 1:1s, interviews, lectures and brainstorms, or your own; Claude Code, Codex CLI, Antigravity, Anthropic API, OpenAI API, Gemini API, OpenAI-compatible APIs (including local Ollama and LM Studio), or no notes. Edit and undo, with version history (see earlier versions or switch to one); after answering the questions to review, Find More to Confirm asks again; mind map; topic timeline; add reference documents (PDF, Word, PowerPoint, images)
 - **Notes list view**: copy each section on its own (for Slack or email), topic bands split by the time of each point, a table of contents when there are many topics
-- **Export and share**: notes (Markdown, PDF, Word), mind map (PNG, PDF, SVG), transcript (txt, Markdown, srt, vtt, Word), audio (m4a, wav), whole-meeting package (.shiyin)
-- **Ask your meetings**: ask one meeting or all of them in plain language; answers link to the recording time
+- **Export and share**: notes (Markdown, PDF, Word), mind map (PNG, PDF, SVG), transcript (txt, Markdown, srt, vtt, Word), audio (m4a, wav), whole-meeting package (.shiyin), with progress and Cancel for large exports; Send by email prepares the attachments and opens your mail app. Signed in to your company's enterprise server, you can share a meeting with colleagues or create a link (with a password, or view only), and import from a link
+- **Ask your meetings**: ask one meeting or all of them in plain language; answers start with the conclusion, then key points and sources linked to the recording time, and understand dates like "last week"
 - **Let AI tools read your meetings (MCP)**: add to Claude Code, Codex or Claude Desktop in one click; read-only
 - **Organize**: folders, full-text search, trash (restorable for 30 days), scheduled database backups
 - **More**: playback speed, term corrections, automatic m4a compression, notifications, in-app updates, Help → Report a Problem…
 
-![Mind map](../docs/images/en/mindmap.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/images/en/mindmap-dark.png">
+  <img src="../docs/images/en/mindmap.png" alt="Mind map">
+</picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../docs/images/en/transcript-dark.png">
   <img src="../docs/images/en/transcript.png" alt="Transcript and speakers">
 </picture>
 
-<sub>The demo recording in the transcript screenshot is from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (ES2004a, CC BY 4.0).</sub>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/images/en/recording-dark.png">
+  <img src="../docs/images/en/recording.png" alt="Recording">
+</picture>
+
+<sub>The live transcript in the recording screenshot is an excerpt from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (ES2004a, CC BY 4.0).</sub>
 
 ## System requirements
 
@@ -88,13 +98,15 @@ Without `make-signing-cert.sh --trust` the app is signed ad hoc, and macOS may a
 |---|---|
 | Recordings, transcripts, database, models | `~/Library/Application Support/Shiyin` (mode 700, not synced by iCloud); scheduled database backups in `backups/` in the same folder |
 | Recording, transcription, speaker identification | By default (local Breeze, Qwen3-ASR or macOS speech recognition) entirely on your Mac, no network |
-| Enterprise server (only if you sign in and choose the company server for transcription) | Recordings are sent to your company's own server for transcription and deleted afterwards; speaker identification and voice prints stay on this Mac. With the "Company" notes tool, transcripts are sent to the company server for notes. The sign-in token is kept in the Keychain |
+| Enterprise server (only if you sign in and choose the company server for transcription) | Recordings are sent to your company's own server for transcription and deleted afterwards; speaker identification and voice prints stay on this Mac. With the "Company" notes tool, transcripts are sent to the company server for notes. When you share a meeting or create a link, the meeting package (notes, transcript, and the audio if you choose) is stored on the company server until you stop sharing or it expires. The sign-in token is kept in the Keychain |
 | Notes, proofreading, Ask, speaker guesses | Transcript text, your notes, text read from reference documents and from meeting screens (notes tools that can see images also get the images), the glossary and basic meeting details go to the notes tool you chose (Claude, Codex, Anthropic, OpenAI, Google, the URL of an OpenAI-compatible API, or the company server); audio is not sent to notes tools. With a local OpenAI-compatible API (Ollama, LM Studio) the content stays on this Mac |
 | AI tools reading meetings (only when turned on) | Meeting content you ask about in an AI tool is handled by that tool; read-only |
 | Voice prints | Voice features (numbers, not audio) stay in the local database, are never uploaded or put in exported packages; you can view, delete or turn them off |
 | Report a problem | Opens this repo's Issues in your browser only when you click "Report on GitHub"; you review and send it yourself, with no meeting content |
 | Usage statistics | None |
 | API keys | Stored in the macOS Keychain, never in files or logs |
+| Live translation | Uses macOS's built-in translation on this Mac; translations are stored locally |
+| Send by email | Meeting Assistant only prepares the attachments and opens your mail app; you choose the recipients and send it |
 | Local transcription, "No notes" (or local Ollama / LM Studio), no enterprise server | Recordings and meeting content never leave this Mac (downloading models and checking for updates still use the network) |
 
 ## Development
