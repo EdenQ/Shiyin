@@ -1868,7 +1868,7 @@ final class AppModel {
     /// learnVoice：要不要用這段聲音認他（R130.1）；nil 照這位說話者上次的選擇（套用建議、待確認傳 true，R130.3）
     func renameSpeaker(_ idx: Int, to name: String, source: String = "manual", learnVoice: Bool? = nil) {
         guard let id = selection else { return }
-        if ForkVoiceGuard.holds(self, meetingId: id, idx: idx, name: name, source: source) { return }   // MA-FORK(F12)：取名前檢查聲音（F12.6～F12.9）
+        if ForkVoiceGuard.holds(self, meetingId: id, idx: idx, name: name, source: source, learnVoice: learnVoice) { return }   // MA-FORK(F12)：取名前檢查聲音（F12.6～F12.9）；記住「用這段聲音認得他」（F15.8）
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // 清空就回到預設名稱，用會議語言（會帶進會議紀錄和匯出），不是介面語言
         let language = detail?.meeting.meetingLanguage ?? .zh

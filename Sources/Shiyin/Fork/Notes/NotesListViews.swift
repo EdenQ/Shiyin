@@ -74,7 +74,7 @@ struct ForkNotesList<Header: View>: View {
                                 model.notesCollapsedTopics = allOpen ? Set(notes.topics.indices) : []
                             }
                             .buttonStyle(.borderless)
-                            .foregroundStyle(Color.celadon)
+                            .foregroundStyle(.secondary)   // 青瓷綠只給狀態（上游 R128.6，F15.7）
                             .font(.callout)   // 不跟著文字大小（同編輯列）
                         }
                         VStack(alignment: .leading, spacing: 8) {
@@ -198,7 +198,7 @@ struct SectionCopyButton: View {
         }
         .buttonStyle(.borderless)
         .font(.callout)
-        .foregroundStyle(Color.celadon)
+        .foregroundStyle(.secondary)   // 青瓷綠只給狀態（上游 R128.6，F15.7）
         .help(help)
         .accessibilityLabel(help)
     }
@@ -207,6 +207,7 @@ struct SectionCopyButton: View {
 /// 一條紀錄：符號、內容、待確認的標記、時間點（R6.4：點時間點就跳到錄音那裡）。
 /// 時間點平常淡色、在行尾對齊成一欄，滑過這一條才變青瓷綠（fork F4.2）；「？」放在時間點前面，照舊琥珀色
 struct NoteRow: View {
+    @Environment(AppModel.self) private var model
     let item: MeetingNotes.Item
     let symbol: String
     var symbolColor: Color? = nil
@@ -223,10 +224,11 @@ struct NoteRow: View {
                 .selectableUnlessEditable(ref != nil && detail != nil)   // 上游 R100：可以就地編輯的條目不設成可選取（點了編輯）
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let ref, let detail { ReviewMarker(ref: ref, count: detail.reviewCount(ref)) }
-            if !item.time.isEmpty { ForkSubduedTimeButton(time: item.time, highlighted: hovering) }
+            if !item.time.isEmpty { ForkSubduedTimeButton(time: item.time, highlighted: hovering, anchor: ref?.anchor) }
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .modifier(ForkPlayingRowBackground(playing: ref != nil && model.player.anchor == ref?.anchor))   // 上游 R127.3（F15.7）
     }
 }
 
@@ -261,7 +263,7 @@ struct TopicBlock: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(expanded ? String(localized: "收合這個議題") : String(localized: "展開這個議題"))
-                TimeButton(time: topic.start)
+                TimeButton(time: topic.start, anchor: "topic:\(index)")   // 正在播放這個議題時強調色（上游 R127.4）
                 Button(action: onToggle) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         // 標題太長時換行，不截斷（在 ScrollView 裡，可以用 fixedSize）
@@ -413,11 +415,12 @@ struct ForkActionItemsTable: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(ForkPlayingRowBackground(playing: ref != nil && model.player.anchor == ref?.anchor))   // 上游 R127.3（F15.7）
                     .noteItemActions(ref: detail == nil || model.editingNoteItem == ref ? nil : ref, text: item.task, time: item.time)
                     .gridColumnAlignment(.leading)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if let ref, let detail { ReviewMarker(ref: ref, count: detail.reviewCount(ref)) }
-                        if !item.time.isEmpty { ForkSubduedTimeButton(time: item.time, highlighted: hovered == index) }
+                        if !item.time.isEmpty { ForkSubduedTimeButton(time: item.time, highlighted: hovered == index, anchor: ref?.anchor) }
                     }
                 }
                 .onHover { inside in

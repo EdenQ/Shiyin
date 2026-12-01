@@ -18,7 +18,7 @@ enum ShareMailText {
         case .package:
             let contents = meeting.hasAudio ? String(localized: "會議紀錄、逐字稿和錄音") : String(localized: "會議紀錄和逐字稿")
             return String(localized: "附件是「\(title)」（\(date)）的拾音會議檔。裝了拾音的話直接打開，\(contents)都會匯入。")
-                + "\n\n" + String(localized: "還沒有拾音：\(website)")
+                + Brand.paragraph(String(localized: "還沒有拾音：\(website)"))   // MA-FORK(F15)：品牌拿掉這句時連空行（F15.5）
         case .notes:
             let intro = String(localized: "附件是「\(title)」（\(date)）的會議紀錄。")
             let summary = (meeting.decodedNotes?.summary ?? []).map(\.text).filter { !$0.isEmpty }

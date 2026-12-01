@@ -1184,7 +1184,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 ### F15.1 F3 退場（DF18）
 
 - 刪 `Sources/Shiyin/Fork/Mute/`、`scripts/fork/f3-mute-check.py`；上游檔裡 F3 的接點全部拿掉（RecordingIsland、ShiyinApp、Recorder、RecordingWriter、GlobalHotKey（`register`／`unregister` 改回 private、handler 那行）、AppModel（選單列圖示、`mainWindowInFront` 改回 private）、IslandView、MenuBar、RecordingView），共 29 行。`ForkStartup`、`ForkDebug`（`hotkey mute`）、check.sh（F3 那項）跟著改。
-- 設定搬移（`ForkStartup.install`，不加接點）：`muteHotKey` 是 false、而且還沒搬過（fork 自己的鍵 `maMuteHotKeyMigrated`）時，把上游的 `micHotKey` 設成 false；搬完記下，之後使用者在上游的設定打開就照上游。`muteHotKey` 本身留著不刪（降回 5.1.2 時照舊）。
+- 設定搬移（`ForkStartup.install` → `ForkUpstream55.install`，`Fork/Upstream55/`，不加接點）：`muteHotKey` 是 false、而且還沒搬過（fork 自己的鍵 `maMuteHotKeyMigrated`）時，把上游的 `micHotKey` 設成 false；搬完記下，之後使用者在上游的設定打開就照上游。`muteHotKey` 本身留著不刪（降回 5.1.2 時照舊）。
 
 ### F15.2 暫停時即時轉錄的混音（DF18）
 
@@ -1194,7 +1194,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 
 ### F15.3 快捷鍵按鍵組合檢查
 
-- 見 §F14.1 的 5.5.1 段。
+- 見 §F14.1 的 5.5.1 段。check.sh #7 改成上游暫停麥克風的 DEBUG 檢查（`scripts/fork/f15-micpause-check.py`：`micpause`、`hotkey mic` 切換，錄音檔那段左聲道是 0、電腦聲音照常、`mic_pauses` 兩筆、⌃⌥⌘M 只在錄音中註冊）；#8（F3 的提醒）拿掉。
 
 ### F15.4 藏起雲端（DF19）
 
@@ -1206,15 +1206,19 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
 
 - `brand.json` 的 `phrases`：「還沒有拾音：%@」（繁中、簡中）、「Don't have Shiyin yet? %@」「 Don't have Shiyin? %@」（英文）換成空字串。
 - 格式碼檢查（§F7.2 `checked`）原本要求換前換後的格式碼一樣；拿掉型的 phrase 標 `"dropsFormat": true` 時，換後可以少掉那幾個格式碼（多的引數 `String(format:)` 不用）。沒標的照舊嚴格。
-- `EmailDraft.body` 那句是長句的後半，拿掉後句尾是「。」／「.」。`ShareMailText.body` 那句是單獨一段，上游在前面接 `"\n\n"`：改寫那 1 行為 `ForkBrand.paragraph(String(localized: …))`（空字串時連空行都不加），內文最後不會多出空行（1 行接點）。
+- `EmailDraft.body` 那句是長句的後半，拿掉後句尾是「。」／「.」。`ShareMailText.body` 那句是單獨一段，上游在前面接 `"\n\n"`：改寫那 1 行為 `Brand.paragraph(String(localized: …))`（`Fork/Upstream55/ForkUpstream55.swift` 的 extension；空字串時連空行都不加），內文最後不會多出空行（1 行接點）。
+- `required` 檢查原本看「換完有沒有 `to`」，拿掉型的 phrase 看不出來：這幾條另外列 `absent`（換完不能再出現的字，例如「還沒有會議助手」「雲端即將推出」），上游改了句子、對不到就建置失敗（`brand-test.py` 有改壞句子的案例）。
 
 ### F15.6 分享的封包帶標記
 
 - 見 §F-DB.3（`exportBundle(meetingId:)` 2 行，`export` 那 1 行拿掉）。
 
-### F15.7 紀錄條列頁
+### F15.7 紀錄條列頁、元件複本
 
-- 見 §F4.4 的 5.5.1 段。
+- 見 §F4.4 的 5.5.1 段。`ForkSubduedTimeButton` 多 `anchor`（上游 `TimeButton` 同樣加了）；上游 `PlayingRowBackground` 是 private，fork 照抄成 `ForkPlayingRowBackground`，條目（`NoteRow`）和待辦的事項欄都套上。
+- 上游 `AutoSpeakerName` 改成自己畫的選單（`FloatingMenuDropdown`，R105.5）、名字灰字（R128.3）：fork 的兩個複本 `ForkTaggedSpeakerName`（F2）、`ForkAutoSpeakerName`（F12，選單最上面的依據改成 `.header`）照著改。
+- 上游 `NotesSection` 加了卡片（`NotesCard`）、標題小一號，`ActionItemsTable` 的時間點改成靠右的一欄：F4 的 `ForkNotesSection`、`ForkActionItemsTable` 保留 F4 的排版（色條、條數、欄位順序），不帶卡片（使用者決定 F4 保留排版）。
+- fork 的 `FlowLayout`（議題的「N 段」）跟上游 5.5 新加的同名，改名 `ForkFlowLayout`。
 
 ### F15.8 改名防呆和「用這段聲音認得他」
 

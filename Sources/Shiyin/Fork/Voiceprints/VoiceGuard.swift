@@ -23,6 +23,8 @@ enum ForkVoiceGuard {
         var other: ForkVoiceScores.Ranked
         /// 取的名字的人既有樣本裡最高的；nil 是還沒有樣本
         var target: Double?
+        /// 上游改名視窗的「用這段聲音認得他」（R130.1）：nil 是照上游的預設；擋下後再改名時照這個（F15.8）
+        var learnVoice: Bool? = nil
         var id: String { ForkVoiceSources.key(meetingId, idx) }
     }
 
@@ -47,7 +49,7 @@ enum ForkVoiceGuard {
     private static var releases: [String: Release] = [:]
 
     /// 上游 `AppModel.renameSpeaker` 開頭的接點（`// MA-FORK(F12)`）：回 true 是先擋下（不改名），等使用者回答
-    static func holds(_ model: AppModel, meetingId: Int64, idx: Int, name: String, source: String) -> Bool {
+    static func holds(_ model: AppModel, meetingId: Int64, idx: Int, name: String, source: String, learnVoice: Bool? = nil) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = ForkVoiceSources.key(meetingId, idx)
         if let release = releases.removeValue(forKey: key), release.name == trimmed,
@@ -60,7 +62,8 @@ enum ForkVoiceGuard {
         let verdict = evaluate(model.db, meetingId: meetingId, idx: idx, name: trimmed)
         guard verdict.warn, let other = verdict.other else { return false }
         let current = model.detail?.meeting.id == meetingId ? (model.detail?.speakers[idx] ?? "") : ""
-        let item = Item(meetingId: meetingId, idx: idx, current: current, name: trimmed, source: source, other: other, target: verdict.target)
+        let item = Item(meetingId: meetingId, idx: idx, current: current, name: trimmed, source: source, other: other, target: verdict.target,
+                        learnVoice: learnVoice)
         model.fork.voiceGuard.removeAll { $0.id == item.id }
         model.fork.voiceGuard.append(item)
         model.fork.voiceGuardShowing = true
@@ -101,7 +104,8 @@ enum ForkVoiceGuard {
         guard choice != .cancel else { return }
         for item in items {
             releases[item.id] = Release(name: item.name, warned: choice == .keep, noVoice: choice == .nameOnly)
-            model.renameSpeaker(item.idx, to: item.name, source: item.source)
+            // 「只改名」就是上游的不學（R130.2）；其他照使用者在改名視窗的選擇（F15.8）
+            model.renameSpeaker(item.idx, to: item.name, source: item.source, learnVoice: choice == .nameOnly ? false : item.learnVoice)
         }
     }
 

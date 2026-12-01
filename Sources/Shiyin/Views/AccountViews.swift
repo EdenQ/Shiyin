@@ -102,6 +102,7 @@ struct AccountChooser: View {
     /// 雲端還沒開放時雲端那一列照樣在、停用（R136.8）；彈窗、設定沒有「只用這台電腦」
     private var visibleRows: [Row] {
         var rows: [Row] = [.cloud, .company]
+        if ForkCloud.hidden { rows.removeAll { $0 == .cloud } }   // MA-FORK(F15)：不顯示拾音雲端（F15.4）
         if mode == .onboarding { rows.append(.local) }
         return rows
     }

@@ -41,28 +41,25 @@ struct ForkAutoSpeakerName: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Menu {
-                Text(ForkVoiceScores.autoBasis(basis, name: name))   // F12.4：依據
-                Divider()
+            // 照上游 5.5 的 AutoSpeakerName：自己畫的選單（R105.5）、名字灰字（R128.3）（F15，§F-UP）
+            FloatingMenuDropdown(name: name, chevron: false, entries: {
+                var items: [MenuEntry] = [.header(ForkVoiceScores.autoBasis(basis, name: name)), .divider]   // F12.4：依據
                 if !others.isEmpty {
-                    Section("是別人：") {
-                        ForEach(others, id: \.self) { other in
-                            Button(other) { model.renameSpeaker(idx, to: other) }
-                        }
-                    }
+                    items.append(.header(String(localized: "是別人：")))
+                    items += others.map { other in .action(other) { model.renameSpeaker(idx, to: other) } }
+                    items.append(.divider)
                 }
-                Button("其他人…（到逐字稿改名）") { model.tab = .transcript }
-                Divider()
-                Button("不是\(name)（不知道是誰）") { model.rejectVoiceprintMatch(idx) }
-            } label: {
-                Text(name).foregroundStyle(Color.speaker(idx))
+                items.append(.action(String(localized: "其他人…（到逐字稿改名）")) { model.tab = .transcript })
+                items += [.divider, .action(String(localized: "不是\(name)（不知道是誰）")) { model.rejectVoiceprintMatch(idx) }]
+                return items
+            }) {
+                Text(name)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            // 選單按鈕在畫面上只畫標題的文字（標籤裡的背景會被拿掉），「自動」標記要放在選單外面
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, -6).padding(.vertical, -3)
             Text("自動")
                 .font(.caption2)
+                .fixedSize()
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(Color.secondary.opacity(0.15), in: Capsule())

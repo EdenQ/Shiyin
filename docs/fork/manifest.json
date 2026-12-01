@@ -1027,7 +1027,7 @@
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
           "line": 1871,
-          "hook": "if ForkVoiceGuard.holds(self, meetingId: id, idx: idx, name: name, source: source) { return }"
+          "hook": "if ForkVoiceGuard.holds(self, meetingId: id, idx: idx, name: name, source: source, learnVoice: learnVoice) { return }"
         },
         {
           "file": "Sources/Shiyin/Views/PeopleViews.swift",
@@ -1076,6 +1076,65 @@
         "python3 scripts/fork/brand-test.py",
         "scripts/fork/check.sh --only 3"
       ]
+    },
+    "F15": {
+      "title": "合併上游 5.5.0（F3 退場改用上游的暫停麥克風、藏起拾音雲端、分享郵件拿掉上游官網）",
+      "requirements": "docs/fork/requirements.md F15",
+      "design": "docs/fork/design.md §F15、DF18、DF19",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Upstream55/ForkUpstream55.swift",
+        "scripts/fork/f15-micpause-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Capture/RecordingWriter.swift",
+        "Sources/Shiyin/IO/ShareMailText.swift",
+        "Sources/Shiyin/Views/AccountViews.swift"
+      ],
+      "symbols": [
+        "ForkUpstream55",
+        "ForkUpstream55.install",
+        "ForkCloud",
+        "ForkCloud.hidden",
+        "Brand.paragraph"
+      ],
+      "keywords": [
+        "maMuteHotKeyMigrated",
+        "拾音雲端",
+        "還沒有拾音"
+      ],
+      "settingsKeys": [
+        "maMuteHotKeyMigrated"
+      ],
+      "debugCommands": [],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
+          "line": 197,
+          "hook": "let micPaused = lock.withLock { micMuted }"
+        },
+        {
+          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
+          "line": 200,
+          "hook": "} else if micPaused { onMix?(frames[1])"
+        },
+        {
+          "file": "Sources/Shiyin/IO/ShareMailText.swift",
+          "line": 21,
+          "hook": "+ Brand.paragraph(String(localized: \"還沒有拾音：\\(website)\"))"
+        },
+        {
+          "file": "Sources/Shiyin/Views/AccountViews.swift",
+          "line": 105,
+          "hook": "if ForkCloud.hidden { rows.removeAll { $0 == .cloud } }"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/brand-test.py",
+        "python3 scripts/fork/hotkey-id-check.py",
+        "scripts/fork/check.sh --only 7"
+      ]
     }
   },
   "highRisk": [
@@ -1101,7 +1160,7 @@
     },
     {
       "what": "fork 照上游元件做的複本",
-      "where": "ForkTaggedSpeakerName（AutoSpeakerName）、ForkSubduedTimeButton（TimeButton）、ForkNotesSection（NotesSection）、ForkActionItemsTable（ActionItemsTable）",
+      "where": "ForkTaggedSpeakerName（AutoSpeakerName）、ForkSubduedTimeButton（TimeButton）、ForkNotesSection（NotesSection）、ForkActionItemsTable（ActionItemsTable）、ForkPlayingRowBackground（PlayingRowBackground，private）、LiveLineRow 裡用上游的 LiveLineText（5.5.1）",
       "why": "上游改了原本的元件，fork 的複本不會跟著變；監看看到這幾個上游元件有改時要比對"
     },
     {

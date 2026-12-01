@@ -283,6 +283,7 @@ i_f2() {
   EVID="logs/5.log、f2/"; return $fail
 }
 i_f2edit() { dbg f2-edit f2-edit; local c=$?; EVID="logs/6.log、f2-edit/"; return $c; }
+i_micpause() { run python3 "$ROOT/scripts/fork/f15-micpause-check.py" "$HOME_DIR" "$CTL" --out "$OUT/micpause"; local c=$?; EVID="logs/7.log、micpause/"; return $c; }
 i_f4() {
   run "$CTL" seedfixtures "$ROOT/shared/golden/fixtures.json" zh en ja || { NOTE="seedfixtures 失敗"; return 1; }
   sleep 3
@@ -378,7 +379,7 @@ if want 4 && grep -q '^SKIP' "$OUT/logs/4.log" 2>/dev/null; then   # 唯一定�
   add_row 4u "CI 的更新網址（vars.SHIYIN_UPDATE_URL）" SKIP 0 logs/4.log "$(grep '^SKIP' "$OUT/logs/4.log" | head -1 | cut -c6-90)"
 fi
 SESSION_REASON=""
-if want 5 || want 6 || want 9 || want 10 || want 14 || want 15 || want 16 || want S; then
+if want 5 || want 6 || want 7 || want 9 || want 10 || want 14 || want 15 || want 16 || want S; then
   DEBUG_WANTED=1; HANDLERS_REQUIRED=1
   # 必要條件（fork design §F0.4）：任一步不成立，5～10、14、15、S 全部 FAIL，不會沒核對就照跑
   {
@@ -391,6 +392,7 @@ if want 5 || want 6 || want 9 || want 10 || want 14 || want 15 || want 16 || wan
   if [ -z "$SESSION_REASON" ]; then
     item 5 "F2 標記（錄音中標記、套用、只改這句的交易）" i_f2
     item 6 "F2 加上 5.0（編輯會議、分割、合併、封包）" i_f2edit
+    item 7 "暫停麥克風（上游 R116，取代 F3：⌃⌥⌘M、錄音檔、mic_pauses）" i_micpause
     item 9 "F4（議題切段、分段複製）" i_f4
     item 10 "F4 加上 5.0（noteitem 刪除後）" i_f4items
     item 14 "F10 備份（清理只動自己的一般檔、重疊、錄完後到期）" i_f10
@@ -399,7 +401,7 @@ if want 5 || want 6 || want 9 || want 10 || want 14 || want 15 || want 16 || wan
     item 15 "F11 錄音島的螢幕（三種選項、沒有內建螢幕和主視窗的退路）" i_f11
   else
     cat "$OUT/logs/debug-start.log"
-    for id in 5 6 9 10 14 S 16 15; do item "$id" "DEBUG 版的項目" i_session_fail; done
+    for id in 5 6 7 9 10 14 S 16 15; do item "$id" "DEBUG 版的項目" i_session_fail; done
   fi
 fi
 item 11 "DF5（TSan LockedValue）" i_tsan

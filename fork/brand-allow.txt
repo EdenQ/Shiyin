@@ -30,3 +30,16 @@ Sources/Shiyin/Services/Reminders.swift | Shiyin
 Sources/Shiyin/Debug/GoldenDump.swift | Redis、Kubernetes、拾音
 Sources/Shiyin/Debug/GoldenDump.swift | Redis, kubernetes\nKubernetes；SendGrid;…
 Sources/Shiyin/Debug/GoldenDump.swift | 拾音
+
+# 上游 5.3 的 DEBUG 標準答案（R117 詞彙表的檔案）：「拾音」是測試用的詞彙，跟 Windows 比對同一份，不換（F15）
+Sources/Shiyin/Debug/GoldenDump.swift | \u{FEFF}拾音\r\nClaude Code\r\n
+Sources/Shiyin/Debug/GoldenDump.swift | \"產品名\",\"客戶名\"\n\"Redis\",\"拾音\"
+Sources/Shiyin/Debug/GoldenDump.swift | Redis\n拾音\n
+Sources/Shiyin/Debug/GoldenDump.swift | 拾音\n
+Sources/Shiyin/Debug/GoldenDump.swift | 拾音、詞彙表
+Sources/Shiyin/Debug/GoldenDump.swift | 拾音、詞彙表,Redis
+
+# 上游 5.5 跟伺服器之間的 HTTP 標頭（R125、R136）：通訊協定的名字，使用者看不到，改了伺服器認不得（F15）
+Sources/Shiyin/Services/EnterpriseServer.swift | X-Shiyin-Workspace
+Sources/Shiyin/Services/EnterpriseShares.swift | X-Shiyin-Share-Password
+Sources/Shiyin/Services/EnterpriseShares.swift | X-Shiyin-Share-Version

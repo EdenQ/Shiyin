@@ -26,9 +26,10 @@ import json
 import plistlib
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT =Path(__file__).resolve().parents[2]
 CONFIG = json.loads((ROOT / "fork/brand.json").read_text(encoding="utf-8"))
 ALLOW_FILE = ROOT / "fork/brand-allow.txt"
 UPSTREAM = re.compile(r"拾音|Shiyin")   # 拾音的簡體寫法也是這兩個字
@@ -79,11 +80,18 @@ def required_problems(target, texts):
     """語意要緊的整句特例（Credits 的署名和贊助、授權開場白、安裝說明的指令和選單名）：brand.json 裡
     `required` 列了這個資源，換完就一定要看得到 `to`。整句對不到時一般的名稱替換會蓋掉失配（例如上游改了一個標點，
     贊助句變成「Enjoying Meeting Assistant?」、署名不見），所以不能只靠「沒有殘留的拾音」判斷。
-    檢查的是輸出有沒有 `to`，對已經換過的檔案重跑也成立（冪等）。target 例：en.lproj/Credits.html、guide:install-guide.html"""
+    檢查的是輸出有沒有 `to`，對已經換過的檔案重跑也成立（冪等）。target 例：en.lproj/Credits.html、guide:install-guide.html
+    拿掉型的 phrase（`to` 是空的、或只剩標點，F15.4、F15.5）看不出有沒有換到：另外列 `absent`（換完不能再出現的字），
+    上游改了句子、對不到時名稱替換後的那句（例如「還沒有會議助手：…」）會留下來，就失敗"""
     problems = []
     for phrase in CONFIG["phrases"]:
-        if target in phrase.get("required", []) and not any(phrase["to"] in t for t in texts):
+        if target not in phrase.get("required", []):
+            continue
+        if phrase["to"] and not any(phrase["to"] in t for t in texts):
             problems.append(f"{target}：缺少必要的整句「{phrase['to'][:60]}」（上游的「{phrase['from'][:40]}」對不到，改 fork/brand.json）")
+        for word in phrase.get("absent", []):
+            if any(word in t for t in texts):
+                problems.append(f"{target}：還有「{word}」（上游的「{phrase['from'][:40]}」對不到、沒拿掉，改 fork/brand.json）")
     return problems
 
 
@@ -239,8 +247,12 @@ class FormatMismatch(Exception):
 
 
 def checked(old, new, where):
-    if sorted(FORMAT.findall(old)) != sorted(FORMAT.findall(new)):
-        raise FormatMismatch(f"{where}：格式碼不同\n  原本：{old}\n  換後：{new}")
+    before, after = Counter(FORMAT.findall(old)), Counter(FORMAT.findall(new))
+    if before != after:
+        # 拿掉型的 phrase 標了 dropsFormat（F15.5）：換後可以少掉格式碼（多的引數 String(format:) 不用），不能多、不能換成別的
+        drops = any(p.get("dropsFormat") and p["from"] in old for p in CONFIG["phrases"])
+        if not drops or after - before:
+            raise FormatMismatch(f"{where}：格式碼不同\n  原本：{old}\n  換後：{new}")
     return new
 
 

@@ -10,6 +10,7 @@
   "aboutName": "MA — Meeting Assistant",
   "shortName": "MA",
   "_phrases": "整句特例：先換、不再被名稱對照影響；to 是空字串的是拿掉（Credits 的贊助，F13.1）。沒有品牌字的句子也會換（更新視窗的「完整說明在官網」，fork 沒有官網，F13.6）。required 列的資源（相對 Contents/Resources；guide: 是安裝說明）換完一定要看得到 to，上游改了句子、對不到就建置失敗（design §F7.1）",
+  "_phrasesF15": "F15.4、F15.5（fork design §F15）：引導、彈窗裡「拾音雲端即將推出」拿掉（會議助手沒有雲端）；分享、郵件的「還沒有拾音：<上游官網>」整句拿掉。dropsFormat：換後可以少掉格式碼。absent：換完不能再出現的字（拿掉型的 phrase 看不出有沒有換到，上游改了句子時靠這個失敗）",
   "phrases": [
     {"from": "「拾音」選單", "to": "「MA」選單", "required": ["zh-Hant.lproj/Localizable.strings", "guide:install-guide.html"]},
     {"from": "the Shiyin menu", "to": "the MA menu", "required": ["en.lproj/Localizable.strings", "guide:install-guide.en.html"]},
@@ -25,7 +26,17 @@
     {"from": "The full notes are on the website.", "to": "The full notes are on the GitHub Releases page.", "required": ["en.lproj/Localizable.strings"]},
     {"from": "覺得拾音好用的話，可以<a href=\"https://ko-fi.com/weiwei_chang\">請我喝杯咖啡</a>。", "to": ""},
     {"from": "觉得拾音好用的话，可以<a href=\"https://ko-fi.com/weiwei_chang\">请我喝杯咖啡</a>。", "to": ""},
-    {"from": "Enjoying Shiyin? <a href=\"https://ko-fi.com/weiwei_chang\">Buy me a coffee</a>.", "to": ""}
+    {"from": "Enjoying Shiyin? <a href=\"https://ko-fi.com/weiwei_chang\">Buy me a coffee</a>.", "to": ""},
+    {"from": "（拾音雲端即將推出）", "to": "", "required": ["zh-Hant.lproj/Localizable.strings"], "absent": ["雲端即將推出"]},
+    {"from": "；拾音雲端即將推出。", "to": "。", "required": ["zh-Hant.lproj/Localizable.strings"], "absent": ["雲端即將推出"]},
+    {"from": "（拾音云端即将推出）", "to": "", "required": ["zh-Hans.lproj/Localizable.strings"], "absent": ["云端即将推出"]},
+    {"from": "；拾音云端即将推出。", "to": "。", "required": ["zh-Hans.lproj/Localizable.strings"], "absent": ["云端即将推出"]},
+    {"from": " (Shiyin Cloud is coming soon)", "to": "", "required": ["en.lproj/Localizable.strings"], "absent": ["Cloud is coming soon"]},
+    {"from": " Shiyin Cloud is coming soon.", "to": "", "required": ["en.lproj/Localizable.strings"], "absent": ["Cloud is coming soon"]},
+    {"from": "還沒有拾音：%@", "to": "", "dropsFormat": true, "required": ["zh-Hant.lproj/Localizable.strings"], "absent": ["還沒有會議助手", "還沒有拾音"]},
+    {"from": "还没有拾音：%@", "to": "", "dropsFormat": true, "required": ["zh-Hans.lproj/Localizable.strings"], "absent": ["还没有会议助手", "还没有拾音"]},
+    {"from": " Don't have Shiyin? %@", "to": "", "dropsFormat": true, "required": ["en.lproj/Localizable.strings"], "absent": ["Don't have Meeting Assistant", "Don't have Shiyin"]},
+    {"from": "Don't have Shiyin yet? %@", "to": "", "dropsFormat": true, "required": ["en.lproj/Localizable.strings"], "absent": ["Don't have Meeting Assistant", "Don't have Shiyin"]}
   ],
   "keep": [
     "拾音 API key",
@@ -34,8 +45,12 @@
     "拾音 Shiyin(?= \\(MIT\\)|: LICENSE)",
     "github\\.com/[A-Za-z0-9_.-]+/Shiyin",
     "Shiyin-[0-9.]+\\.dmg",
-    "Shiyin(?=[A-Z])"
+    "Shiyin(?=[A-Z])",
+    "拾音雲端",
+    "拾音云端",
+    "Shiyin Cloud"
   ],
+  "_keepF15": "F15.4（DF19）：上游的「拾音雲端」是上游的服務。會議助手藏起雲端那一格、到不了這些字串；萬一出現也照實寫上游的名稱，不換成「會議助手雲端」",
   "_upstreamLicense": "F13.2：上游的 MIT 著作權與許可聲明。brand.py apply 在品牌替換之後插進 ThirdPartyLicenses.txt 和各 Credits.html（清單第一項＋第一節），不被名稱替換改掉；check 少了就失敗（fork design §F13.2）",
   "upstreamLicense": {"file": "LICENSE", "name": "拾音 Shiyin", "license": "MIT", "url": "https://github.com/juinwei7/Shiyin"},
   "_creditsForbidden": "F13.1：Credits 換完不能有的字（贊助、原作者的署名）；上游贊助句改了、整句對不到時靠這個擋",

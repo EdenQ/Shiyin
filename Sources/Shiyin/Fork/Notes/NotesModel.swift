@@ -121,19 +121,38 @@ extension Color {
 struct ForkSubduedTimeButton: View {
     @Environment(AppModel.self) private var model
     let time: String
+    /// 滑過這一條（F4.2）
     var highlighted = false
+    /// 紀錄的條目（上游 design §101.2、R127.3）：按了記住是從這一條播的，正在播的這一條才用強調色
+    var anchor: String? = nil
 
     var body: some View {
         // 沒有錄音的會議（例如匯入逐字稿）點了也沒辦法播，顯示成一般文字
         if let seconds = TimeFormat.seconds(time), model.player.isLoaded {
-            Button(time) { model.player.seek(to: seconds) }
+            // 時間點平常淡灰、滑過灰色，只有正在播放的那一條是強調色（上游 R127.4、R128.6；F15.7）
+            let playing = anchor != nil && anchor == model.player.anchor
+            Button(time) { model.player.seek(to: seconds, anchor: anchor) }
                 .buttonStyle(.plain)
                 .contentFont(.callout, monospacedDigit: true)   // 跟著文字大小（上游 design §38.5）
-                .foregroundStyle(highlighted ? AnyShapeStyle(Color.celadon) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(playing ? AnyShapeStyle(Color.celadon) : highlighted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
                 .help("從 \(time) 開始播放")
         } else if !time.isEmpty {
             Text(time).contentFont(.callout, monospacedDigit: true).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// 從這一條的時間點開始播的那一列（上游 design §101.2、R127.3 的 `PlayingRowBackground` 是 private，fork 照抄）：淡淡的圓角底
+struct ForkPlayingRowBackground: ViewModifier {
+    let playing: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(playing ? Color.celadon.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, -6)
+            .padding(.vertical, -3)
     }
 }
 

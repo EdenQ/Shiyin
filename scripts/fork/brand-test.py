@@ -542,6 +542,54 @@ class Phrases(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("拾音漏換的字串", out)
 
+    def add_f15_strings(self, zh_site="還沒有拾音：%@"):
+        """F15.4、F15.5：上游 5.5 的雲端、官網句子（照 repo 翻譯表的值）放進假 app"""
+        catalog = json.loads((ROOT / "Resources/Localizable.xcstrings").read_text(encoding="utf-8"))["strings"]
+        keys = ["還沒有拾音：%@", ".shiyin 用拾音打開可以匯入整場會議（逐字稿、錄音、說話者）。還沒有拾音：%@",
+                "可以登入公司架好的拾音伺服器；拾音雲端即將推出。不登入也照舊能用所有本機的功能。",
+                next(k for k in catalog if "（拾音雲端即將推出）" in k)]
+        for lang in ("zh-Hant", "zh-Hans", "en"):
+            p = self.res / f"{lang}.lproj/Localizable.strings"
+            data = plistlib.loads(p.read_bytes())
+            for key in keys:
+                value = key if lang == "zh-Hant" else catalog[key]["localizations"][lang]["stringUnit"]["value"]
+                data[key] = value.replace("還沒有拾音：%@", zh_site) if lang == "zh-Hant" else value
+            p.write_bytes(plistlib.dumps(data))
+        return keys
+
+    def test_f15_site_and_cloud_sentences_removed(self):
+        keys = self.add_f15_strings()
+        code, out = run("apply", self.app)
+        self.assertEqual(code, 0, out)
+        code, out = run("check", self.app)
+        self.assertEqual(code, 0, out)
+        zh = plistlib.loads((self.res / "zh-Hant.lproj/Localizable.strings").read_bytes())
+        en = plistlib.loads((self.res / "en.lproj/Localizable.strings").read_bytes())
+        hans = plistlib.loads((self.res / "zh-Hans.lproj/Localizable.strings").read_bytes())
+        self.assertEqual(zh[keys[0]], "")
+        self.assertEqual(zh[keys[1]], ".shiyin 用會議助手打開可以匯入整場會議（逐字稿、錄音、說話者）。")
+        self.assertEqual(zh[keys[2]], "可以登入公司架好的會議助手伺服器。不登入也照舊能用所有本機的功能。")
+        self.assertNotIn("雲端", zh[keys[3]])
+        self.assertEqual(en[keys[0]], "")
+        self.assertTrue(en[keys[1]].endswith("(transcript, audio, speakers)."), en[keys[1]])
+        self.assertNotIn("Cloud", en[keys[2]] + en[keys[3]])
+        self.assertEqual(hans[keys[0]], "")
+        self.assertNotIn("云端", hans[keys[2]] + hans[keys[3]])
+
+    def test_f15_site_sentence_drift_fails(self):
+        self.add_f15_strings(zh_site="還沒有拾音:%@")   # 上游把全形冒號改成半形：phrase 對不到
+        run("apply", self.app)
+        code, out = run("check", self.app)
+        self.assertEqual(code, 1, out)
+        self.assertIn("還有「還沒有會議助手」", out)
+
+    def test_drops_format_only_for_flagged_phrase(self):
+        self.assertEqual(brand.checked("還沒有拾音：%@", "", "test"), "")
+        with self.assertRaises(brand.FormatMismatch):
+            brand.checked("要結束拾音嗎？%@", "要結束會議助手嗎？", "test")
+        with self.assertRaises(brand.FormatMismatch):
+            brand.checked("還沒有拾音：%@", "%lld", "test")
+
     def test_format_mismatch_raises(self):
         saved = brand.CONFIG["names"]["zh-Hant"]
         try:
