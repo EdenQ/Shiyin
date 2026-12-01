@@ -5,10 +5,8 @@
   f2-record   #5：record-sim 中 `tagspeaker now 甲`、停止，speaker_tags 有這一筆、時間在送出指令時的 elapsed 附近
   f2-apply    #5：讀 f2-atomic-check.py 輸出的 f2-apply.json：說話者 1 套上「甲」、說話者 2（乙、丙矛盾）不套用
   f2-edit     #6：編輯會議（裁頭尾、刪中間、分割、合併）時標記跟著平移，restoreedit 回到原本；.shiyin 封包帶標記
-  f3-hint     #7、#8：靜音中選單列圖示、收音提示不出現、快捷鍵有註冊；recordstall 讓電腦聲音停下，muteHint 出現、
-              dismiss 收掉；windowshot 提示列
   f4-items    #10：noteitem delete actionItems 0 之後 copysection 的待辦少一條、其他條和別的段落照舊
-  shots       #8、#9、#10：示範會議的紀錄、逐字稿分頁、設定「錄音」頁（windowshot、mawindowshot），只拍不判斷
+  shots       #9、#10：示範會議的紀錄、逐字稿分頁、設定「錄音」頁（windowshot、mawindowshot），只拍不判斷
 用法：python3 scripts/fork/check-debug.py <項目> <SHIYIN_HOME> <shiyinctl> --out <資料夾> [--fixtures …] [--f2-out …] [--lang zh]
 exit 0 通過、1 不符（原因印在最後一行）。只讀寫 <SHIYIN_HOME>；同時只能開一個 DEBUG 版（shiyinctl 是廣播）。
 """
@@ -26,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument('item', choices=['f2-record', 'f2-apply', 'f2-edit', 'f3-hint', 'f4-items', 'shots'])
+ap.add_argument('item', choices=['f2-record', 'f2-apply', 'f2-edit' 'f4-items', 'shots'])
 ap.add_argument('home', type=Path)
 ap.add_argument('ctl', type=Path)
 ap.add_argument('--out', type=Path, required=True)
@@ -248,47 +246,6 @@ def f2_edit():
     check(query('PRAGMA foreign_key_check') == [] and query('PRAGMA integrity_check') == [('ok',)], '資料庫 foreign_key_check、integrity_check')
 
 
-# ---------- #7、#8 ----------
-def f3_hint():
-    start_recording(70)
-    ctl('micmute', 'on')
-    time.sleep(3)
-    s = state()
-    r = s['recorder']
-    snap = {'muted': s}
-    check(r.get('micMuted') is True, f'micmute on 之後 micMuted（{r.get("micMuted")}）')
-    check(s.get('menuBarSymbol') == 'mic.slash.circle.fill', f'靜音中選單列圖示是 mic.slash.circle.fill（{s.get("menuBarSymbol")}）')
-    check(s['hotkey'].get('muteRegistered') is True, f'both 的錄音中 ⌃⌥⌘M 有註冊（{s["hotkey"].get("muteRegistered")}）')
-    check(not r.get('levelCheck', {}).get('hint'), f'靜音中沒有收音提示（levelCheck.hint={r.get("levelCheck", {}).get("hint")!r}）')
-    check(not r.get('muteHint'), '電腦聲音照常時不提示「現場好像有人在說話」')
-    ctl('recordstall', 32, 1)   # 電腦聲音那一聲道停 32 秒（補 0）：麥克風像說話、電腦聲音沒聲音
-    try:
-        wait(lambda: state()['recorder'].get('muteHint') is True, 40, 'muteHint')
-        shown = True
-    except TimeoutError:
-        shown = False
-    check(shown, '靜音中電腦聲音停下、麥克風有聲音：20 秒左右出現 muteHint')
-    s = state()
-    snap['hint'] = s
-    output('windowshot', OUT / 'f3-hint-main.png', OUT / 'f3-hint-main.png', 'main')
-    check(not s['recorder'].get('levelCheck', {}).get('hint') or s['recorder'].get('levelCheck', {}).get('hint') == '',
-          f'提示出現時也沒有麥克風的收音提示（levelCheck.hint={s["recorder"].get("levelCheck", {}).get("hint")!r}）')
-    ctl('micmute', 'dismiss')
-    time.sleep(1.5)
-    check(not state()['recorder'].get('muteHint'), 'micmute dismiss 之後提示收掉')
-    ctl('recordstall', 'off')
-    ctl('micmute', 'off')
-    time.sleep(2)
-    s = state()
-    check(s['recorder'].get('micMuted') is False, '打開麥克風')
-    stop_recording()
-    time.sleep(1)
-    s = state()
-    snap['stopped'] = s
-    check(s['hotkey'].get('muteRegistered') is False, f'停止後 ⌃⌥⌘M 取消註冊（{s["hotkey"].get("muteRegistered")}）')
-    (OUT / 'f3-hint-states.json').write_text(json.dumps(snap, ensure_ascii=False, indent=1))
-
-
 # ---------- #10 ----------
 def demo_meeting(lang='zh'):
     fixtures = {m['key']: m for m in json.loads(args.fixtures.read_text())['meetings']}
@@ -345,7 +302,7 @@ def shots():
 
 
 try:
-    {'f2-record': f2_record, 'f2-apply': f2_apply, 'f2-edit': f2_edit, 'f3-hint': f3_hint,
+    {'f2-record': f2_record, 'f2-apply': f2_apply, 'f2-edit': f2_edit,
      'f4-items': f4_items, 'shots': shots}[args.item]()
 except (TimeoutError, subprocess.CalledProcessError, StopIteration, AssertionError) as e:
     problems.append(f'{type(e).__name__}: {e}')

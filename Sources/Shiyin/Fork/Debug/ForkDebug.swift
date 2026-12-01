@@ -10,7 +10,6 @@ enum ForkDebug {
     static let commands: Set<String> = [
         "windowshot", "mawindowshot",                                          // F0
         "tagspeaker", "tagui", "addparticipant", "applytags", "speakertags",  // F2
-        "micmute",                                                             // F3
         "copysection", "topicsegments", "topicscroll", "topiccollapse",       // F4
         "mabackup",                                                            // F10
         "maisland",                                                            // F11
@@ -22,26 +21,21 @@ enum ForkDebug {
     /// 5.0.1 的 fork 那一段排在上游的前面，所以一直是 fork 的寫法（測試腳本照這個用）。不改名（fork design §F0.1 第 6 點）
     static let shadowed: Set<String> = ["windowshot"]
 
-    /// 上游 DebugControl 的 switch 之前先問這裡（`// MA-FORK(F0)`，fork design §F0.7）：fork 的指令、上游 `hotkey` 的子指令
-    /// `hotkey mute` 在這裡做完、回 true；其他回 false，照上游原樣（不認得的由上游記「unknown」）
+    /// 上游 DebugControl 的 switch 之前先問這裡（`// MA-FORK(F0)`，fork design §F0.7）：fork 的指令在這裡做完、回 true；
+    /// 其他回 false，照上游原樣（不認得的由上游記「unknown」）。F3 的 `hotkey mute` 在 5.5.1 拿掉（DF18）
     static func intercept(_ args: [String], model: AppModel) -> Bool {
         guard let name = args.first else { return false }
-        if name == "hotkey", args.count > 1, args[1] == "mute" {   // F3：模擬按下 ⌃⌥⌘M
-            GlobalHotKey.shared.fireMute()
-            return true
-        }
         guard commands.contains(name) else { return false }
         return handle(args, model: model)
     }
 
     static func handle(_ args: [String], model: AppModel) -> Bool {
         guard !args.isEmpty else { return false }
-        return general(args, model: model) || speakerTags(args, model: model) || mute(args, model: model) || notes(args, model: model) || backup(args, model: model) || island(args, model: model) || voiceprints(args, model: model)
+        return general(args, model: model) || speakerTags(args, model: model) || notes(args, model: model) || backup(args, model: model) || island(args, model: model) || voiceprints(args, model: model)
     }
 
     static func augmentState(_ out: inout [String: Any], model: AppModel) {
         speakerTagsState(&out, model: model)
-        muteState(&out, model: model)
         notesState(&out, model: model)
         backupState(&out, model: model)
     }

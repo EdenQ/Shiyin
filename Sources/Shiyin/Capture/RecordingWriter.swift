@@ -14,7 +14,6 @@ final class RecordingWriter: @unchecked Sendable {
     private var levels: [Float]
     private var silentSeconds: [Double]
     private var paused = false
-    private var muted: [Bool]   // MA-FORK(F3)：靜音的聲道寫成 0（F3.1）
     private var acceptedFrames: [Int] // 各聲道累計收到的音框（不含暫停）
     private var lastReceived: [Double]  // 各聲道最後一次收到音訊的時間（systemUptime），看門狗用（design §20.2）
     private var timer: DispatchSourceTimer?
@@ -36,7 +35,6 @@ final class RecordingWriter: @unchecked Sendable {
         frameEnergy = Array(repeating: 0, count: channels)
         frameSamples = Array(repeating: 0, count: channels)
         recent = Array(repeating: [], count: channels)
-        muted = Array(repeating: false, count: channels)   // MA-FORK(F3)
         lastReceived = Array(repeating: ProcessInfo.processInfo.systemUptime, count: channels)
         file = try AVAudioFile(forWriting: url, settings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -69,7 +67,7 @@ final class RecordingWriter: @unchecked Sendable {
             levels[channel] = rms
             silentSeconds[channel] = rms == 0 ? silentSeconds[channel] + Double(samples.count) / CaptureFormat.sampleRate : 0
             guard !paused else { return }
-            pending[channel].append(contentsOf: muted[channel] ? [Float](repeating: 0, count: samples.count) : samples)   // MA-FORK(F3)
+            pending[channel].append(contentsOf: samples)
             acceptedFrames[channel] += samples.count
             frameEnergy[channel] += sum
             frameSamples[channel] += samples.count
@@ -90,7 +88,6 @@ final class RecordingWriter: @unchecked Sendable {
         }
     }
 
-    func setMuted(_ channel: Int, _ value: Bool) { lock.withLock { if channel < channels { muted[channel] = value } } }   // MA-FORK(F3)
     /// 目前錄到的秒數（不含暫停），給計時、筆記和重點標記的時間點用
     var recordedSeconds: Double {
         lock.withLock { Double(acceptedFrames.max() ?? 0) / CaptureFormat.sampleRate }
@@ -167,10 +164,8 @@ final class RecordingWriter: @unchecked Sendable {
             lock.withLock { failed = true }
         }
         // 即時轉錄用的單聲道混音
-        let mutedNow = lock.withLock { muted }   // MA-FORK(F3)
         if channels == 1 {
             onMix?(frames[0])
-        } else if mutedNow[0] != mutedNow[1] { onMix?(frames[mutedNow[0] ? 1 : 0])   // MA-FORK(F3)：一邊靜音只用另一邊（F3.1）
         } else {
             var mix = [Float](repeating: 0, count: count)
             for i in 0..<count { mix[i] = (frames[0][i] + frames[1][i]) * 0.5 }

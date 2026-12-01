@@ -11963,40 +11963,6 @@
         }
       }
     },
-    "打開麥克風": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unmute Microphone"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开麦克风"
-          }
-        }
-      }
-    },
-    "打開麥克風（⇧⌘M）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unmute microphone (⇧⌘M)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开麦克风（⇧⌘M）"
-          }
-        }
-      }
-    },
     "找不到": {
       "extractionState": "manual",
       "localizations": {
@@ -24948,23 +24914,6 @@
         }
       }
     },
-    "這次靜音不再提示這件事": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Don't remind me again until the next mute"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这次静音不再提示这件事"
-          }
-        }
-      }
-    },
     "這段是誰說的": {
       "extractionState": "manual",
       "localizations": {
@@ -26956,23 +26905,6 @@
         }
       }
     },
-    "錄音中按 %@ 靜音或打開麥克風（麥克風＋電腦聲音的錄音）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Press %@ while recording to mute or unmute the microphone (microphone + computer audio recordings)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "录音中按 %@ 静音或打开麦克风（麦克风＋电脑声音的录音）"
-          }
-        }
-      }
-    },
     "錄音中標記重點": {
       "extractionState": "manual",
       "localizations": {
@@ -27903,40 +27835,6 @@
         }
       }
     },
-    "靜音麥克風": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mute Microphone"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "静音麦克风"
-          }
-        }
-      }
-    },
-    "靜音麥克風（⇧⌘M）：現場的聲音不錄，電腦聲音照常錄": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mute microphone (⇧⌘M): sound in the room isn't recorded; computer audio still is"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "静音麦克风（⇧⌘M）：现场的声音不录，电脑声音照常录"
-          }
-        }
-      }
-    },
     "音量": {
       "extractionState": "manual",
       "localizations": {
@@ -28153,23 +28051,6 @@
         }
       }
     },
-    "麥克風已靜音": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Microphone muted"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "麦克风已静音"
-          }
-        }
-      }
-    },
     "麥克風幾乎收不到聲音：%@ 可能正在用這支麥克風做回音消除（例如用 Safari 開的 Google Meet），拾音收不到你的聲音。請改用 Chrome 開會，或讓會議和拾音用不同的麥克風。": {
       "extractionState": "manual",
       "localizations": {
@@ -28336,57 +28217,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "A call on this Mac (an iPhone call or FaceTime) is using the microphone, so Shiyin can’t hear you. Use AirPods or another headset’s microphone for the call, or answer it on your iPhone."
-          }
-        }
-      }
-    },
-    "麥克風靜音": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mute Microphone"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "麦克风静音"
-          }
-        }
-      }
-    },
-    "麥克風靜音中": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "麦克风静音中"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Microphone muted"
-          }
-        }
-      }
-    },
-    "麥克風靜音中，現場好像有人在說話。要錄進去的話，打開麥克風。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The microphone is muted, but someone in the room seems to be talking. Unmute to record it."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "麦克风静音中，现场好像有人在说话。要录进去的话，打开麦克风。"
           }
         }
       }

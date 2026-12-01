@@ -136,7 +136,6 @@ final class Recorder {
     @ObservationIgnored private var systemPermission: SystemAudioPermission?
     /// 因為允許了權限而重新接上電腦聲音的次數（DEBUG 的 state）
     @ObservationIgnored private(set) var permissionRestarts = 0
-    @ObservationIgnored let mute = ForkMute.State()   // MA-FORK(F3)：靜音麥克風的狀態（F3.2）
 
     /// 忘了停止錄音（design §35、R48）：最後有人說話的錄音秒數；即時逐字稿有沒有接上音訊
     @ObservationIgnored private var lastSpeechAt: Double = 0
@@ -216,7 +215,6 @@ final class Recorder {
 
     var hasMic: Bool { source != "system" }
     var hasSystem: Bool { source != "mic" }
-    func forkMuteChanged(_ muted: Bool) { writer?.setMuted(0, muted); if muted { if levelHint != nil { levelHint = nil } } else { (noisySeconds, quietSeconds) = (0, 0) } }   // MA-FORK(F3)：寫檔的聲道、收音提醒（F3.2、F3.5）
 
     func start(meetingId: Int64, source: String = AppSettings.recordSource, language: MeetingLanguage) {
         guard !isRecording else { return }
@@ -344,7 +342,6 @@ final class Recorder {
     /// 或本身就高於 -40 dBFS（一開始就一直有人說話時，背景也是說話的音量）
     private func soundsLikeSpeech(_ writer: RecordingWriter) -> Bool {
         for channel in 0..<(source == "both" ? 2 : 1) {
-            guard writer.secondsSinceSamples(channel) < 1 else { continue }   // MA-FORK(F3)：超過 1 秒沒送資料時最近的音量不算（F3.4）
             let levels = writer.recentLevels(channel)
             guard levels.count >= 20 else { continue }
             let background = levels.sorted()[Int(Double(levels.count - 1) * 0.1)]
@@ -488,7 +485,6 @@ final class Recorder {
             micHint = nil
             micHintDismissed = false
             micHintNotified = false
-            mute.resetForStart()   // MA-FORK(F3)
             (noisySeconds, quietSeconds) = (0, 0)
             systemDeniedSeen = false
             systemPermission = nil
@@ -674,7 +670,6 @@ final class Recorder {
             #endif
             return
         }
-        if micMuted { updateLevelHint(systemDenied ? .systemDenied : nil); checkMuted(writer); return }   // MA-FORK(F3)：靜音中不做麥克風的提醒（F3.5），電腦聲音的權限（R75）照樣提示
         let silent = writer.silence(0) > 10
         let recent = writer.recentLevels(0)
         let levels = recent.sorted()
@@ -918,7 +913,6 @@ final class Recorder {
         levelHint = nil
         micHint = nil
         micDevice = nil
-        mute.resetForStop()   // MA-FORK(F3)
         idlePrompt = false
         stopAt = nil
         stopCountdown = nil

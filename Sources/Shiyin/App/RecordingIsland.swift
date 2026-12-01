@@ -205,7 +205,6 @@ final class IslandState {
     static func hintKey(_ recorder: Recorder, screenshotProblem: ScreenShot.Failure? = nil) -> String? {
         guard recorder.isRecording else { return nil }
         if recorder.idlePrompt { return "idle" }
-        if let key = ForkIslandMute.hintKey(recorder) { return key }   // MA-FORK(F3)
         if let screenshotProblem { return "screenshot:\(screenshotProblem)" }
         if let mic = recorder.micHint { return "mic:\(mic.name)" }
         if let hint = recorder.levelHint { return "level:\(hint.rawValue)" }

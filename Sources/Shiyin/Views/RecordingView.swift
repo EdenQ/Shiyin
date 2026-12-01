@@ -96,7 +96,6 @@ struct RecordingPanel: View {
                 .padding(.vertical, 8)
                 .background(Color.signal.opacity(0.12))
             }
-            ForkMuteHintBar(recorder: recorder)   // MA-FORK(F3)：靜音中好像有人說話（F3.4）
             if let hint = recorder.levelHint {
                 // 收音提醒（design §26.1）
                 HStack(spacing: 12) {
@@ -169,14 +168,12 @@ struct RecordingPanel: View {
                 RecorderClock(recorder: recorder).foregroundStyle(.secondary)
             }
             .font(.title3)
-            if recorder.canMuteMic { ForkMicMuteMeter(recorder: recorder) }   // MA-FORK(F3)：麥克風的圖示可以按（F3.3）
             // 定時停止（design §84、R110）：跟麥克風選單一起先縮（放不下時只留圖示），按鈕的字留到最後
             StopTimerMenu()
                 .layoutPriority(-1)
             if recorder.hasMic {
                 Label { RecorderMeter(recorder: recorder, system: false) } icon: { Image(systemName: "mic") }
                     .help("麥克風音量")
-                    .forkHidden(recorder.canMuteMic)   // MA-FORK(F3)
                 // 正在用哪一支麥克風，點一下可以換（design §38.3、R58.2）；視窗窄的時候先縮這個
                 MicrophoneMenu(recorder: recorder)
                     .frame(maxWidth: 180, alignment: .leading)

@@ -52,7 +52,7 @@ final class GlobalHotKey {
     func fireBookmark() { onBookmark?() }
     func fireScreenshot() { onScreenshot?() }
 
-    func register(_ id: UInt32, key: Int) -> OSStatus {   // MA-FORK(F3)：fork 的 ⌃⌥⌘M 也用這個註冊（private → internal）
+    private func register(_ id: UInt32, key: Int) -> OSStatus {
         guard hotKeys[id] == nil else { return noErr }
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -62,7 +62,6 @@ final class GlobalHotKey {
                                   MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
                 let id = hotKeyID.id
                 Task { @MainActor in
-                    if id == ForkMute.hotKeyID { ForkMute.fireHotKey(); return }   // MA-FORK(F3)
                     switch id {
                     case GlobalHotKey.bookmarkID: GlobalHotKey.shared.fireBookmark()
                     case GlobalHotKey.screenshotID: GlobalHotKey.shared.fireScreenshot()
@@ -82,7 +81,7 @@ final class GlobalHotKey {
         return result
     }
 
-    func unregister(_ id: UInt32) {   // MA-FORK(F3)
+    private func unregister(_ id: UInt32) {
         if let ref = hotKeys.removeValue(forKey: id) { UnregisterEventHotKey(ref) }
     }
 }

@@ -102,7 +102,6 @@ struct AppCommands: Commands {
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
             .disabled(!model.recorder.isRecording)
-            ForkMuteMenuCommand(recorder: model.recorder)   // MA-FORK(F3)：⇧⌘M（F3.3）
             Button("標記重點") {
                 model.addBookmark(at: model.recorder.elapsed, meetingId: model.recorder.meetingId)
                 model.noticeMessage = String(localized: "已標記 \(TimeFormat.string(model.recorder.elapsed)) 為重點")

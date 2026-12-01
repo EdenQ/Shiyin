@@ -738,7 +738,6 @@ final class AppModel {
         // 圖示同提示列（mic.badge.exclamationmark 不是系統有的 SF Symbol，4.1～4.8.1 選單列在這時是空白的）
         if recorder.isRecording {
             if let hint = recorder.levelHint { return hint.symbol }
-            if let symbol = ForkMute.menuBarSymbol(recorder) { return symbol }   // MA-FORK(F3)：靜音中（F3.3）
             return recorder.micHint != nil || recorder.idlePrompt ? "mic.badge.xmark" : "record.circle.fill"
         }
         if runner.isBusy || queuedCount > 0 { return "waveform.circle.fill" }
@@ -759,7 +758,7 @@ final class AppModel {
         notifier.levelHint(hint.text, kind: "bluetooth", meetingId: id)
     }
 
-    var mainWindowInFront: Bool {   // MA-FORK(F3)：靜音的提醒也看（private → internal）
+    private var mainWindowInFront: Bool {
         NSApp.isActive && NSApp.windows.contains { $0.isVisible && $0.identifier?.rawValue.hasPrefix("main") == true }
     }
 

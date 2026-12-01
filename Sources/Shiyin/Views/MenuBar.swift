@@ -59,7 +59,6 @@ struct MenuBarContent: View {
                     Button(recorder.isPaused ? "繼續" : "暫停") { recorder.isPaused ? recorder.resume() : recorder.pause() }
                     Button("停止") { recorder.stop() }
                 }
-                ForkMuteMenuBarRow(recorder: recorder)   // MA-FORK(F3)
                 // 定時停止（design §84、R110）
                 Menu {
                     StopTimerMenuItems(model: model)
@@ -74,7 +73,7 @@ struct MenuBarContent: View {
                 .controlSize(.small)
                 .fixedSize()
                 if recorder.hasMic {
-                    RecorderMeter(recorder: recorder, system: false, segments: 24).opacity(recorder.micMuted ? 0.35 : 1)   // MA-FORK(F3)
+                    RecorderMeter(recorder: recorder, system: false, segments: 24)
                     // 正在用哪一支麥克風（design §38.3）
                     if let device = recorder.micDevice {
                         Text("麥克風：\(device.name)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -127,7 +126,6 @@ struct MenuBarContent: View {
                         .font(.caption)
                     }
                 }
-                ForkMuteMenuBarHint(recorder: recorder)   // MA-FORK(F3)
                 if let hint = recorder.levelHint {
                     // 收音提醒（R42.2）：跟錄音畫面同一句，「知道了」這場不再提示
                     VStack(alignment: .leading, spacing: 6) {

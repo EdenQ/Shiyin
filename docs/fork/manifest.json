@@ -60,7 +60,6 @@
         "addparticipant",
         "applytags",
         "speakertags",
-        "micmute",
         "copysection",
         "topicsegments",
         "topicscroll",
@@ -271,27 +270,27 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1284,
+          "line": 1283,
           "hook": "func speakerEditProblem(_ id: Int64, transcript: Bool = false) -> String? {"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1330,
+          "line": 1329,
           "hook": "if AppSettings.voiceprints, source == \"manual\" || source == \"suggestion\" || source == \"tag\" {"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2034,
+          "line": 2033,
           "hook": "let b = ForkSpeakerTags.attach(b, db: db, meetingId: meetingId)"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2201,
+          "line": 2200,
           "hook": "if parts.contains(.speakerTags) { updated.speakerTags = (try? db.speakerTags(id)) ?? [] }"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2212,
+          "line": 2211,
           "hook": "if !parts.isDisjoint(with: [.segments, .corrections, .speakerTags]) || !segmentIds.isEmpty { updated.buildIndexes() }"
         },
         {
@@ -336,27 +335,27 @@
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 123,
+          "line": 122,
           "hook": ".forkSpeakerTagBar(detail)"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 161,
+          "line": 160,
           "hook": ".onAppear { model.refreshKnownPeople() }"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 268,
+          "line": 265,
           "hook": "let tagging = AppSettings.diarize, roster = detail.tagRoster"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 282,
+          "line": 279,
           "hook": "LiveLineRow(line: line, tagged: tagging ? detail.liveTag(start: line.start, end: line.end)?.name : nil, roster: roster, starred: starred.contains(line.id), tagging: tagging).id(line.id)"
         },
         {
           "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 290,
+          "line": 287,
           "hook": "if tagging { Color.clear.frame(width: 64 * scale, height: 0) }"
         },
         {
@@ -406,231 +405,6 @@
           "name_source"
         ]
       }
-    },
-    "F3": {
-      "title": "錄音中靜音麥克風",
-      "design": "docs/fork/design.md §F3",
-      "forkFiles": [
-        "Sources/Shiyin/Fork/Mute/MicMute.swift",
-        "Sources/Shiyin/Fork/Mute/MuteViews.swift",
-        "Sources/Shiyin/Fork/Mute/MuteDebug.swift",
-        "Sources/Shiyin/Fork/Mute/ForkMuteSettingsRow.swift",
-        "Sources/Shiyin/Fork/Mute/ForkIslandMute.swift",
-        "scripts/fork/f3-mute-check.py",
-        "scripts/fork/hotkey-id-check.py"
-      ],
-      "upstreamFiles": [
-        "Sources/Shiyin/App/RecordingIsland.swift",
-        "Sources/Shiyin/App/ShiyinApp.swift",
-        "Sources/Shiyin/Capture/Recorder.swift",
-        "Sources/Shiyin/Capture/RecordingWriter.swift",
-        "Sources/Shiyin/Services/GlobalHotKey.swift",
-        "Sources/Shiyin/Store/AppModel.swift",
-        "Sources/Shiyin/Views/IslandView.swift",
-        "Sources/Shiyin/Views/MenuBar.swift",
-        "Sources/Shiyin/Views/RecordingView.swift"
-      ],
-      "symbols": [
-        "ForkMute",
-        "ForkMute.State",
-        "ForkMute.install",
-        "ForkMute.menuBarSymbol",
-        "micMuted",
-        "muteHint",
-        "toggleMicMute",
-        "setMicMuted",
-        "canMuteMic",
-        "checkMuted",
-        "forkMuteChanged",
-        "setMuted",
-        "setMuteEnabled",
-        "fireMute",
-        "muteHotKeyKey",
-        "MicMuteButton",
-        "ForkMuteHintBar",
-        "ForkMicMuteMeter",
-        "ForkMuteMenuBarRow",
-        "ForkMuteMenuBarHint",
-        "ForkMuteMenuCommand",
-        "ForkMuteSettingsRow",
-        "ForkIslandMute"
-      ],
-      "keywords": [
-        "靜音",
-        "麥克風已靜音",
-        "micmute",
-        "⇧⌘M",
-        "⌃⌥⌘M"
-      ],
-      "settingsKeys": [
-        "muteHotKey"
-      ],
-      "debugCommands": [
-        "micmute",
-        "hotkey mute"
-      ],
-      "migrations": [],
-      "tables": [],
-      "markers": [
-        {
-          "file": "Sources/Shiyin/App/RecordingIsland.swift",
-          "line": 208,
-          "hook": "if let key = ForkIslandMute.hintKey(recorder) { return key }"
-        },
-        {
-          "file": "Sources/Shiyin/App/ShiyinApp.swift",
-          "line": 105,
-          "hook": "ForkMuteMenuCommand(recorder: model.recorder)"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/Recorder.swift",
-          "line": 139,
-          "hook": "@ObservationIgnored let mute = ForkMute.State()"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/Recorder.swift",
-          "line": 219,
-          "hook": "func forkMuteChanged(_ muted: Bool) { writer?.setMuted(0, muted); if muted { if levelHint != nil { levelHint = nil } } else { (noisySeconds, quietSeconds) = (0, 0) } }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/Recorder.swift",
-          "line": 347,
-          "hook": "guard writer.secondsSinceSamples(channel) < 1 else { continue }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/Recorder.swift",
-          "line": 491,
-          "hook": "mute.resetForStart()"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/Recorder.swift",
-          "line": 677,
-          "hook": "if micMuted { updateLevelHint(systemDenied ? .systemDenied : nil); checkMuted(writer); return }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/Recorder.swift",
-          "line": 921,
-          "hook": "mute.resetForStop()"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
-          "line": 17,
-          "hook": "private var muted: [Bool]"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
-          "line": 39,
-          "hook": "muted = Array(repeating: false, count: channels)"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
-          "line": 72,
-          "hook": "pending[channel].append(contentsOf: muted[channel] ? [Float](repeating: 0, count: samples.count) : samples)"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
-          "line": 93,
-          "hook": "func setMuted(_ channel: Int, _ value: Bool) { lock.withLock { if channel < channels { muted[channel] = value } } }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
-          "line": 170,
-          "hook": "let mutedNow = lock.withLock { muted }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
-          "line": 173,
-          "hook": "} else if mutedNow[0] != mutedNow[1] { onMix?(frames[mutedNow[0] ? 1 : 0])"
-        },
-        {
-          "file": "Sources/Shiyin/Services/GlobalHotKey.swift",
-          "line": 55,
-          "hook": "func register(_ id: UInt32, key: Int) -> OSStatus {"
-        },
-        {
-          "file": "Sources/Shiyin/Services/GlobalHotKey.swift",
-          "line": 65,
-          "hook": "if id == ForkMute.hotKeyID { ForkMute.fireHotKey(); return }"
-        },
-        {
-          "file": "Sources/Shiyin/Services/GlobalHotKey.swift",
-          "line": 85,
-          "hook": "func unregister(_ id: UInt32) {"
-        },
-        {
-          "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 741,
-          "hook": "if let symbol = ForkMute.menuBarSymbol(recorder) { return symbol }"
-        },
-        {
-          "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 762,
-          "hook": "var mainWindowInFront: Bool {"
-        },
-        {
-          "file": "Sources/Shiyin/Views/IslandView.swift",
-          "line": 110,
-          "hook": "} else if recorder.micMuted { ForkIslandMutedDot(alert: state.hintKey != nil)"
-        },
-        {
-          "file": "Sources/Shiyin/Views/IslandView.swift",
-          "line": 161,
-          "hook": "ForkIslandMuteRow(recorder: recorder)"
-        },
-        {
-          "file": "Sources/Shiyin/Views/IslandView.swift",
-          "line": 292,
-          "hook": "if let hint = ForkIslandMute.hint(recorder) { return hint }"
-        },
-        {
-          "file": "Sources/Shiyin/Views/MenuBar.swift",
-          "line": 62,
-          "hook": "ForkMuteMenuBarRow(recorder: recorder)"
-        },
-        {
-          "file": "Sources/Shiyin/Views/MenuBar.swift",
-          "line": 77,
-          "hook": "RecorderMeter(recorder: recorder, system: false, segments: 24).opacity(recorder.micMuted ? 0.35 : 1)"
-        },
-        {
-          "file": "Sources/Shiyin/Views/MenuBar.swift",
-          "line": 130,
-          "hook": "ForkMuteMenuBarHint(recorder: recorder)"
-        },
-        {
-          "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 99,
-          "hook": "ForkMuteHintBar(recorder: recorder)"
-        },
-        {
-          "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 172,
-          "hook": "if recorder.canMuteMic { ForkMicMuteMeter(recorder: recorder) }"
-        },
-        {
-          "file": "Sources/Shiyin/Views/RecordingView.swift",
-          "line": 179,
-          "hook": ".forkHidden(recorder.canMuteMic)"
-        }
-      ],
-      "watchKeywords": {
-        "zh": [
-          "靜音",
-          "麥克風關掉",
-          "麥克風已靜音",
-          "打開麥克風",
-          "忘了打開"
-        ],
-        "en": [
-          "mute",
-          "muted",
-          "micmute",
-          "unmute"
-        ]
-      },
-      "checks": [
-        "python3 scripts/fork/hotkey-id-check.py"
-      ]
     },
     "F4": {
       "title": "紀錄條列頁的閱讀與複製",
@@ -822,7 +596,7 @@
         },
         {
           "file": "Sources/Shiyin/Views/IslandView.swift",
-          "line": 223,
+          "line": 221,
           "hook": "IslandButton(title: Brand.short(String(localized: \"打開拾音\")), symbol: \"macwindow\", iconOnly: iconOnly.contains(.open)) {"
         },
         {
@@ -995,7 +769,8 @@
         "scripts/fork/upstream-watch.py",
         "scripts/fork/upstream-watch-test.py",
         ".github/workflows/upstream-watch.yml",
-        ".github/workflows/fork-check.yml"
+        ".github/workflows/fork-check.yml",
+        "scripts/fork/hotkey-id-check.py"
       ],
       "symbols": [
         "ForkDebug",
@@ -1023,7 +798,8 @@
         "python3 scripts/fork/check-test.py",
         "scripts/fork/check.sh --quick",
         "scripts/fork/check.sh",
-        "python3 scripts/fork/upstream-watch-test.py"
+        "python3 scripts/fork/upstream-watch-test.py",
+        "python3 scripts/fork/hotkey-id-check.py"
       ],
       "markers": [
         {
@@ -1245,7 +1021,7 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1626,
+          "line": 1625,
           "hook": "if ForkVoiceGuard.holds(self, meetingId: id, idx: idx, name: name, source: source) { return }"
         },
         {
@@ -1304,18 +1080,8 @@
       "why": "ForkMigrations.register 在上游最後一個 migration 之後；上游新增 migration 時要確認還在最後（check-fork-migrations.py 會檢查）"
     },
     {
-      "what": "RecordingWriter 的 muted、setMuted、混音（F3）",
-      "where": "Sources/Shiyin/Capture/RecordingWriter.swift",
-      "why": "跟寫檔的鎖、音框綁在一起，留在上游檔（6 行接點）；上游改寫檔、混音時要重看"
-    },
-    {
-      "what": "Recorder 收音檢查的靜音分支、soundsLikeSpeech 的 1 秒判斷（F3）",
-      "where": "Sources/Shiyin/Capture/Recorder.swift",
-      "why": "接點在上游收音檢查（R75）的流程中間；上游還在改"
-    },
-    {
       "what": "上游成員從 private 改成 internal",
-      "where": "GlobalHotKey.register/unregister、MindMap.clean/shownTopics、AppModel.mainWindowInFront/speakerEditProblem",
+      "where": "MindMap.clean/shownTopics、AppModel.speakerEditProblem",
       "why": "fork 的 extension 要用；上游改名或改簽章時 fork 跟著改"
     },
     {
@@ -1334,7 +1100,7 @@
       "why": "上游改了原本的元件，fork 的複本不會跟著變；監看看到這幾個上游元件有改時要比對"
     },
     {
-      "what": "IslandView 的接點（F3、F7）",
+      "what": "IslandView 的接點（F7）",
       "where": "Sources/Shiyin/Views/IslandView.swift",
       "why": "上游錄音島還在改，接點在它的版面中間"
     },
