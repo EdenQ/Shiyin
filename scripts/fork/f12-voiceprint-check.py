@@ -16,7 +16,8 @@
   8. 其他要確認的樣本（F12.11a）：A 跟本人其他不像、B 兩份互相不像、C 跟來源說話者現在的聲音對不上；
      來源說話者不在、會議永久刪除後不比；互相一致的正常樣本不標
   9. 重新轉錄後名字跟著聲音（F12.15）：mavoice retranscribe 模擬（編號對調、聲音對不上、沒聲紋照編號、F2 標記不沿用、
-     對不上的存成建議被聲紋比對蓋掉後補回、一鍵套用、舊聲紋刪除與重新學、來源 retranscribe）
+     對不上的存成建議被聲紋比對蓋掉後補回、一鍵套用、舊聲紋刪除與重新學、來源 retranscribe）；
+     F15.8：learn_voice=0 的自動重學不學、不改回 1（學之前剛好關掉、舊 pending 重試、重新勾選後照常學）
   10. windowshot：防呆視窗開著的會議頁、人物頁（看一眼）
 用法：python3 scripts/fork/f12-voiceprint-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> [--fixtures <fixtures.json>]
 只讀寫 --out 和暫存 SHIYIN_HOME 的資料庫；同時只能開一個 DEBUG 版（shiyinctl 是廣播）。exit 0 通過、1 不符。
@@ -738,11 +739,65 @@ def main():
     check('同一批沒被改的照樣重新學', r1[2] is not None and q('SELECT 1 FROM voiceprints WHERE meeting_id = ? AND speaker_idx = 1 AND person_id = ?', (Z, r1[2])),
           str(r1))
 
+    learn_optout(Z, retranscribe, sources)
+
     check('重新轉錄後：來源表沒有孤兒、foreign_key_check 沒有東西',
           q('SELECT count(*) FROM ma_voiceprint_source WHERE voiceprint_id NOT IN (SELECT id FROM voiceprints)')[0][0] == 0
           and not q('PRAGMA foreign_key_check'))
 
     edits()
+
+
+def learn_optout(Z, retranscribe, sources):
+    """F15.8（REV-UP55 P2-1）：重新轉錄後的自動重學保留 R130.2 的「不學」（learn_voice=0 不學、不改回 1）"""
+    def lv(idx):
+        r = q('SELECT learn_voice FROM speakers WHERE meeting_id = ? AND idx = ?', (Z, idx))
+        return r[0][0] if r else None
+
+    def voice(idx, on):
+        r = speaker_row(Z, idx)
+        ctl('meetingvoice', r[2], Z, 'on' if on else 'off'); settle()
+
+    pre = {i: speaker_row(Z, i) for i in (1, 2)}
+    if not check('不學聲音：前提（說話者 1、2 都是使用者取的名字，一個 suggestion、一個 manual）',
+                 pre[1] and pre[2] and {pre[1][1], pre[2][1]} == {'manual', 'suggestion'} and pre[1][2] and pre[2][2], str(pre)):
+        return
+    # 1. 人物頁「不要用這場的聲音認他」兩位都關 → 重新轉錄（對調）→ 名字跟著聲音，旗標仍 0、不存聲紋
+    voice(1, False); voice(2, False)
+    check('不學聲音：關掉後兩位 learn_voice=0、這場沒有聲紋', lv(1) == 0 and lv(2) == 0 and not prints_of(Z, 1) and not prints_of(Z, 2),
+          f'{lv(1)} {lv(2)} {prints_of(Z, 1)} {prints_of(Z, 2)}')
+    retranscribe(Z, {'map': {'1': 2, '2': 1}}, 'optout')
+    post = {i: speaker_row(Z, i) for i in (1, 2)}
+    check('不學聲音：重新轉錄後名字、來源跟著聲音（manual／suggestion 都在）',
+          post[1][0] == pre[2][0] and post[2][0] == pre[1][0] and post[1][1] == pre[2][1] and post[2][1] == pre[1][1], f'{pre} {post}')
+    check('不學聲音：自動重學沒有把 learn_voice 改回 1、沒有存聲紋（manual、suggestion 各一位）',
+          lv(1) == 0 and lv(2) == 0 and not prints_of(Z, 1) and not prints_of(Z, 2)
+          and not q('SELECT 1 FROM ma_retranscribe_pending WHERE meeting_id = ?', (Z,)),
+          f'learn={lv(1)},{lv(2)} prints={prints_of(Z, 1)} {prints_of(Z, 2)}')
+    # 2. 使用者重新勾選 → 重新轉錄照常學（來源 retranscribe）
+    voice(1, True); voice(2, True)
+    retranscribe(Z, {'map': {'1': 2, '2': 1}}, 'optin')
+    s1, s2 = sources(Z, 1), sources(Z, 2)
+    check('重新勾選後：重新轉錄照常學、learn_voice=1、來源 retranscribe',
+          lv(1) == 1 and lv(2) == 1 and len(s1) == 1 and s1[0][2] == 'retranscribe' and len(s2) == 1 and s2[0][2] == 'retranscribe', f'{s1} {s2}')
+    # 3. 比過之後、學之前，使用者剛好關掉（DEBUG 在兩步之間把 learn_voice 改成 0）→ 學的交易回滾，旗標 0、不存
+    retranscribe(Z, {'map': {'1': 2, '2': 1}, 'optOutBeforeLearn': 1}, 'optout-race')
+    r1 = speaker_row(Z, 1)
+    check('學之前剛好關掉：說話者 1 learn_voice=0、沒有聲紋，名字照舊',
+          lv(1) == 0 and not prints_of(Z, 1) and r1[0] == post[1][0], f'learn={lv(1)} prints={prints_of(Z, 1)} {r1}')
+    s2 = sources(Z, 2)
+    check('同一批沒關的說話者 2 照常學', lv(2) == 1 and len(s2) == 1 and s2[0][2] == 'retranscribe', str(s2))
+    voice(1, True)
+    # 4. 舊的 pending（學到一半失敗）：重試前使用者把說話者 2 關掉 → 重試跳過、旗標 0、不存
+    retranscribe(Z, {'map': {'1': 2, '2': 1}, 'failLearn': True}, 'optout-pending')
+    check('舊 pending：學到一半失敗，pending 還在', bool(q('SELECT 1 FROM ma_retranscribe_pending WHERE meeting_id = ?', (Z,))))
+    voice(2, False)
+    ctl('mavoice', 'retranscribe-retry', Z); settle()
+    check('舊 pending 重試：說話者 2 仍 learn_voice=0、沒有聲紋，說話者 1 照常學，pending 消耗掉',
+          lv(2) == 0 and not prints_of(Z, 2) and lv(1) == 1 and prints_of(Z, 1)
+          and not q('SELECT 1 FROM ma_retranscribe_pending WHERE meeting_id = ?', (Z,)),
+          f'learn={lv(1)},{lv(2)} prints={prints_of(Z, 1)} {prints_of(Z, 2)}')
+    voice(2, True)
 
 
 def nameonly_pending(meeting, lib, lib_idx, name_a, name_b, other, va, vb, label):

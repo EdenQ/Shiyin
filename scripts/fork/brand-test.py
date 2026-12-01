@@ -215,6 +215,7 @@ struct CustomLookup: View {
 struct CompilerProbe: View {
     let flag: Bool
     let supplied: String
+    @State private var wrapped = String(localized: "拾音 wrapped initial")
     var body: some View {
         VStack {
             Text(flag ? "Shiyin literal first" : "Shiyin literal second")
@@ -264,12 +265,16 @@ enum MeetingLanguageStub { static func ui(zh: String, en: String) -> String { zh
                          for entries in data["tables"].values() for e in entries}
             literals = [l for l in brand.swift_literals(src.read_text(encoding="utf-8")) if brand.UPSTREAM.search(l.body)]
             passed = [l for l in literals if l.localized]
+            lines = src.read_text(encoding="utf-8").splitlines()
             for l in passed:
-                self.assertIn((l.line, l.column), extracted, f"掃描器放行、編譯器卻沒抽出：{l.body}")
+                self.assertTrue(brand.compiler_extracted(l, lines[l.line - 1], extracted), f"掃描器放行、編譯器卻沒抽出：{l.body}")
             # 編譯器沒抽出的品牌字串，掃描器一定要報
             for l in literals:
-                if (l.line, l.column) not in extracted:
+                if not brand.compiler_extracted(l, lines[l.line - 1], extracted):
                     self.assertFalse(l.localized, l.body)
+            # 屬性包裝的初值：真的編譯器記在 `@` 那一欄（REV-UP55 P3-1），掃描器放行、crosscheck 認得
+            wrapped = next(l for l in passed if l.body == "拾音 wrapped initial")
+            self.assertIn((wrapped.line, 5), extracted)
             self.assertGreaterEqual(len(passed), 10)   # 正向的寫法真的有被放行（不是全部報錯）
             problems, conservative, count = brand.crosscheck(out, root=tmp)   # brand.py crosscheck 同一套
             self.assertEqual(problems, [])
@@ -277,6 +282,45 @@ enum MeetingLanguageStub { static func ui(zh: String, en: String) -> String { zh
             # 編譯器會查表、掃描器保守報錯的：自訂 LocalizedStringKey 的 View、多一層括號（defaultValue 的位置不是鍵，編譯器抽的是鍵）
             self.assertEqual(len(conservative), 2, conservative)
 
+
+
+class WrappedInitialCrossCheck(unittest.TestCase):
+    """crosscheck 的屬性包裝例外要窄（REV-UP55 P3-1）：只認同一行、`@` 那一欄、字串前面整段是那個宣告"""
+
+    def run_case(self, line, locations_for):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "Sources").mkdir()
+            src = tmp / "Sources/W.swift"
+            src.write_text("import SwiftUI\nstruct W: View {\n" + line + "\n    var body: some View { EmptyView() }\n}\n", encoding="utf-8")
+            lit = next(l for l in brand.swift_literals(src.read_text(encoding="utf-8")) if brand.UPSTREAM.search(l.body))
+            out = tmp / "strings"
+            out.mkdir()
+            locs = [{"location": {"startingLine": ln, "startingColumn": col}} for ln, col in locations_for(lit)]
+            (out / "W.stringsdata").write_text(json.dumps({"source": str(src), "tables": {"Localizable": locs}}), encoding="utf-8")
+            return lit, brand.crosscheck(out, root=tmp)
+
+    def test_wrapper_column_passes(self):
+        lit, (problems, _, count) = self.run_case('    @State private var label = String(localized: "整場會議（.shiyin，對方有拾音才能匯入）")',
+                                                  lambda l: [(l.line, 5)])
+        self.assertTrue(lit.localized)
+        self.assertEqual((problems, count), ([], 1))
+
+    def test_other_line_same_file_fails(self):
+        _, (problems, _, _) = self.run_case('    @State private var label = String(localized: "拾音 x")', lambda l: [(l.line + 1, 5), (l.line - 1, 5)])
+        self.assertEqual(len(problems), 1, problems)
+
+    def test_wrong_column_fails(self):
+        _, (problems, _, _) = self.run_case('    @State private var label = String(localized: "拾音 x")', lambda l: [(l.line, 6), (l.line, 1)])
+        self.assertEqual(len(problems), 1, problems)
+
+    def test_not_a_wrapper_declaration_fails(self):
+        # 同一行開頭有 `@`，但字串前面不只是宣告（另一個查表的字串在前面）：不認
+        _, (problems, _, _) = self.run_case('    @State private var label = String(localized: "a") + String(localized: "拾音 x")',
+                                            lambda l: [(l.line, 5)])
+        self.assertEqual(len(problems), 1, problems)
+        _, (problems, _, _) = self.run_case('    let label = String(localized: "拾音 x")', lambda l: [(l.line, 5)])
+        self.assertEqual(len(problems), 1, problems)
 
 
 class Phrases(unittest.TestCase):
@@ -589,6 +633,19 @@ class Phrases(unittest.TestCase):
             brand.checked("要結束拾音嗎？%@", "要結束會議助手嗎？", "test")
         with self.assertRaises(brand.FormatMismatch):
             brand.checked("還沒有拾音：%@", "%lld", "test")
+
+    def test_drops_format_only_what_the_phrase_drops(self):
+        # REV-UP55 P3-2：額度是命中的 phrase 自己的格式碼差額；句子裡其他必留的插值少了要失敗
+        with self.assertRaises(brand.FormatMismatch):
+            brand.checked("寄給 %@。還沒有拾音：%@", "", "test")
+        with self.assertRaises(brand.FormatMismatch):
+            brand.checked("寄給 %lld 人。還沒有拾音：%@", "寄給 人。", "test")
+        self.assertEqual(brand.checked("寄給 %@。還沒有拾音：%@", "寄給 %@。", "test"), "寄給 %@。")
+        self.assertEqual(brand.brand("寄給 %@。還沒有拾音：%@", "zh-Hant"), "寄給 %@。")
+        # 同一個 phrase 出現兩次：額度兩個
+        self.assertEqual(brand.checked("還沒有拾音：%@ 還沒有拾音：%@", " ", "test"), " ")
+        with self.assertRaises(brand.FormatMismatch):
+            brand.checked("還沒有拾音：%@ %@", "", "test")
 
     def test_format_mismatch_raises(self):
         saved = brand.CONFIG["names"]["zh-Hant"]

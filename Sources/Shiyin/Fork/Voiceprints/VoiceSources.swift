@@ -58,6 +58,8 @@ enum ForkVoiceSources {
             let row = try Row.fetchOne(db, sql: "SELECT name, embedding FROM speakers WHERE meeting_id = ? AND idx = ?", arguments: [meetingId, idx])
             guard let row, (row["name"] as String) == expected,
                   ForkRetranscribe.voiceHash(row["embedding"] as Data?) == intent?.expectHash else { throw ForkRetranscribe.Stale() }
+            // R130.2：上游的 UPDATE 已經把 learn_voice 寫成 1；被覆寫前是 0（比過之後使用者剛好關掉）就整筆回滾（REV-UP55 P2-1）
+            guard try ForkRetranscribe.learnedBefore(db, meetingId: meetingId, idx: idx) else { throw ForkRetranscribe.Stale() }
         }
         do {
             try resolve(db)

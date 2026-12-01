@@ -28,6 +28,31 @@ enum ForkRetranscribe {
     /// DEBUG 的模擬失敗（`mavoice retranscribe` 的 failSave、failLearn）
     static let debugFailSave = LockedValue(false)
     static let debugFailLearn = LockedValue(false)
+    /// DEBUG：`after` 比過之後、學之前，把這一位的 learn_voice 改成 0（模擬使用者剛好在這時關掉「用這段聲音認得他」）
+    static let debugOptOutBeforeLearn = LockedValue<Int?>(nil)
+
+    // MARK: 不學聲音（R130.2）
+
+    /// 寫入連線上的暫存表、觸發器：上游 `learnVoiceprint` 的 UPDATE 會先把 learn_voice 寫成傳進來的值，
+    /// 之後 `willStore` 讀不到原本的值；觸發器把被覆寫前的值記下來，重學時核對（REV-UP55 P2-1）。
+    /// 只在寫入連線（DatabasePool 只有一條），不寫進資料庫檔；每次 `after` 開頭建（IF NOT EXISTS）
+    static func installLearnGuard(_ db: Database) throws {
+        try db.execute(sql: """
+            CREATE TEMP TABLE IF NOT EXISTS ma_learn_before (meeting_id INTEGER NOT NULL, idx INTEGER NOT NULL, learn INTEGER,
+                                                              PRIMARY KEY (meeting_id, idx));
+            CREATE TEMP TRIGGER IF NOT EXISTS ma_learn_before_update BEFORE UPDATE OF learn_voice ON main.speakers BEGIN
+              INSERT OR REPLACE INTO ma_learn_before (meeting_id, idx, learn) VALUES (OLD.meeting_id, OLD.idx, OLD.learn_voice);
+            END;
+            """)
+    }
+
+    /// `willStore` 在重學的交易裡呼叫：這筆 UPDATE 之前的 learn_voice 是 1 才可以學；讀不到（觸發器沒建好）也不學
+    static func learnedBefore(_ db: Database, meetingId: Int64, idx: Int) throws -> Bool {
+        let before = try Int.fetchOne(db, sql: "SELECT learn FROM temp.ma_learn_before WHERE meeting_id = ? AND idx = ?",
+                                      arguments: [meetingId, idx])
+        try db.execute(sql: "DELETE FROM temp.ma_learn_before WHERE meeting_id = ? AND idx = ?", arguments: [meetingId, idx])
+        return before == 1
+    }
 
     // MARK: 說話者指紋
 
@@ -141,8 +166,9 @@ enum ForkRetranscribe {
             return removed
         }
         // 2. 跟著聲音沿用的使用者取名，用新聲音重新學（同 rediarize；自動帶入的不學）。上游先刪這位說話者的聲紋再存，重做沒關係
-        var relearned = 0, skipped = 0
+        var relearned = 0, skipped = 0, optedOut = 0
         if AppSettings.voiceprints {
+            try app.pool.write { db in try installLearnGuard(db) }
             for item in loaded.payload.mapped.sorted(by: { $0.idx < $1.idx }) where item.source == "manual" || item.source == "suggestion" {
                 // 使用者後來改過（改名、不是他、只改名）就跳過：先比一次，學的交易裡 willStore 再比一次（REV2-F12c P2-1）
                 let current = try app.pool.read { db in
@@ -150,9 +176,19 @@ enum ForkRetranscribe {
                 }
                 guard let current, current.name == item.name, current.nameSource == item.source, current.personId == item.personId,
                       voiceHash(current.embedding) == item.voiceHash else { skipped += 1; continue }
+                // R130.2 的「不學」（沒勾「用這段聲音認得他」、人物頁不用這場）：不學、不改旗標；學的交易裡 willStore 再核對被覆寫前的值（REV-UP55 P2-1）
+                guard current.learnVoice else { optedOut += 1; continue }
+                #if DEBUG
+                if debugOptOutBeforeLearn.value == item.idx {
+                    debugOptOutBeforeLearn.value = nil
+                    try app.pool.write { db in
+                        try db.execute(sql: "UPDATE speakers SET learn_voice = 0 WHERE meeting_id = ? AND idx = ?", arguments: [meetingId, item.idx])
+                    }
+                }
+                #endif
                 ForkVoiceSources.noteNaming(meetingId, item.idx, source: "retranscribe", expectName: item.name, expectHash: item.voiceHash)
                 do {
-                    try app.learnVoiceprint(meetingId, idx: item.idx, name: item.name, source: item.source)
+                    try app.learnVoiceprint(meetingId, idx: item.idx, name: item.name, source: item.source, learn: true)
                 } catch is Stale {
                     skipped += 1
                     continue
@@ -189,7 +225,7 @@ enum ForkRetranscribe {
             try db.execute(sql: "DELETE FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [meetingId])
             return chosen.count
         }
-        log.info("retranscribe names: \(loaded.payload.mapped.count) by voice, \(loaded.payload.unmatched.count) unmatched (\(suggested) suggested), \(removed) stale voiceprints removed, \(relearned) relearned, \(skipped) skipped (changed by the user)")
+        log.info("retranscribe names: \(loaded.payload.mapped.count) by voice, \(loaded.payload.unmatched.count) unmatched (\(suggested) suggested), \(removed) stale voiceprints removed, \(relearned) relearned, \(skipped) skipped (changed by the user), \(optedOut) opted out")
     }
 
     /// 啟動時（`ForkStartup.install`）：上次沒處理完的逐場再做（存檔後 app 結束、學到一半失敗）

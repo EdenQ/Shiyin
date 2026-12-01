@@ -246,12 +246,26 @@ class FormatMismatch(Exception):
     pass
 
 
+def dropped_format_allowance(old):
+    """old 裡命中的 dropsFormat phrase 自己拿掉的格式碼（from 減 to，乘上命中次數）：換後最多只能少這些（REV-UP55 P3-2）"""
+    allowed = Counter()
+    for p in CONFIG["phrases"]:
+        hits = old.count(p["from"]) if p.get("dropsFormat") else 0
+        if hits:
+            diff = Counter(FORMAT.findall(p["from"])) - Counter(FORMAT.findall(p["to"]))
+            for spec, n in diff.items():
+                allowed[spec] += n * hits
+    return allowed
+
+
 def checked(old, new, where):
     before, after = Counter(FORMAT.findall(old)), Counter(FORMAT.findall(new))
     if before != after:
-        # 拿掉型的 phrase 標了 dropsFormat（F15.5）：換後可以少掉格式碼（多的引數 String(format:) 不用），不能多、不能換成別的
-        drops = any(p.get("dropsFormat") and p["from"] in old for p in CONFIG["phrases"])
-        if not drops or after - before:
+        # 拿掉型的 phrase 標了 dropsFormat（F15.5）：換後可以少掉那個 phrase 自己的格式碼（多的引數 String(format:) 不用），
+        # 不能多、不能換成別的、句子裡其他的插值不能少
+        missing = before - after
+        allowed = dropped_format_allowance(old)
+        if after - before or any(n > allowed[spec] for spec, n in missing.items()):
             raise FormatMismatch(f"{where}：格式碼不同\n  原本：{old}\n  換後：{new}")
     return new
 
@@ -635,6 +649,21 @@ def check_sources(root=None, allow_file=None):
     return problems
 
 
+# 屬性包裝的初值：`@State private var x = String(localized: "…")`，字串前面只能是這個宣告（REV-UP55 P3-1）
+WRAPPED_INIT = re.compile(r'(\s*)@\w+(?:\([^()"]*\))?\s+(?:(?:private|fileprivate|internal|public|package)(?:\(set\))?\s+)*'
+                          r'var\s+\w+(?:\s*:\s*[\w.<>?\[\]]+)?\s*=\s*String\(localized:\s*')
+
+
+def compiler_extracted(lit, line_text, locations):
+    """編譯器在這個字串的位置（行、欄，欄是 UTF-8 位元組）抽得到它。
+    例外只有屬性包裝的初值：編譯器記在同一行屬性包裝 `@` 那一欄；字串前面整段是那個宣告才算（不放寬成同一個檔有同一個鍵）"""
+    if (lit.line, lit.column) in locations:
+        return True
+    prefix = line_text.encode("utf-8")[:lit.column - 1].decode("utf-8", errors="replace")
+    m = WRAPPED_INIT.fullmatch(prefix)
+    return bool(m) and (lit.line, len(m.group(1).encode("utf-8")) + 1) in locations
+
+
 def crosscheck(stringsdata_dir, root=None):
     """掃描器放行、編譯器卻沒抽出的品牌字串 → 掃描器有漏洞（problems）；編譯器抽出、掃描器報錯的只列出來（保守）"""
     root = (root or ROOT).resolve()
@@ -650,10 +679,12 @@ def crosscheck(stringsdata_dir, root=None):
     problems, conservative, passed = [], [], 0
     for f in sorted((root / "Sources").rglob("*.swift")):
         locations = extracted.get(f.resolve(), set())
-        for lit in swift_literals(f.read_text(encoding="utf-8")):
+        source = f.read_text(encoding="utf-8")
+        lines = source.splitlines()
+        for lit in swift_literals(source):
             if not UPSTREAM.search(lit.body):
                 continue
-            hit = (lit.line, lit.column) in locations
+            hit = compiler_extracted(lit, lines[lit.line - 1] if lit.line <= len(lines) else "", locations)
             where = f"{f.relative_to(root)}:{lit.line}:{lit.column} \"{lit.body[:60]}\""
             if lit.localized:
                 passed += 1

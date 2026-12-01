@@ -84,7 +84,7 @@ extension ForkDebug {
         return true
     }
 
-    /// {"map": {"舊編號": 新編號}, "vectors": {"新編號": [向量]}, "seconds": {"新編號": 秒數}}：用目前的段落換編號、換聲紋，
+    /// {"map": {"舊編號": 新編號}, "vectors": {"新編號": [向量]}, "seconds": {"新編號": 秒數}, "optOutBeforeLearn": 新編號}：用目前的段落換編號、換聲紋，
     /// 呼叫上游 saveTranscript，再 afterTranscription、matchVoiceprints
     private static func simulateRetranscribe(_ model: AppModel, _ meetingId: Int64, _ spec: [String: Any]) {
         let map = (spec["map"] as? [String: Int] ?? [:]).reduce(into: [Int: Int]()) { r, kv in if let k = Int(kv.key) { r[k] = kv.value } }
@@ -92,6 +92,7 @@ extension ForkDebug {
         let seconds = (spec["seconds"] as? [String: Double] ?? [:]).reduce(into: [Int: Double]()) { r, kv in if let k = Int(kv.key) { r[k] = kv.value } }
         ForkRetranscribe.debugFailSave.value = spec["failSave"] as? Bool ?? false
         ForkRetranscribe.debugFailLearn.value = spec["failLearn"] as? Bool ?? false
+        ForkRetranscribe.debugOptOutBeforeLearn.value = spec["optOutBeforeLearn"] as? Int
         let db = model.db
         do {
             let old = try db.speakers(meetingId)
