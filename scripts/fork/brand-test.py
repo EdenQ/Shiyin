@@ -272,9 +272,11 @@ enum MeetingLanguageStub { static func ui(zh: String, en: String) -> String { zh
             for l in literals:
                 if not brand.compiler_extracted(l, lines[l.line - 1], extracted):
                     self.assertFalse(l.localized, l.body)
-            # 屬性包裝的初值：真的編譯器記在 `@` 那一欄（REV-UP55 P3-1），掃描器放行、crosscheck 認得
+            # 屬性包裝的初值：Swift 6.4 記在 `@` 那一欄（REV-UP55 P3-1），Swift 6.3 記在字串那一欄（FIX-CI551）；
+            # 兩種都要是編譯器真的抽到的位置，掃描器放行、crosscheck 認得（上面 problems == [] 已經涵蓋）
             wrapped = next(l for l in passed if l.body == "拾音 wrapped initial")
-            self.assertIn((wrapped.line, 5), extracted)
+            self.assertTrue({(wrapped.line, wrapped.column), (wrapped.line, 5)} & extracted,
+                            f"編譯器沒有在字串欄 {wrapped.column} 或 `@` 欄 5 記下屬性包裝的初值：{sorted(extracted)}")
             self.assertGreaterEqual(len(passed), 10)   # 正向的寫法真的有被放行（不是全部報錯）
             problems, conservative, count = brand.crosscheck(out, root=tmp)   # brand.py crosscheck 同一套
             self.assertEqual(problems, [])
@@ -304,6 +306,13 @@ class WrappedInitialCrossCheck(unittest.TestCase):
         lit, (problems, _, count) = self.run_case('    @State private var label = String(localized: "整場會議（.shiyin，對方有拾音才能匯入）")',
                                                   lambda l: [(l.line, 5)])
         self.assertTrue(lit.localized)
+        self.assertEqual((problems, count), ([], 1))
+
+    def test_exact_string_column_passes(self):
+        # Swift 6.3.3（CI）把屬性包裝的初值記在字串那一欄：走一般的精確比對（FIX-CI551）
+        lit, (problems, _, count) = self.run_case('    @State private var wrapped = String(localized: "拾音 wrapped initial")',
+                                                  lambda l: [(l.line, l.column)])
+        self.assertEqual(lit.column, 52)
         self.assertEqual((problems, count), ([], 1))
 
     def test_other_line_same_file_fails(self):
