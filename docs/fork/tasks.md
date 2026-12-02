@@ -4,7 +4,7 @@
 > 上游任務在 fork 這邊的實測狀態寫在這裡。需求在 `docs/fork/requirements.md`，設計在 `docs/fork/design.md`。
 > 規則同 CLAUDE.md：每項都有驗證方式；`[~]` 是程式完成、還差要使用者的驗證。要使用者在電腦前測的，照場次排在 `docs/fork/acceptance-mac.md`。「design §F#」指 fork design，「design §數字」「D#」「R#」指上游文件。
 
-## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec 修訂）
+## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec、REV2-F16spec 修訂）
 
 只做 Mac。
 
@@ -17,38 +17,39 @@
   - 在隔離環境用 main 的 DEBUG 版量一次：fork 物件以外有差異就記下、停下來報告，不在 F16 一起改。
 - [ ] **VP2a 原因與交易內判斷**（F16.1、F16.2、F16.9、F16.10）：
   - 範圍：
-    - `Fork/Voiceprints/LearnGate.swift`：`learn`、`renameReason`、`opened`、`asReviewAnswer`；
-    - 接點 1、2、3、10、12、16、17（design §F16.8）；
-    - `forkStoreVoiceprint` 用 `sqlite_sequence` 取實際 id，只在 id 存在時記來源；
+    - `Fork/Voiceprints/LearnGate.swift`：`learn`、`open`／`rename`（UI 提交帶這一次的資料）、`asReviewAnswer`；
+    - 接點 1、2、3、10、12、16～21（design §F16.8）；
+    - 防呆 item 記原因（含宣告不學的建議遇到「仍要存」）；
+    - `forkStoreVoiceprint` 用 `sqlite_sequence` 取實際 id（第一份、沒插入、回查不符），只在 id 存在時記來源，寫來源失敗整筆回滾；
     - 防呆放行、待確認改成同步呼叫的上下文（`defer` 清）；
     - 拿掉 5.5.1 的 TEMP 觸發器，F12.15 改用 `retranscribeRetry`（說話者不存在也是 Stale）；
     - 清舊 pending；
-    - 靜態檢查（跨行、方法引用、直接 INSERT，例外只限特定宣告）。
-  - 驗證：§F16.9 案例 1、6、9、11；靜態檢查的正、反例；5.5.1 的 check.sh 第 16 項全過。
+    - 靜態檢查（design §F16.7 的表：跨行、方法引用、大小寫、引號、`main.voiceprints`；例外只限特定宣告），附正、反例測試。
+  - 驗證：§F16.9 案例 1、6、9、12；靜態檢查的正、反例；5.5.1 的 check.sh 第 16 項全過。
 - [ ] **VP2b 重建交易**（F16.5）：
   - 範圍：
     - migration `ma_voice_learn_v1`；
-    - 接點 4～8、11；
+    - 接點 4～8、11；`JobRunner.swift:585` 改成 `inherit`（既有接點）；
     - `ForkRetranscribe.named` 記舊說話者的選擇；
-    - 標記套名搬進重建交易；
-    - `afterTranscription` 改成交易後學標記（同代消耗）；
+    - 標記套名搬進重建交易（`applyTagsInRebuild`，正式和 DEBUG `applytags` 共用）；重新轉錄在同一筆交易清掉重用編號上不對應的舊樣本；
+    - `afterTranscription` 改成交易後學標記（拿交棒的 UUID，每筆寫入核對同代和候選，同代消耗）；
     - `ForkStartup` 的 `resumeRebuilds`；
-    - F12.15 `after` 每一步核對同一代；
+    - `ma_retranscribe_pending.op_id`，F12.15 `after` 每一步用它核對同一代，還原編輯時換新的；
     - 建議的 `declined` 經過分割、快照、還原。
-  - 驗證：§F16.9 案例 4、5，含程序在重建提交後真的結束、自然重開，以及兩代重建；DEBUG 的重新辨識用接點 6 在建立 Diarizer Task 時注入合成分群，走真的 `JobRunner.rediarize` 下游（測試會議放一個無聲的 WAV，讓上游讀檔照常）。
+  - 驗證：§F16.9 案例 4、5、11，含程序在重建提交後真的結束、自然重開，兩代重建（同一秒、同一個分群），F12.15 啟動重試另外驗；DEBUG 的重新辨識用接點 6 的 async helper 注入合成分群，走真的 `JobRunner.rediarize` 下游（測試會議放一個無聲的 WAV，讓上游讀檔照常）。
 - [ ] **VP2c 合併、復原、改名、刪單份、人物頁**（F16.3、F16.4、F16.6～F16.8）：
   - 範圍：
-    - 接點 9、13～15；
+    - 接點 9（`setMeetingVoice` 舊內容刪掉）、13～15；`copyForMerge` 多傳 `speakerMap`（既有接點）；
     - `ForkSpeakerUndo`（外鍵掛 `speaker_undo`，在 GRDB 連線上驗外鍵開啟、`INSERT OR REPLACE` 會刪附表）；
     - `noteRejection`；
     - 還原編輯前、合併兩場用既有接點；
-    - migration 替舊的 `speaker_undo` 補附表；
+    - migration 替舊的 `speaker_undo` 補附表、替舊的 `meeting_edits` 補拒絕紀錄（空的聲音雜湊不當身分）；
     - 人物頁「刪除這份，這場也不再學」（新字串跑 `l10n.py check`、`apply`）。
-  - 驗證：§F16.9 案例 2、3、6、7、8、10、11。
+  - 驗證：§F16.9 案例 2、3、6、7、8、10、12，含舊資料庫升級 → 還原編輯前 → 下一次自動學。
 - [ ] **VP2d 整體驗證**：
   - check.sh 完整模式（含新的第 17 項）；
   - `golden-compare.py` 跑兩次（不得為了測試略過接點）；
-  - `isolation-check`（接點 ≤ 100）、`check-fork-migrations`（含有 `speaker_undo` 的舊資料庫升級）、品牌、翻譯表；
+  - `isolation-check`（接點 ≤ 100，預估 99；超過照 design §F16.8 整併）、`check-fork-migrations`（含有 `speaker_undo`、`meeting_edits`、`ma_retranscribe_pending` 的舊資料庫升級）、品牌、翻譯表；
   - 真人錄音（AMI ES2004a/b，`~/Library/Caches/ShiyinSpike/eval32/ami-vp/`）用獨立的測試版跑一次真的重新辨識、重新轉錄：沿用的名字、標記重新對上、不學的說話者沒有新聲紋；
   - commit 訊息寫跑了什麼、結果；
   - 交 Codex 審查，驗收條件照 REV-voiceprint、REV-F16spec：真的 Swift 寫入、第三位不變、各門檻、中途結束與重開、兩代、兩個 pool、MCP 唯讀。
