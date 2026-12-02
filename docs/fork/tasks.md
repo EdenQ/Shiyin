@@ -4,7 +4,7 @@
 > 上游任務在 fork 這邊的實測狀態寫在這裡。需求在 `docs/fork/requirements.md`，設計在 `docs/fork/design.md`。
 > 規則同 CLAUDE.md：每項都有驗證方式；`[~]` 是程式完成、還差要使用者的驗證。要使用者在電腦前測的，照場次排在 `docs/fork/acceptance-mac.md`。「design §F#」指 fork design，「design §數字」「D#」「R#」指上游文件。
 
-## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV3-F16spec 修訂）
+## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV4-F16spec 修訂）
 
 只做 Mac。
 
@@ -54,6 +54,22 @@
   - 真人錄音（AMI ES2004a/b，`~/Library/Caches/ShiyinSpike/eval32/ami-vp/`）用獨立的測試版跑一次真的重新辨識、重新轉錄：沿用的名字、標記重新對上、不學的說話者沒有新聲紋；
   - commit 訊息寫跑了什麼、結果；
   - 交 Codex 審查，驗收條件照 REV-voiceprint、REV-F16spec：真的 Swift 寫入、第三位不變、各門檻、中途結束與重開、兩代、兩個 pool、MCP 唯讀。
+- [ ] **VP2 實作階段的驗收清單**（REV4-F16spec 列為實作時驗；每一項都要在真的 Swift、GRDB 上驗，不能用模型結果代替）：
+  - **繼承舊編號**：
+    - tuple 唯一時推回的就是上游選中的舊編號；兩位 `(name, source, personId)` 完全相同但旗標相反 → 0（保守少學，不宣稱知道是哪一個舊分群）；
+    - 手動句子另立編號（584 有明確的 `o`）優先用 `o`；
+    - 兩個 pool 有相同場號、資料也完全相同時不混；上一次失敗後獨立跑 GoldenDump 不留、不吃作用域；
+    - 631 的 `inheritCandidates` 只寫進本次呼叫（568 `openInherit`）提供的作用域，不掃全域表碰巧找到相同指紋；
+    - 如果實作決定嚴格沿用上游的 `top.key` 而改 646，連同其他接點重算（上限 100）。
+  - **改名視窗**：勾選框的可見狀態照 `learnable` 且 `LearnVoiceToggle.shows(for:)`；驗開窗後改名（藏起、再出現）、資料庫改旗標、取消、換場；沿用 0 不記成新的拒絕、沿用 1 不清別人的拒絕。
+  - **防呆的先後順序**：整併時不採用「把 `holds` 搬到 1882」；任何整併都在第一次寫入前決定攔不攔，驗取消時名字、undo、樣本、來源都不變。
+  - **回執**：`jobs` 表在工作執行中是 `running`、只有一筆；兩種完成流程（511、595）帶 `job.id`；DEBUG token；design §F16.9 案例 5 的四個回執反例。
+  - **GRDB**：提交、回滾（列只在提交後存在）；`speaker_undo`、`meeting_edits` 的外鍵連帶刪除（含 `INSERT OR REPLACE`）；`sqlite_sequence` 取 id（第一份、沒插入、回查不符）。
+  - **F12.15**：NULL `op_id` 在復原入口的交易裡原子認領；同代裡一位被 `supersede`、其他位照學；還原編輯後的新代號；還原後樣本、來源的連帶清理。
+  - **建議**：撤下只清自己那一筆（後來的建議保留）、按下時失效 → `suggestionStale`、分割轉移和撤下（design §F16.9 案例 5）。
+  - **重用編號**：三個條件逐份驗（同一個編號下混兩人的樣本、換編號、旗標 0、人物 NULL、新列不存在）。
+  - **Golden、SQL**：先量基線（VP2-0）；`forkSchemaObjects` 精確名單；SQL 正規式含 schema、table 各自加引號的正反例。
+  - **接點**：合併前用真的上游 diff 和 `isolation-check` 確認 ≤ 100。
 - [ ] **VP2 使用者實測**：`docs/fork/acceptance-mac.md` 場次 9（F16 的版本裝好後）。
 
 ## 合併上游 5.5.0（F15，design §F15、DF18、DF19；2026-12-01 使用者決定）
