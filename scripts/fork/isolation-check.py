@@ -438,6 +438,117 @@ def write_manifest(manifest, markers):
         fh.write('\n')
 
 
+
+# ---------- F16：生產程式不准繞過學習入口（fork design §F16.7） ----------
+VOICE_IDS = re.compile(r'^(learnVoiceprint|storeVoiceprint|forkStoreVoiceprint)$')
+VOICE_SQL = re.compile(r"(?i)\b(?:INSERT|REPLACE)\s+(?:OR\s+\w+\s+)?INTO\s+(?:[\"`\[]?main[\"`\]]?\s*\.\s*)?[\"`\[]?voiceprints[\"`\]]?(?![\w])")
+# (種類, 檔, 所在的函式)：只限這些宣告或呼叫位置，不豁免整個檔
+VOICE_ALLOW = {
+    ('learnVoiceprint', 'Sources/Shiyin/Store/Voiceprints.swift', 'learnVoiceprint'),        # 上游宣告（舊路徑）
+    ('learnVoiceprint', 'Sources/Shiyin/Debug/GoldenDump.swift', 'database'),               # 標準答案的 case "learnVoiceprint"
+    ('storeVoiceprint', 'Sources/Shiyin/Store/Voiceprints.swift', 'learnVoiceprint'),
+    ('storeVoiceprint', 'Sources/Shiyin/Store/Voiceprints.swift', 'storeVoiceprint'),
+    ('storeVoiceprint', 'Sources/Shiyin/Store/Voiceprints.swift', 'forkStoreVoiceprint'),
+    ('forkStoreVoiceprint', 'Sources/Shiyin/Store/Voiceprints.swift', 'forkStoreVoiceprint'),
+    ('forkStoreVoiceprint', 'Sources/Shiyin/Fork/Voiceprints/LearnGate.swift', 'store'),
+    ('sql', 'Sources/Shiyin/Store/Voiceprints.swift', 'storeVoiceprint'),
+    ('sql', 'Sources/Shiyin/Store/Voiceprints.swift', 'enrollVoiceprint'),
+}
+
+
+def voice_scan(text):
+    """Swift 原始碼 → [(種類 id|str, 值, 行號, 所在的函式)]。跳過註解；字串（含多行、插值）整個當一個 str，值是字面的內文；
+    所在的函式用大括號的深度追蹤（func 名稱之後的第一個 { 是它的本體）"""
+    out, i, n, line, depth, stack, pending = [], 0, len(text), 1, 0, [], None
+
+    def where():
+        return stack[-1][0] if stack else None
+    while i < n:
+        c = text[i]
+        if c == '\n':
+            line += 1
+            i += 1
+        elif c.isspace():
+            i += 1
+        elif text.startswith('//', i):
+            j = text.find('\n', i)
+            i = n if j < 0 else j
+        elif text.startswith('/*', i):
+            d, j = 1, i + 2
+            while j < n and d:
+                if text.startswith('/*', j):
+                    d, j = d + 1, j + 2
+                elif text.startswith('*/', j):
+                    d, j = d - 1, j + 2
+                else:
+                    j += 1
+            line += text.count('\n', i, j)
+            i = j
+        elif c == '"' or (c == '#' and re.match(r'#+"', text[i:])):
+            start = i
+            hashes = len(re.match(r'#*', text[i:]).group(0))
+            i += hashes
+            quote = '"""' if text.startswith('"""', i) else '"'
+            i += len(quote)
+            close = quote + '#' * hashes
+            j = i
+            while True:
+                j = text.find(close, j)
+                if j < 0 or hashes or quote == '"""':
+                    break
+                k, bs = j - 1, 0
+                while k >= i and text[k] == '\\':
+                    bs, k = bs + 1, k - 1
+                if bs % 2 == 0:
+                    break
+                j += 1
+            j = n if j < 0 else j
+            body = text[i:j] if hashes else text[i:j].replace('\\"', '"')   # 一般字串的 \" 還原成引號
+            out.append(('str', body, line, where()))
+            line += text.count('\n', start, j)
+            i = j + len(close)
+        elif c.isalpha() or c == '_':
+            word = re.match(r'[^\W\d]\w*', text[i:]).group(0)
+            if out and out[-1][0] == 'id' and out[-1][1] == 'func':
+                pending = word
+                out.append(('id', word, line, word))
+            else:
+                out.append(('id', word, line, where()))
+            i += len(word)
+        elif c == '{':
+            depth += 1
+            if pending:
+                stack.append((pending, depth))
+                pending = None
+            i += 1
+        elif c == '}':
+            if stack and stack[-1][1] == depth:
+                stack.pop()
+            depth -= 1
+            i += 1
+        else:
+            i += 1
+    return out
+
+
+def check_voice_writes(files=None, root=None):
+    root = root or ROOT
+    problems = []
+    for rel in files if files is not None else all_sources():
+        try:
+            text = open(os.path.join(root, rel), encoding='utf-8').read()
+        except OSError:
+            continue
+        for kind, value, ln, func in voice_scan(text):
+            if kind == 'id' and VOICE_IDS.match(value):
+                if (value, rel, func) not in VOICE_ALLOW:
+                    problems.append(f'{rel}:{ln}：{value} 只能在學習入口用（所在：{func or "最外層"}；fork design §F16.7）')
+            elif kind == 'str' and VOICE_SQL.search(value):
+                if ('sql', rel, func) not in VOICE_ALLOW:
+                    problems.append(f'{rel}:{ln}：直接寫 voiceprints 的 SQL 只能在上游的存樣本原語（所在：{func or "最外層"}；fork design §F16.7）')
+    return problems
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--base')
@@ -458,6 +569,7 @@ def main():
     mproblems, warnings = check_manifest(manifest, markers)
     problems += mproblems
     problems += check_debug_commands(manifest)
+    problems += check_voice_writes()
 
     print(f'基準：{base}')
     print(f'{"上游檔":<48} {"種類":<6} {"加":>4} {"減":>4}  接點（依功能）')

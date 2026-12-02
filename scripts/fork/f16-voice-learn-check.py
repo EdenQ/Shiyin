@@ -146,10 +146,10 @@ def case_guard(M):
     win(M, 1, 'Amy', 1)
     setvoice(M, 3, unit(200)); win(M, 3, 'Ben', 1)
     setvoice(M, 2, unit((M * 10 + 1) % DIM))   # 跟 Amy 同一個聲音
-    # 視窗原本沒勾（旗標 0）、只改名被擋 → 仍要存 → 沿用 0
-    ctl('malearn', 'resetflags', M); win(M, 1, 'Amy', 1); win(M, 3, 'Ben', 1)
-    import sqlite3 as _s
-    con = _s.connect(DB, timeout=10); con.execute('UPDATE speakers SET learn_voice = 0 WHERE meeting_id = ? AND idx = 2', (M,)); con.commit(); con.close()
+    # 先用「只改名」把說話者 2 取名 Tmp（旗標 0）；再打開視窗，原本沒勾、沒動，改成 Ben 被擋 → 仍要存 → 沿用 0
+    win(M, 2, 'Tmp', 0)
+    ctl('mavoice', 'choose', 'nameonly'); settle()
+    check('防呆：只改名 → 旗標 0', row(M, 2)[0] == 'Tmp' and row(M, 2)[3] == 0, str(row(M, 2)))
     ctl('malearn', 'open', M, 2); ctl('malearn', 'submit', M, 2, 'Ben', 0); settle()
     held = q('SELECT name FROM speakers WHERE meeting_id = ? AND idx = 2', (M,))[0][0]
     before = max_print_id()
@@ -229,8 +229,8 @@ def case_global_off_rename(M):
     ctl('malearn', 'global', 'off'); settle()
     ctl('mavoice', 'rename', M, 1, 'amy'); settle()
     check('全域關閉：只差大小寫不清', prints(M, 1) and row(M, 1)[2] is not None)
-    ctl('mavoice', 'rename', M, 1, 'Bob'); settle()
-    check('全域關閉：改成別人 → 清這場這位的樣本和連結，不建 Bob', not prints(M, 1) and row(M, 1)[2] is None and person('Bob') is None, str(row(M, 1)))
+    ctl('mavoice', 'rename', M, 1, 'Zed'); settle()
+    check('全域關閉：改成別人 → 清這場這位的樣本和連結，不建 Zed', not prints(M, 1) and row(M, 1)[2] is None and person('Zed') is None, str(row(M, 1)))
     ctl('malearn', 'global', 'on'); settle()
 
 
