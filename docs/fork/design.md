@@ -1649,14 +1649,21 @@ ALTER TABLE ma_retranscribe_suggestion ADD COLUMN sid TEXT;   -- 這一筆建議
 - **現況**：fork 的 `dumpSchema` 本來就會輸出 fork 的物件，`shared/golden/expected/db/schema.sql` 沒有；check.sh 也沒有比對標準答案。
 - **`scripts/fork/golden-compare.py`**：
   1. DEBUG 版在暫存 `SHIYIN_HOME`、測試 bundle id 下跑 `dump-golden` 到暫存資料夾，跑兩次，兩次逐檔相同。
-  2. **根目錄的回執**：每次輸出根目錄的 `result.json`（GoldenDump 自己的執行結果）另外驗：存在、可以解析、`ok == true`。它不在 expected 裡，比對檔案清單時**只扣掉這一個根回執**；`server/result.json` 是 fixture，照常比。
-  3. **檔案清單**：扣掉根回執後，兩邊（輸出、`shared/golden/expected/`）的檔案清單要完全相同，多或少都算失敗。
-  4. `db/schema.sql` 以外的每個檔（含 `server/result.json`），逐位元組相同。
+  2. **根目錄的回執**：每次輸出根目錄的 `result.json`（GoldenDump 自己的執行結果）另外驗：存在、可以解析、`ok == true`。它不在 expected 裡，比對檔案清單時扣掉這一個根回執；`server/result.json` 是 fixture，照常比。
+  3. **檔案清單**：扣掉根回執和 `llm/mac-requests.jsonl` 後，兩邊（輸出、`shared/golden/expected/`）的檔案清單要完全相同，多或少都算失敗。`llm/mac-requests.jsonl` 不是 dump-golden 產生的，是 Mac DEBUG 版接假伺服器 `scripts/dev/fake-llm-server.py` 另外錄的四種 API 請求（`docs/design-windows.md:129`、`docs/design.md:4056`），dump-golden 從來不寫它（VP2-0 基線第一次實跑時發現，2026-12-02 決定）。
+  4. `db/schema.sql` 以外的每個檔（含 `server/result.json`），逐位元組相同；不同時只允許**品牌替換**這一種差異（方案 A，2026-12-02 決定）：
+     - 原因：建好的 app 會照 F7 把翻譯表裡的「拾音」換成「會議助手」（`brand.py apply`），標準答案裡經過 `String(localized:)` 的文字（例如 `db/31-jobs.json` 的工作錯誤訊息）因此不同。
+     - 做法：兩邊都是 JSON 時逐值對照。輸出的字串跟 expected 不同，只有在下面兩條都成立時才算相符：
+       - expected 的那個字串符合 app 翻譯表（`Resources/Localizable.xcstrings`）裡某個含「拾音」或「Shiyin」的鍵（格式碼當萬用字元），也就是 app 真的會替換的字串；
+       - 輸出等於 `brand.py` 的 `brand(expected, "zh-Hant")`（直接呼叫 brand.py 的函式，不另寫規則；DEBUG 版用 zh-Hant 啟動）。
+     - 其他結構、數字、不符合翻譯表的字串（例如 fixture 內容、提示詞裡的「拾音」）一律要逐字相同。
+     - **負對照**（`scripts/fork/golden-compare-test.py`）：翻譯表的字串換過 → 相符；不是翻譯表的字串換過 → 不相符；翻譯表的字串換成別的 → 不相符；結構不同 → 不相符。
   5. `db/schema.sql` **按物件比**：
      - 把每一句 `CREATE …` 拆成物件，記下類型、名稱、所屬的表。
      - 排除的 fork 物件用**精確的名稱清單**：manifest 每個功能登記的表、`legacyNames.tables`、各表的索引和觸發器名稱（manifest 加 `forkSchemaObjects`，實作時從 `ForkMigrations` 產生、由 `isolation-check` 核對）。不用前綴猜。
      - 排除後兩邊的物件集合、每一句的文字要完全相同；輸出裡有不在清單、也不在 expected 的物件就算失敗。
   6. **完整的 fork schema** 另外跟 `scripts/fork/golden-fork-schema.sql` 比；fork 的 migration 改了才更新這個檔，`check-fork-migrations` 也會驗。
+- **fork schema 的基準**：`scripts/fork/golden-fork-schema.sql` 用 `golden-compare.py --write-fork-schema` 產生並提交；F16 新增的 `ma_` 物件要更新這個基準（同時登記 manifest 的 `forkSchemaObjects`），commit 訊息註明。
 - **基線閘門（VP2-0）**：實作 F16 前，先在隔離環境用 main（`c6776680`）的 DEBUG 版跑一次合約。除了 fork 物件之外有任何差異，就記下來、停下來報告，不在 F16 一起改。
 - 上游的 `GoldenDump.swift` 不改；Windows 不動；`shared/golden/expected/` 不改；所有行為 fixture 照樣走正常的接點。
 
