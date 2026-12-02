@@ -1411,7 +1411,14 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
        - 未配對的匯入（`job_id` NULL）：沒有任何完成流程的回執等於 NULL，不會被認領；下一次重建取代它，或啟動時 `resumeRebuilds` 清掉。
      - 工作當掉後重開：上游把 running 改回 queued 再跑同一個 job id；`resumeRebuilds` 先清掉舊列，重跑時寫新的 UUID 和同一個 job id，完成流程對得上新的那一代。
 
-**暫存的分域**（REV-F16impl P2-1）：`named` 交給 `rebuilt` 的舊說話者用「寫入連線＋場」當鍵，交易提交或回滾時一定清掉；繼承作用域用「AppDatabase＋場」當鍵，記錄只寫進這一次 `openInherit` 開的那一個；DEBUG 回執用「寫入連線＋場」。兩個 pool 的同一個 meeting id 不會互相讀到。繼承候選的旗標一律用 writer 裡當下的列。
+**暫存的分域**（REV-F16impl P2-1、REV2-F16impl P2-1）：
+- `named` 交給 `rebuilt` 的舊說話者用「寫入連線＋場」當鍵，交易提交或回滾時一定清掉。
+- 繼承作用域用「AppDatabase＋場」當鍵，帶世代（UUID）和開啟時這次工作的回執。`openInherit` 把「鍵＋世代」放在**呼叫它的執行緒**上；`inheritCandidates`、`noteInherit` 只寫進這個執行緒持有、世代相同的那一個，不看任何全域的「目前作用域」。上游從 568 到 584、631 是同一段同步程式（中間沒有 await），一定在同一個執行緒；別的執行緒（另一個 pool 的工作、GoldenDump 直接呼叫 `inheritNames`）拿不到。
+- 中途出錯沒走到 `before`：同一個執行緒下一次 `openInherit` 先清掉前一個；`before` 也要求作用域的回執等於 writer 當下的回執，工作失敗留下的作用域認不到。
+- DEBUG 回執用「寫入連線＋場」。兩個 pool 的同一個 meeting id 不會互相讀到。繼承候選的旗標一律用 writer 裡當下的列。
+- 驗證：`scripts/fork/f16-scope-check.py`（不開 app，`VoiceScopeCheck.swift` 跟替身一起編；`--rev` 換修正前的 VoiceRebuild.swift 會失敗），app 裡同一份檢查在 `malearn pools`。
+
+**嘗試代號**（REV2-F16impl 建議項）：`started_at` 只到秒，同一個 job id 同一秒重跑時回執相同。再加一層**這個程序內不可碰撞的嘗試代號**：重建交易寫 `ma_voice_rebuild` 時登記「提交後的 op_id」（寫入連線＋場），完成流程除了回執相符，還要這一筆是這個程序剛提交、還沒認領的，認領時消耗。下一次重建一開始（`capture`、`before`）就清掉、回滾也清，所以回滾的嘗試、較舊的那一代都認不到；重開 app 就沒有（佇列由啟動時的 `resume` 清）。
 
 **重新辨識**（上游 `reassignSpeakers`，本來就先刪整場的聲紋）：
 - 刪舊說話者**之前**：`let forkRebuild = try ForkVoiceLearn.beforeRebuild(db, meetingId, inherited: inherited)`，讀舊說話者的學／不學。
@@ -1656,7 +1663,7 @@ ALTER TABLE ma_retranscribe_suggestion ADD COLUMN sid TEXT;   -- 這一筆建議
   1. DEBUG 版在暫存 `SHIYIN_HOME`、測試 bundle id 下跑 `dump-golden` 到暫存資料夾，跑兩次，兩次逐檔相同。
   2. **根目錄的回執**：每次輸出根目錄的 `result.json`（GoldenDump 自己的執行結果）另外驗：存在、可以解析、`ok == true`。它不在 expected 裡，比對檔案清單時扣掉這一個根回執；`server/result.json` 是 fixture，照常比。
   3. **檔案清單**：扣掉根回執和 `llm/mac-requests.jsonl` 後，兩邊（輸出、`shared/golden/expected/`）的檔案清單要完全相同，多或少都算失敗。`llm/mac-requests.jsonl` 不是 dump-golden 產生的，是 Mac DEBUG 版接假伺服器 `scripts/dev/fake-llm-server.py` 另外錄的四種 API 請求（`docs/design-windows.md:129`、`docs/design.md:4056`），dump-golden 從來不寫它（VP2-0 基線第一次實跑時發現，2026-12-02 決定）。
-  4. `db/schema.sql` 以外的每個檔（含 `server/result.json`），逐位元組相同；不同時只允許**品牌替換**這一種差異（方案 A，2026-12-02 決定）：
+  4. `db/schema.sql` 以外的每個檔（含 `server/result.json`），逐位元組相同（讀原始位元組、嚴格 UTF-8 解碼，不做換行正規化；CRLF 也算差異，REV2-F16impl P2-2）；不同時只允許**品牌替換**這一種差異（方案 A，2026-12-02 決定）：
      - 原因：建好的 app 會照 F7 把翻譯表裡的「拾音」換成「會議助手」（`brand.py apply`），標準答案裡經過 `String(localized:)` 的文字（例如 `db/31-jobs.json` 的工作錯誤訊息）因此不同。
      - 做法：兩邊都是 JSON 時逐值對照。輸出的字串跟 expected 不同，只有在下面兩條都成立時才算相符：
        - expected 的那個字串符合 app 翻譯表（`Resources/Localizable.xcstrings`）裡某個含「拾音」或「Shiyin」的鍵（格式碼當萬用字元），也就是 app 真的會替換的字串；
@@ -1791,6 +1798,11 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id、合成聲紋，跑**真的
    - **同代項目已撤回**：pending 期間使用者改了其中一位（`supersede`）→ 那一位不重學、其他照學；
    - **回滾後執行回呼**（經過真正的回執流程）：先讓 A 存檔成功、留下沒完成的列；再讓 B 存檔回滾，照樣呼叫 B 的完成流程 → 不做事，pending、樣本、來源逐筆不變；
    - **A 成功後 `setSpeakerCheck` 丟錯，B 回滾後 DEBUG 的 catch 仍呼叫完成** → B 對不上 A 的列，不認領；
+   - 每個反例先確認關鍵動作真的發生（REV2-F16impl P2-3）：DEBUG 的 `report` 寫出這一次的回執、有沒有提交、有沒有走完成流程；A 的操作紀錄有標記候選；B 的回執不同、確實回滾、完成流程有跑；兩次都提交後才用 `mavoice complete` 送第一次的回呼；同一個回執（`fixedReceipt`）的下一次嘗試在寫操作紀錄前失敗，也認不到；
+   - 核對票：建議、sid、畫面上那一項的身分、改資料庫的那一列都要確實成立，**等改名和學習都做完**（建議欄清掉）才比旗標、樣本、來源；
+   - 分割：原場沒有那一位、新 sid 非空而且不同；hash 是 NULL 而分割前指紋有效的照樣轉；已失效的不轉、新場建議欄清掉；
+   - 重啟：同代佇列有品質足夠的標記候選（Tia），重開後名字、旗標照舊、沒有來源 tag 的新樣本，Amy 照樣重學；
+6. **舊資料＋R81**（REV2-F16impl）：新的暫存 SHIYIN_HOME 放兩位都學的說話者、存編輯快照，再把 Amy 改成 0；結束 app，把資料庫退回 F16 之前（結構要跟 migrator 跑到 `ma_retranscribe_v2` 的相同）；同一個 home 重開（升級補值寫拒絕）；`restoreedit` 走正常入口 → Amy 仍 0、沒有樣本、父列和附表刪掉、Bob 不受影響；再用合成分群重新辨識 → Amy 沒有新 id、Bob 有重學；
    - **A、B 都提交後才送 A 的回呼** → A 不做事；B 自己的回呼照常；
    - **未配對的匯入**（`job_id` NULL）不被任何完成流程認領；
    - 重新轉錄之後接著重新辨識（指紋相同）→ 舊的重新轉錄 pending 被刪；
