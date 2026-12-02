@@ -4,7 +4,7 @@
 > 上游任務在 fork 這邊的實測狀態寫在這裡。需求在 `docs/fork/requirements.md`，設計在 `docs/fork/design.md`。
 > 規則同 CLAUDE.md：每項都有驗證方式；`[~]` 是程式完成、還差要使用者的驗證。要使用者在電腦前測的，照場次排在 `docs/fork/acceptance-mac.md`。「design §F#」指 fork design，「design §數字」「D#」「R#」指上游文件。
 
-## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV5-F16spec 修訂）
+## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV6-F16spec 修訂）
 
 只做 Mac。
 
@@ -80,6 +80,11 @@
     - 畫面移除用同樣的身分條件，保留同編號、甚至同名的新 AI／聲紋建議；
     - 分割先確認來源建議仍有效，再換新場指紋，不讓已失效的建議靠新指紋復活；
     - 驗仍有效與早已失效的 NULL-hash 列、同名的新 AI 建議、改了會議語言、分割後立刻套用、舊場指紋沒變時保留有效建議。
+  - **F12.15 建議的核對票**（REV6-F16spec）：
+    - 正對照走真的改名路徑（上游 `db.renameSpeaker` 會寫 `manual`）：`default`、`voiceprint` 兩種說話者 × 未攔下、「仍要存」，照門檻新增樣本並記來源；
+    - 畫面上的建議身分（`sid`）要跟 `holds()` 讀到的列配對，涵蓋點擊前同場同編號同名已換列；
+    - 一般的 AI／聲紋建議維持原路徑（不發票）；F12.15 舊列沒有 `sid` → 保守（stale）；
+    - `sid` 的規則：migration 補值；寫新建議、分割複製、編輯還原給新的 UUID；`present()` 刷新顯示不換同一筆的 UUID。
   - **待確認接點的整併**（只在要用備案時）：驗完整的來源分類和兩條待確認路徑，含套用端現有的 `source: "suggestion", learnVoice: true`。
   - **接點**：合併前用真的上游 diff 和 `isolation-check` 確認 ≤ 100。
 - [ ] **VP2 使用者實測**：`docs/fork/acceptance-mac.md` 場次 9（F16 的版本裝好後）。
