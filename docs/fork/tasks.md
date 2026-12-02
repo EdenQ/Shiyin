@@ -4,29 +4,55 @@
 > 上游任務在 fork 這邊的實測狀態寫在這裡。需求在 `docs/fork/requirements.md`，設計在 `docs/fork/design.md`。
 > 規則同 CLAUDE.md：每項都有驗證方式；`[~]` 是程式完成、還差要使用者的驗證。要使用者在電腦前測的，照場次排在 `docs/fork/acceptance-mac.md`。「design §F#」指 fork design，「design §數字」「D#」「R#」指上游文件。
 
-## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定）
+## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec 修訂）
 
-只做 Mac。在新的分支實作（從 main），先跑 §F16.9 的案例重現錯誤，再改程式；測試用另外的 `SHIYIN_HOME`、測試 bundle id 的 DEBUG 版、合成聲紋，正式資料庫和正式網域的設定不動。
+只做 Mac。
 
-- [ ] **VP2a 原因與交易內判斷**（F16.1、F16.2、F16.5、F16.9、F16.10）：`Fork/Voiceprints/LearnGate.swift` 的 `ForkVoiceLearn.learn`、`renameReason`、`opened`；接點 1、2、3、6、7、15、16、17（design §F16.8）；防呆放行改成同步呼叫的上下文；拿掉 5.5.1 的 TEMP 觸發器，F12.15 改用 `retranscribeRetry`；來源在 INSERT 成功後同一筆交易記；清舊的 pending；靜態檢查「生產程式不准直接呼叫 `learnVoiceprint`」。manifest 加 F16、`isolation-check.py --write`。
-  - 驗證：§F16.9 案例 1、5、6、8、9、11；5.5.1 的 #16 全過。
-- [ ] **VP2b 重建時保存不學**（F16.5）：migration `ma_voice_learn_v1`；接點 4、5、18；`ForkRetranscribe.named` 寫 pending 和 `declined`；`applySpeakerTags` 消耗 pending。
-  - 驗證：§F16.9 案例 4、5，含「重建提交後、套標記前結束 app 再重開」；DEBUG 的重新辨識用接點 18 注入合成分群（測試會議放一個無聲的 WAV，讓上游讀檔照常），走真的 `JobRunner.rediarize`，不另外複製上游的程式。
-- [ ] **VP2c 合併、復原、改名、刪單份、人物頁**（F16.3、F16.4、F16.6～F16.8）：接點 8～14；`ForkSpeakerUndo`；人物頁「刪除這份，這場也不再學」（新字串跑 `l10n.py check`、`apply`）。
-  - 驗證：§F16.9 案例 2、3、6、7、10、11。
+- 在新的分支實作（從 main），先跑 design §F16.9 的案例重現錯誤，再改程式。
+- 測試用另外的 `SHIYIN_HOME`、測試 bundle id 的 DEBUG 版、合成聲紋；正式資料庫和正式網域的設定不動。
+- 新接點標 `MA-FORK(F16)`，manifest 登記 F16（接點、表、測試、依賴的上游符號），F12 的 highRisk 和交互引用一起更新，`isolation-check.py --write`。
+
+- [ ] **VP2-0 標準答案的基線**（design §F16.7）：
+  - 先寫 `scripts/fork/golden-compare.py`、`scripts/fork/golden-fork-schema.sql`；
+  - 在隔離環境用 main 的 DEBUG 版量一次：fork 物件以外有差異就記下、停下來報告，不在 F16 一起改。
+- [ ] **VP2a 原因與交易內判斷**（F16.1、F16.2、F16.9、F16.10）：
+  - 範圍：
+    - `Fork/Voiceprints/LearnGate.swift`：`learn`、`renameReason`、`opened`、`asReviewAnswer`；
+    - 接點 1、2、3、10、12、16、17（design §F16.8）；
+    - `forkStoreVoiceprint` 用 `sqlite_sequence` 取實際 id，只在 id 存在時記來源；
+    - 防呆放行、待確認改成同步呼叫的上下文（`defer` 清）；
+    - 拿掉 5.5.1 的 TEMP 觸發器，F12.15 改用 `retranscribeRetry`（說話者不存在也是 Stale）；
+    - 清舊 pending；
+    - 靜態檢查（跨行、方法引用、直接 INSERT，例外只限特定宣告）。
+  - 驗證：§F16.9 案例 1、6、9、11；靜態檢查的正、反例；5.5.1 的 check.sh 第 16 項全過。
+- [ ] **VP2b 重建交易**（F16.5）：
+  - 範圍：
+    - migration `ma_voice_learn_v1`；
+    - 接點 4～8、11；
+    - `ForkRetranscribe.named` 記舊說話者的選擇；
+    - 標記套名搬進重建交易；
+    - `afterTranscription` 改成交易後學標記（同代消耗）；
+    - `ForkStartup` 的 `resumeRebuilds`；
+    - F12.15 `after` 每一步核對同一代；
+    - 建議的 `declined` 經過分割、快照、還原。
+  - 驗證：§F16.9 案例 4、5，含程序在重建提交後真的結束、自然重開，以及兩代重建；DEBUG 的重新辨識用接點 6 在建立 Diarizer Task 時注入合成分群，走真的 `JobRunner.rediarize` 下游（測試會議放一個無聲的 WAV，讓上游讀檔照常）。
+- [ ] **VP2c 合併、復原、改名、刪單份、人物頁**（F16.3、F16.4、F16.6～F16.8）：
+  - 範圍：
+    - 接點 9、13～15；
+    - `ForkSpeakerUndo`（外鍵掛 `speaker_undo`，在 GRDB 連線上驗外鍵開啟、`INSERT OR REPLACE` 會刪附表）；
+    - `noteRejection`；
+    - 還原編輯前、合併兩場用既有接點；
+    - migration 替舊的 `speaker_undo` 補附表；
+    - 人物頁「刪除這份，這場也不再學」（新字串跑 `l10n.py check`、`apply`）。
+  - 驗證：§F16.9 案例 2、3、6、7、8、10、11。
 - [ ] **VP2d 整體驗證**：
-  - check.sh 完整模式（含新的 #17）；
-  - `dump-golden` 跑兩次、跟 `shared/golden/expected/` 逐檔相同（不得為了測試略過接點）；
-  - `isolation-check`（接點 ≤ 100，超過照 §F16.8 整併）、`check-fork-migrations`（舊資料庫升級）、品牌、翻譯表；
-  - 真人錄音（AMI ES2004a/b，`~/Library/Caches/ShiyinSpike/eval32/ami-vp/`）用獨立的測試版跑一次真的重新辨識、重新轉錄：沿用的名字、標記重新對上、不學的說話者沒有新聲紋。
-  - commit 訊息寫跑了什麼、結果；交 Codex 審查（驗收條件照 REV-voiceprint：真的 Swift 寫入流程、第三位不變、各門檻、中途結束與重試、兩個 pool、MCP 唯讀）。
-- [ ] **VP2 使用者實測**（要使用者在電腦前，DEBUG 測試版或發布後）：
-  - 改名視窗不勾 → 合併另一位進來 → 再打開改名視窗，勾選是空的、人物頁那場沒有聲音圖示；
-  - 合併後按復原：提示寫「合併時刪掉的聲音樣本不會回來」，原本的勾選回來；
-  - 人物頁「不要用這場」→ 重新辨識說話者 → 那場仍然沒有聲音圖示；
-  - 關掉「記住說話者的聲音」→ 重新辨識 → 人物頁的聲紋份數沒有變多；關掉時把錯的名字改成別人 → 原本那個人的那場不見；
-  - 人物頁「刪除這份，這場也不再學」的提示；
-  - 英文介面看一次。
+  - check.sh 完整模式（含新的第 17 項）；
+  - `golden-compare.py` 跑兩次（不得為了測試略過接點）；
+  - `isolation-check`（接點 ≤ 100）、`check-fork-migrations`（含有 `speaker_undo` 的舊資料庫升級）、品牌、翻譯表；
+  - 真人錄音（AMI ES2004a/b，`~/Library/Caches/ShiyinSpike/eval32/ami-vp/`）用獨立的測試版跑一次真的重新辨識、重新轉錄：沿用的名字、標記重新對上、不學的說話者沒有新聲紋；
+  - commit 訊息寫跑了什麼、結果；
+  - 交 Codex 審查，驗收條件照 REV-voiceprint、REV-F16spec：真的 Swift 寫入、第三位不變、各門檻、中途結束與重開、兩代、兩個 pool、MCP 唯讀。
+- [ ] **VP2 使用者實測**：`docs/fork/acceptance-mac.md` 場次 9（F16 的版本裝好後）。
 
 ## 合併上游 5.5.0（F15，design §F15、DF18、DF19；2026-12-01 使用者決定）
 
