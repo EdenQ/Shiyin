@@ -165,7 +165,10 @@ for scenario in ["fresh", "v7", "fork-v8", "upstream-v8", "upstream-v9", "upstre
         require(try db.tableExists("ma_voiceprint_source") && db.tableExists("ma_voiceprint_pending"), "Missing fork voiceprint source tables")
         require(try db.tableExists("ma_retranscribe_pending") && db.tableExists("ma_retranscribe_suggestion"), "Missing fork retranscribe tables")
         require(try db.tableExists("ma_meeting_edit_retranscribe") && db.columns(in: "ma_retranscribe_suggestion").contains { $0.name == "speaker_hash" }, "Missing fork retranscribe v2")
-        require(migrator.migrations.suffix(5) == ["ma_speaker_tags_v1", "ma_meeting_edit_tags_v1", "ma_voiceprint_source_v1", "ma_retranscribe_v1", "ma_retranscribe_v2"], "Fork migrations are not last")
+        require(try db.tableExists("ma_voice_rebuild") && db.tableExists("ma_speaker_undo_extra") && db.tableExists("ma_meeting_edit_rejects")
+                && db.columns(in: "ma_retranscribe_suggestion").contains { $0.name == "sid" } && db.columns(in: "ma_retranscribe_pending").contains { $0.name == "op_id" },
+                "Missing F16 voice learn tables")
+        require(migrator.migrations.suffix(6) == ["ma_speaker_tags_v1", "ma_meeting_edit_tags_v1", "ma_voiceprint_source_v1", "ma_retranscribe_v1", "ma_retranscribe_v2", "ma_voice_learn_v1"], "Fork migrations are not last")
         require(try String.fetchOne(db, sql: "PRAGMA integrity_check") == "ok", "Integrity check failed")
         require(try Row.fetchAll(db, sql: "PRAGMA foreign_key_check").isEmpty, "Foreign key check failed")
         let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM speaker_tags")
@@ -303,7 +306,8 @@ with tempfile.TemporaryDirectory(prefix='ma-fork-regression-') as work:
                         'Sources/Shiyin/Model/MeetingNotes.swift',
                         'Sources/Shiyin/Model/MeetingLanguage.swift', 'Sources/Shiyin/Services/Paths.swift',
                         'Sources/Shiyin/Services/DesktopApps.swift', 'Sources/Shiyin/Transcribe/ChineseScript.swift',
-                        'Sources/Shiyin/Fork/Store/ForkMigrations.swift']],
+                        'Sources/Shiyin/Fork/Store/ForkMigrations.swift',
+                        'Sources/Shiyin/Fork/Store/ForkVoiceLearnMigration.swift']],
                     str(model), str(obj), '-lsqlite3',
                     '-o', str(executable)], check=True)
     subprocess.run([str(executable), str(work)], check=True)
