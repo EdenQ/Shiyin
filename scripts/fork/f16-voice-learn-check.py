@@ -110,10 +110,16 @@ def person(name):
     return r[0][0] if r else None
 
 
-def wait_job(M, kind, timeout=90):
+def last_job(M, kind):
+    r = q("SELECT coalesce(max(id), 0) FROM jobs WHERE meeting_id = ? AND kind = ?", (M, kind))
+    return r[0][0]
+
+
+def wait_job(M, kind, after, timeout=90):
+    """等 id 大於 after 的那一筆工作做完（不拿到上一次的）"""
     end = time.time() + timeout
     while time.time() < end:
-        r = q("SELECT status FROM jobs WHERE meeting_id = ? AND kind = ? ORDER BY id DESC LIMIT 1", (M, kind))
+        r = q("SELECT status FROM jobs WHERE meeting_id = ? AND kind = ? AND id > ? ORDER BY id DESC LIMIT 1", (M, kind, after))
         if r and r[0][0] in ('done', 'failed', 'cancelled'):
             return r[0][0]
         time.sleep(0.5)
@@ -176,6 +182,9 @@ def case_merge(M):
         p = prints(M, 1)
         ok = r[3] == expect and bool(p) == bool(expect) and (not p or source_of(p[0]) == 'merge')
         check(f'合併：目標 {a}、來源 {b} → {expect}', ok, f'{r} {p}')
+        ctl('undospeaker', M); settle(1.2)   # 復原：說話者 2 回來（下一組、之後的案例要用）
+        check(f'合併後復原：說話者 2 回來（目標 {a}、來源 {b}）', row(M, 2) is not None and row(M, 1)[3] == a and row(M, 2)[3] == b,
+              f'{row(M, 1)} {row(M, 2)}')
     invariant('合併')
 
 
@@ -248,16 +257,64 @@ def case_rediarize(M):
         before = max_print_id()
         if phase == 'off':
             ctl('malearn', 'global', 'off'); settle()
+        prev = last_job(M, 'rediarize')
         ctl('malearn', 'rediarize', M, spec); settle(1)
-        status = wait_job(M, 'rediarize')
+        status = wait_job(M, 'rediarize', prev)
         names = {r[0]: r for r in q('SELECT name, idx, learn_voice FROM speakers WHERE meeting_id = ?', (M,))}
         amy, bob = names.get('Amy'), names.get('Bob')
         check(f'重新辨識（全域 {phase}）：工作完成、Amy 照舊不學、Bob 沿用', status == 'done' and amy and amy[2] == 0 and bob is not None,
               f'{status} {names}')
         if phase == 'off':
-            check('重新辨識（全域關）：沒有新的聲紋 id', max_print_id() == before)
+            new = q('SELECT v.id, v.speaker_idx, p.name, s.source FROM voiceprints v JOIN people p ON p.id = v.person_id '
+                    'LEFT JOIN ma_voiceprint_source s ON s.voiceprint_id = v.id WHERE v.id > ?', (before,))
+            check('重新辨識（全域關）：沒有新的聲紋 id', not new, str(new))
             ctl('malearn', 'global', 'on'); settle()
     invariant('重新辨識')
+
+
+def retranscribe(M, spec):
+    path = OUT / f'retranscribe-{M}-{time.time_ns()}.json'
+    path.write_text(json.dumps(spec))
+    ctl('mavoice', 'retranscribe', M, path)
+    settle(1.5)
+
+
+def case_retranscribe_declined(M):
+    """重新轉錄後聲音對不上的舊名字：來自不學的說話者 → 建議記 declined；套用只接受名字、不學"""
+    reset(M, 3)
+    win(M, 1, 'Amy', 0)
+    retranscribe(M, {'vectors': {'1': unit(250), '2': unit((M * 10 + 2) % DIM), '3': unit((M * 10 + 3) % DIM)}})
+    sug = q('SELECT speaker_idx, name, declined, sid FROM ma_retranscribe_suggestion WHERE meeting_id = ?', (M,))
+    check('重新轉錄：不學的舊名字存成建議、declined=1、有 sid', any(r[1] == 'Amy' and r[2] == 1 and r[3] for r in sug), str(sug))
+    target = next((r[0] for r in sug if r[1] == 'Amy'), None)
+    if target is None:
+        return
+    before = max_print_id()
+    ctl('mavoice', 'apply', M, target); settle(1.2)
+    r = row(M, target)
+    check('套用宣告不學的建議：名字照套、旗標 0、沒有新 id', r[0] == 'Amy' and r[3] == 0 and max_print_id() == before, str(r))
+    invariant('重新轉錄的建議')
+
+
+def case_tag_rebuild(M):
+    """F2 標記的名字：人物頁不要用這場後重新轉錄、標記對到新編號 → 仍不學（候選 4、N1）"""
+    reset(M, 3)
+    seg = q("SELECT start, \"end\" FROM segments WHERE meeting_id = ? AND kind = 'final' AND speaker = 2 ORDER BY seq LIMIT 1", (M,))
+    if not check('有說話者 2 的句子可以標記', bool(seg)):
+        return
+    ctl('tagspeaker', 'add', M, seg[0][0], seg[0][1], 'Tagged'); settle()
+    ctl('applytags', M); settle(1.5)
+    r = row(M, 2)
+    check('套用標記：說話者 2 是 Tagged（tag）', r[0] == 'Tagged' and r[1] == 'tag', str(r))
+    pid = r[2] or person('Tagged')
+    if pid:
+        ctl('meetingvoice', pid, M, 'off'); settle()
+    check('人物頁不要用這場：0', row(M, 2)[3] == 0)
+    v1, v2 = unit((M * 10 + 1) % DIM), unit((M * 10 + 2) % DIM)
+    retranscribe(M, {'map': {'1': 2, '2': 1}, 'vectors': {'1': v2, '2': v1}})
+    tagged = q("SELECT idx, learn_voice FROM speakers WHERE meeting_id = ? AND name = 'Tagged'", (M,))
+    check('重新轉錄、標記對到新編號：仍不學、那一位沒有聲紋', tagged and all(t[1] == 0 and not prints(M, t[0]) for t in tagged), str(tagged))
+    invariant('標記重建')
 
 
 def main():
@@ -272,7 +329,8 @@ def main():
     tables = {r[0] for r in q("SELECT name FROM sqlite_master WHERE type = 'table'")}
     check('migration ma_voice_learn_v1：三張表', {'ma_voice_rebuild', 'ma_speaker_undo_extra', 'ma_meeting_edit_rejects'} <= tables)
     ctl('malearn', 'global', 'on'); settle()
-    for case in (case_rename, case_guard, case_merge, case_undo, case_people_and_delete, case_global_off_rename, case_rediarize):
+    for case in (case_rename, case_guard, case_merge, case_undo, case_people_and_delete, case_global_off_rename,
+                 case_retranscribe_declined, case_tag_rebuild, case_rediarize):
         try:
             case(M)
         except Exception as e:  # noqa: BLE001
