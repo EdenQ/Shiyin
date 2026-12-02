@@ -128,6 +128,7 @@ extension ForkVoiceRebuild {
     static func debugReapply(_ app: AppDatabase, _ meetingId: Int64) throws {
         let receipt = try withDebugReceipt(app, meetingId) { r -> Receipt in
             try app.pool.write { db in
+                beginAttempt(db, meetingId)
                 let old = try SpeakerName.filter(Column("meeting_id") == meetingId).fetchAll(db)
                 let language = try Meeting.fetchOne(db, key: meetingId)?.meetingLanguage ?? .zh
                 for s in old where s.nameSource == "tag" {

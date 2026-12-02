@@ -33,10 +33,18 @@ enum ForkVoiceRebuild {
         get { Thread.current.threadDictionary[heldKey] as? Held }
         set { Thread.current.threadDictionary[heldKey] = newValue }
     }
-    /// 重建交易提交後、還沒被這個程序的完成流程認領的操作（寫入連線＋場 → op_id）。不可碰撞的嘗試代號：
-    /// 同一個 job id、同一秒重跑也分得開。下一次重建一開始（capture、before）就清掉，回滾也清（較舊的那一代都認不到）；
-    /// 重開 app 就沒有（佇列由 resume 清）
-    nonisolated(unsafe) private static var committed: [Key: String] = [:]
+    /// 嘗試代號（fork design §F16.3，REV3-F16impl P2）：每一次重建一開始（`capture`、`before`，writer 交易的最前面）配發一個
+    /// 程序內唯一的 UUID，同時交給 writer（`attempts`，寫操作紀錄時綁上）和這一次的呼叫端（執行緒上的 `HeldAttempt`：
+    /// GRDB 的同步 write 在呼叫端的執行緒上跑區塊，回呼前沒有 await）。回呼帶回自己的代號，認領時要跟提交的那一筆相同，
+    /// 所以同一個 job id、同一秒的較舊回呼認不到較新的那一次。拿不到代號時一律不認領（標記不學，F12.15 交給啟動時的復原）
+    nonisolated(unsafe) private static var attempts: [Key: UUID] = [:]
+    /// 提交後、還沒認領的（寫入連線＋場 → 操作代號、嘗試代號）；下一次重建開始、回滾都清掉；重開 app 就沒有
+    nonisolated(unsafe) private static var committed: [Key: (op: String, attempt: UUID)] = [:]
+    private final class HeldAttempt: NSObject {
+        let key: Key, id: UUID
+        init(_ key: Key, _ id: UUID) { self.key = key; self.id = id }
+    }
+    private static let attemptKey = "ma.f16.attempt"
 
     /// 回執：這次工作的 jobs.id 加上開始時間（同一個 job id 重跑時開始時間不同，舊列認不到）；DEBUG 是每次唯一的負數
     struct Receipt: Equatable { var id: Int64; var started: String? }
@@ -51,10 +59,8 @@ enum ForkVoiceRebuild {
     /// `ForkRetranscribe.named` 呼叫：記下這筆交易的舊說話者和舊新對應（新編號 → 舊編號）
     static func capture(_ db: Database, _ meetingId: Int64, old: [SpeakerName], mapping: [Int: Int]) {
         let key = Key(database: ObjectIdentifier(db), meetingId: meetingId)
-        lock.withLock {
-            captured[key] = (old, mapping)
-            committed.removeValue(forKey: key)   // 新的一次重建開始：之前提交、還沒認領的那一代不再能認領（即使這一次之後回滾）
-        }
+        lock.withLock { captured[key] = (old, mapping) }
+        beginAttempt(db, meetingId)
         let clear: @Sendable (Database) -> Void = { _ in _ = lock.withLock { captured.removeValue(forKey: key) } }
         db.afterNextTransaction(onCommit: clear, onRollback: clear)
     }
@@ -134,10 +140,8 @@ enum ForkVoiceRebuild {
                        inherited: [Int: (name: String, source: String, personId: Int64?)]) throws -> Before {
         let old = try SpeakerName.filter(Column("meeting_id") == meetingId).fetchAll(db)
         let key = Key(database: ObjectIdentifier(app), meetingId: meetingId)
-        let scope = lock.withLock { () -> InheritScope? in
-            committed.removeValue(forKey: Key(database: ObjectIdentifier(db), meetingId: meetingId))   // 新的一次重建開始（同 capture）
-            return scopes.removeValue(forKey: key)
-        }
+        beginAttempt(db, meetingId)
+        let scope = lock.withLock { scopes.removeValue(forKey: key) }
         if held?.key == key { held = nil }
         // 指紋相同、而且是同一次工作開的（工作失敗後留下的作用域，下一次的回執不同，認不到）
         let current = try receipt(db, meetingId)
@@ -228,7 +232,8 @@ enum ForkVoiceRebuild {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [meetingId, op, kind, try ForkRetranscribe.fingerprint(db, meetingId), json, receipt?.id, receipt?.started, Clock.now()])
         let key = Key(database: ObjectIdentifier(db), meetingId: meetingId)
-        db.afterNextTransaction(onCommit: { _ in lock.withLock { committed[key] = op } },
+        let attempt = lock.withLock { attempts.removeValue(forKey: key) }   // 這一次開始時配發的；沒有開始過就是 nil，永遠認領不到
+        db.afterNextTransaction(onCommit: { _ in lock.withLock { if let attempt { committed[key] = (op, attempt) } } },
                                 onRollback: { _ in _ = lock.withLock { committed.removeValue(forKey: key) } })
         return op
     }
@@ -244,17 +249,19 @@ enum ForkVoiceRebuild {
     }
 
     /// 上游 afterTranscription 的接點（JobRunner.swift:511、595，帶 `job: job.id`）：交易之後學標記的聲音，再做 F12.15
-    static func complete(_ app: AppDatabase, _ meetingId: Int64, receipt: Receipt?) {
+    /// `attempt`：DEBUG 明確帶某一次的嘗試代號；正式呼叫不帶，用這個執行緒上這一次重建交給它的代號
+    static func complete(_ app: AppDatabase, _ meetingId: Int64, receipt: Receipt?, attempt explicit: UUID? = nil) {
         do {
+            let writer = app.pool.writeWithoutTransaction { ObjectIdentifier($0) }
+            let presented = explicit ?? takeAttempt(writer, meetingId)
             guard let receipt, let row = try app.pool.read({ db in
                 try Row.fetchOne(db, sql: "SELECT op_id, job_id, job_started, tag_learn_json FROM ma_voice_rebuild WHERE meeting_id = ?", arguments: [meetingId])
             }), (row["job_id"] as Int64?) == receipt.id, (row["job_started"] as String?) == receipt.started else { return }   // 沒有回執或對不上：不認領別次
             let op: String = row["op_id"]
-            // 這個程序剛提交、還沒認領的那一代才認（同一個 job id 同一秒重跑、或回滾過的嘗試都認不到）
-            let writer = try app.pool.writeWithoutTransaction { ObjectIdentifier($0) }
+            // 這個程序剛提交、還沒認領的那一代，而且是這一次呼叫端自己的嘗試才認（同一個 job id 同一秒的另一次、回滾過的都認不到）
             let attempt = lock.withLock { () -> Bool in
                 let k = Key(database: writer, meetingId: meetingId)
-                guard committed[k] == op else { return false }
+                guard let presented, let c = committed[k], c.op == op, c.attempt == presented else { return false }
                 committed.removeValue(forKey: k)
                 return true
             }
@@ -271,6 +278,28 @@ enum ForkVoiceRebuild {
             log.error("rebuild completion failed: \(error.logSummary, privacy: .public)")
         }
     }
+
+    /// 重建交易一開始：配發這一次的嘗試代號，交給 writer 和呼叫端的執行緒；之前提交、還沒認領的不再能認領（即使這一次之後回滾）
+    static func beginAttempt(_ db: Database, _ meetingId: Int64) {
+        let key = Key(database: ObjectIdentifier(db), meetingId: meetingId), id = UUID()
+        lock.withLock {
+            committed.removeValue(forKey: key)
+            attempts[key] = id
+        }
+        Thread.current.threadDictionary[attemptKey] = HeldAttempt(key, id)
+    }
+
+    /// 呼叫端取回這個執行緒上這一次重建的嘗試代號（取了就拿掉；不是這個資料庫、這一場的不給）
+    static func takeAttempt(_ writer: ObjectIdentifier, _ meetingId: Int64) -> UUID? {
+        guard let held = Thread.current.threadDictionary[attemptKey] as? HeldAttempt else { return nil }
+        Thread.current.threadDictionary[attemptKey] = nil
+        return held.key == Key(database: writer, meetingId: meetingId) ? held.id : nil
+    }
+
+    #if DEBUG
+    /// DEBUG 的 report：這個執行緒上目前的嘗試代號（不拿掉）
+    static func peekAttempt() -> String? { (Thread.current.threadDictionary[attemptKey] as? HeldAttempt)?.id.uuidString }
+    #endif
 
     /// 啟動時（ForkStartup，排在 retryAll 之前）：留下來的標記學習佇列一律不學、清掉
     static func resume(_ app: AppDatabase) {

@@ -69,9 +69,10 @@ extension ForkDebug {
             guard let meeting, args.count > 3, let data = FileManager.default.contents(atPath: args[3]),
                   let spec = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
             simulateRetranscribe(model, meeting, spec)
-        case "complete":   // mavoice complete <會議> <回執>：拿某一次的 DEBUG 回執送完成流程（兩次提交後才送舊的回呼，fork design §F16.9）
+        case "complete":   // mavoice complete <會議> <回執> [嘗試代號]：拿某一次的 DEBUG 回執、嘗試代號送完成流程（fork design §F16.9）
             if let meeting, args.count > 3, let id = Int64(args[3]) {
-                ForkVoiceRebuild.complete(model.db, meeting, receipt: .init(id: id, started: nil))
+                ForkVoiceRebuild.complete(model.db, meeting, receipt: .init(id: id, started: nil),
+                                          attempt: args.count > 4 ? UUID(uuidString: args[4]) : nil)
                 if model.selection == meeting { model.reloadDetail() }
             }
         case "retranscribe-retry":   // mavoice retranscribe-retry <會議>：再呼叫一次存檔後的處理（同啟動時的重試）
@@ -101,10 +102,12 @@ extension ForkDebug {
         let db = model.db
         var receipt: ForkVoiceRebuild.Receipt?   // F16：這一次唯一的 DEBUG 回執（存檔失敗時也只帶自己的，認不到前一次的列）
         var saved = false
+        var attempt: String?   // 這一次重建交給呼叫端的嘗試代號（report 用）
         // report：把這一次的回執、存檔有沒有提交、有沒有走完成流程寫出來（#17 用來確認關鍵動作真的發生）
         func report(completed: Bool) {
             if let path = spec["report"] as? String {
-                ForkDebug.write(["receipt": receipt?.id ?? NSNull(), "saved": saved, "completed": completed], to: path)
+                ForkDebug.write(["receipt": receipt?.id ?? NSNull(), "saved": saved, "completed": completed,
+                                 "attempt": attempt ?? NSNull()], to: path)
             }
         }
         do {
@@ -130,6 +133,7 @@ extension ForkDebug {
                 try db.saveTranscript(meetingId, segments: segments, duration: model.detail?.meeting.durationSeconds ?? 0, speakerCount: count, voices: voices)
             }
             saved = true
+            attempt = ForkVoiceRebuild.peekAttempt()
         } catch {
             // failSave：存檔回滾。照樣呼叫 afterTranscription（模擬之後別的流程，例如重新辨識說話者，也會呼叫），應該不做事
             log.error("mavoice retranscribe save failed: \(error.logSummary, privacy: .public)")

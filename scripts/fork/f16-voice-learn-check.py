@@ -464,11 +464,11 @@ def case_receipt(M):
     if check('兩次提交：回執不同、操作紀錄是第二次的', c1.get('saved') and c2.get('saved') and c1.get('receipt') != c2.get('receipt')
              and r2 is not None and r2[1] == c2['receipt'], f'{c1} {c2} {r2}'):
         before, src = max_print_id(), sources()
-        ctl('mavoice', 'complete', M, c1['receipt'])
+        ctl('mavoice', 'complete', M, c1['receipt'], c1.get('attempt', ''))
         wait_until(lambda: rebuild_row(M) != r2, timeout=2)
         check('兩次提交後才送第一次的回呼：第二次的操作紀錄不動、沒有新 id、來源不變',
               rebuild_row(M) == r2 and max_print_id() == before and sources() == src, str(rebuild_row(M)))
-        ctl('mavoice', 'complete', M, c2['receipt'])
+        ctl('mavoice', 'complete', M, c2['receipt'], c2.get('attempt', ''))
         check('第二次自己的回呼：認領（操作紀錄刪掉）', wait_until(lambda: rebuild_row(M) is None, timeout=5), str(rebuild_row(M)))
     # 同一個 job id、不同嘗試：固定同一個回執，D1 提交、D2 在寫操作紀錄前失敗，送 D2 的完成
     d1 = run_retranscribe(M, {**swap, 'skipComplete': True, 'fixedReceipt': -777777}, 'D1')
@@ -479,6 +479,19 @@ def case_receipt(M):
           and d2.get('completed') is True and d1.get('receipt') == d2.get('receipt') == -777777 and rd is not None and rd[1] == -777777,
           f'{d1} {d2} {rd}')
     check('同一個回執的下一次嘗試：認不到 D1（操作紀錄、樣本、來源逐筆不變）', snapshot_full(M) == snap, str(rebuild_row(M)))
+    # 同一個 job id、同一秒，兩次都提交，先送 E1 再送 E2（REV3-F16impl P2）：E1 送完時 E2 的列、pending、樣本、來源原樣，最後由 E2 認領
+    e1 = run_retranscribe(M, {**swap, 'skipComplete': True, 'fixedReceipt': -888888}, 'E1')
+    e2 = run_retranscribe(M, {**swap, 'skipComplete': True, 'fixedReceipt': -888888}, 'E2')
+    re2 = rebuild_row(M)
+    if check('同一個回執的兩次都提交：回執相同、嘗試代號不同、操作紀錄是 E2 的', e1.get('saved') and e2.get('saved')
+             and e1.get('receipt') == e2.get('receipt') == -888888 and e1.get('attempt') and e2.get('attempt')
+             and e1['attempt'] != e2['attempt'] and re2 is not None and re2[1] == -888888, f'{e1} {e2} {re2}'):
+        snap = snapshot_full(M)
+        ctl('mavoice', 'complete', M, -888888, e1['attempt'])
+        wait_until(lambda: snapshot_full(M) != snap, timeout=2)
+        check('同秒同 job 先送 E1：E2 的操作紀錄、pending、說話者、樣本、來源逐筆不變', snapshot_full(M) == snap, str(rebuild_row(M)))
+        ctl('mavoice', 'complete', M, -888888, e2['attempt'])
+        check('再送 E2 自己的：認領（操作紀錄刪掉）', wait_until(lambda: rebuild_row(M) is None, timeout=5), str(rebuild_row(M)))
     # 收尾：復原入口消耗 F12.15、拿掉標記
     ctl('mavoice', 'retranscribe-retry', M)
     wait_until(lambda: not q('SELECT 1 FROM ma_retranscribe_pending WHERE meeting_id = ?', (M,)), timeout=5)
@@ -496,7 +509,8 @@ def case_pools(M):
     keys = ('capturedIsolated', 'capturedOwn', 'capturedClearedOnCommit', 'debugReceiptIsolated', 'debugReceiptOwn', 'debugReceiptUnique',
             'scope.manualOwnA', 'scope.manualOwnB', 'scope.sameNameA', 'scope.sameNameB', 'scope.strayIgnoredA', 'scope.strayIgnoredB',
             'scope.abandonedDropped', 'receipt.rolledBackSameSecondNotClaimed', 'receipt.failedBeforeOpNotClaimed',
-            'receipt.olderCallbackAfterTwoCommits', 'receipt.ownCallbackClaims', 'receipt.sameAttemptClaimedOnce')
+            'receipt.olderCallbackAfterTwoCommits', 'receipt.ownCallbackClaims', 'receipt.sameSecondOlderCallbackLeavesNewer',
+            'receipt.sameSecondNewerClaims', 'receipt.sameAttemptClaimedOnce')
     check('兩個資料庫：暫存、交錯的繼承作用域、DEBUG 回執、嘗試代號（在 app 裡用真的 AppDatabase）', ok and all(res.get(k) is True for k in keys),
           str({k: res.get(k) for k in keys if res.get(k) is not True} or 'all'))
 

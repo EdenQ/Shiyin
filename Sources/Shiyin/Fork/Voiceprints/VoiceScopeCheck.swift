@@ -21,42 +21,53 @@ enum ForkVoiceScopeCheck {
         }
     }
 
+    /// 同步點的等待都有上限（REV3-F16impl P3）：等不到時記一筆錯誤、不無限期卡住
+    struct Timeout: Error { var label: String }
+    static let limit = DispatchTimeInterval.seconds(10)
+    static func wait(_ s: DispatchSemaphore, _ label: String, _ errors: Errors) {
+        if s.wait(timeout: .now() + limit) == .timedOut { errors.add(Timeout(label: label)) }
+    }
+
     static func run(_ a: AppDatabase, _ b: AppDatabase) throws -> [String: Bool] {
         try seed(a, amy1: true, amy2: false)
         try seed(b, amy1: false, amy2: true)
         let openedA = DispatchSemaphore(value: 0), recordedB = DispatchSemaphore(value: 0), recordedA = DispatchSemaphore(value: 0)
         let errors = Errors()
-        // A：開作用域 → 等 B 開完、記完 → 記：新 5 ← 手動另立舊 1（A 學）
+        // A：開作用域 → 等 B 開完、記完 → 記：新 5 ← 手動另立舊 1（A 學）。同步點一律在 defer 釋放（出錯也不讓對方卡住）
         let ta = Thread {
+            var opened = false
+            defer {
+                if !opened { openedA.signal() }
+                recordedA.signal()
+            }
             do {
                 let old = try ForkVoiceRebuild.openInherit(a, 1)
-                openedA.signal()
-                recordedB.wait()
+                openedA.signal(); opened = true
+                wait(recordedB, "A 等 B 記完", errors)  // l10n-skip
                 _ = ForkVoiceRebuild.inheritCandidates(old)
                 if let s = old.first(where: { $0.idx == 1 }) { _ = ForkVoiceRebuild.noteInherit(s, new: 5) }
             } catch { errors.add(error) }
-            recordedA.signal()
         }
         // B：等 A 開了才開 → 記：新 5 ← 手動另立舊 2（B 學）
         let tb = Thread {
-            openedA.wait()
+            defer { recordedB.signal() }
+            wait(openedA, "B 等 A 開", errors)  // l10n-skip
             do {
                 let old = try ForkVoiceRebuild.openInherit(b, 1)
                 _ = ForkVoiceRebuild.inheritCandidates(old)
                 if let s = old.first(where: { $0.idx == 2 }) { _ = ForkVoiceRebuild.noteInherit(s, new: 5) }
             } catch { errors.add(error) }
-            recordedB.signal()
         }
         ta.start(); tb.start()
-        recordedA.wait()
+        wait(recordedA, "等 A 記完", errors)  // l10n-skip
         // 沒有開作用域的執行緒（例如 GoldenDump 直接呼叫 inheritNames）：記了也不能進任何一個
         let stray = DispatchSemaphore(value: 0)
         Thread {
+            defer { stray.signal() }
             if let s = try? a.speakers(1).first(where: { $0.idx == 2 }) { _ = ForkVoiceRebuild.noteInherit(s, new: 7) }
             if let s = try? b.speakers(1).first(where: { $0.idx == 1 }) { _ = ForkVoiceRebuild.noteInherit(s, new: 7) }
-            stray.signal()
         }.start()
-        stray.wait()
+        wait(stray, "野生的記錄", errors)  // l10n-skip
         if let e = errors.first { throw e }
         // 5：手動另立（看舊編號）；6：沿用 Amy（兩位同名 → 任一位 0 就 0）；7：沿用 Bob（看候選，兩邊都學）
         let inherited: [Int: (name: String, source: String, personId: Int64?)] = [5: ("Amy", "manual", nil), 6: ("Amy", "manual", nil), 7: ("Bob", "manual", nil)]
@@ -65,14 +76,15 @@ enum ForkVoiceScopeCheck {
         // 開了沒走到 before（中途出錯）：同一個執行緒下一次 openInherit 清掉；之後 before 認不到
         let abandoned = DispatchSemaphore(value: 0)
         Thread {
+            defer { abandoned.signal() }
             do {
                 let old = try ForkVoiceRebuild.openInherit(a, 1)
                 if let s = old.first(where: { $0.idx == 1 }) { _ = ForkVoiceRebuild.noteInherit(s, new: 5) }
                 _ = try ForkVoiceRebuild.openInherit(b, 1)   // 下一次工作（換了庫）
             } catch { errors.add(error) }
-            abandoned.signal()
         }.start()
-        abandoned.wait()
+        wait(abandoned, "中途放棄", errors)  // l10n-skip
+        if let e = errors.first { throw e }
         let fStale = try a.pool.write { db in try ForkVoiceRebuild.before(a, db, 1, inherited: [5: ("Amy", "manual", nil)]) }
         // 清掉了：沒有手動對應 → 退到同名 Amy（A 的舊 2 不學）→ 0；殘留的話照手動另立的舊 1（學）→ 1
         let abandonedDropped = fStale.flags[5] == false
@@ -87,75 +99,127 @@ enum ForkVoiceScopeCheck {
         ]
     }
 
-    /// 回執（fork design §F16.3）：同一個 job id、同一秒的開始時間（字串相同）重跑時，回滾的那一次、或較舊的那一代都不能被認領
+    /// 回執與嘗試代號（fork design §F16.3）：每一次嘗試在自己的執行緒上做重建交易、之後送自己的完成（同正式的 JobRunner：
+    /// 存檔和回呼在同一段同步程式），用同步點控制先後。只用 `before`／`after`／`complete(app, m, receipt:)`，修正前的版本也編得過
     static func receipts(_ app: AppDatabase) throws -> [String: Bool] {
         struct Rollback: Error {}
         let m: Int64 = 1
+        let errors = Errors()
+        struct Snap: Equatable { var row: [String]; var pending: [String]; var prints: [Int64] }
         func row() throws -> (op: String, job: Int64?)? {
             try app.pool.read { db in
                 try Row.fetchOne(db, sql: "SELECT op_id, job_id FROM ma_voice_rebuild WHERE meeting_id = ?", arguments: [m]).map { ($0["op_id"], $0["job_id"]) }
             }
         }
-        func rebuild(job: Int64, started: String, fail: Bool) throws {
-            try app.pool.write { db in
-                try db.execute(sql: "DELETE FROM jobs")
-                try db.execute(sql: "INSERT INTO jobs (id, meeting_id, kind, status, created_at, started_at) VALUES (?, ?, 'rediarize', 'running', 'x', ?)", arguments: [job, m, started])
+        func snap() throws -> Snap {
+            try app.pool.read { db in
+                Snap(row: try Row.fetchAll(db, sql: "SELECT op_id, job_id, job_started, tag_learn_json FROM ma_voice_rebuild WHERE meeting_id = ?", arguments: [m])
+                        .map { "\($0["op_id"] as String? ?? "")|\($0["job_id"] as Int64? ?? 0)|\($0["job_started"] as String? ?? "")|\($0["tag_learn_json"] as String? ?? "")" },
+                     pending: try String.fetchAll(db, sql: "SELECT coalesce(op_id, '') FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [m]),
+                     prints: try Int64.fetchAll(db, sql: "SELECT id FROM voiceprints ORDER BY id"))
             }
-            do {
-                try app.pool.write { db in
-                    try ForkVoiceRebuild.after(db, m, ForkVoiceRebuild.Before())
-                    if fail { throw Rollback() }
+        }
+        enum Kind { case ok, rollbackAfterOp, failBeforeOp }
+        final class Attempt: @unchecked Sendable {
+            let built = DispatchSemaphore(value: 0), go = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        }
+        /// 開一個執行緒做一次重建（停在完成之前）；finish 讓它送完成並等它結束
+        func start(job: Int64, started: String, _ kind: Kind) -> Attempt {
+            let at = Attempt()
+            Thread {
+                var built = false
+                defer {
+                    if !built { at.built.signal() }
+                    at.done.signal()
                 }
-            } catch is Rollback {}
+                do {
+                    try app.pool.write { db in
+                        try db.execute(sql: "DELETE FROM jobs")
+                        try db.execute(sql: "INSERT INTO jobs (id, meeting_id, kind, status, created_at, started_at) VALUES (?, ?, 'rediarize', 'running', 'x', ?)",
+                                       arguments: [job, m, started])
+                    }
+                    do {
+                        try app.pool.write { db in
+                            let before = try ForkVoiceRebuild.before(app, db, m, inherited: [:])
+                            if kind == .failBeforeOp { throw Rollback() }
+                            try ForkVoiceRebuild.after(db, m, before)
+                            // 這一代的 F12.15 pending（看較舊的回呼有沒有動到；樣本由快照的 voiceprints 一起比）
+                            try db.execute(sql: "INSERT OR REPLACE INTO ma_retranscribe_pending (meeting_id, fingerprint, payload, created_at, op_id) VALUES (?, '', '{}', 'x', ?)",
+                                           arguments: [m, "p\(job)-\(UUID().uuidString)"])
+                            if kind == .rollbackAfterOp { throw Rollback() }
+                        }
+                    } catch is Rollback {}
+                } catch { errors.add(error) }
+                at.built.signal(); built = true
+                guard at.go.wait(timeout: .now() + limit) == .success else { errors.add(Timeout(label: "等送完成")); return }  // l10n-skip
+                ForkVoiceRebuild.complete(app, m, receipt: .init(id: job, started: started))
+            }.start()
+            wait(at.built, "等重建", errors)  // l10n-skip
+            return at
+        }
+        func finish(_ at: Attempt) {
+            at.go.signal()
+            wait(at.done, "等完成", errors)  // l10n-skip
         }
         var result: [String: Bool] = [:]
         let same = "2026-12-02T10:00:00Z"
-        // 1. A 提交、沒完成；同一個 job id 同一秒重跑的 B 回滾，照樣送 B 的完成 → 認不到 A
-        try rebuild(job: 9, started: same, fail: false)
-        let a = try row()
-        try rebuild(job: 9, started: same, fail: true)
-        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 9, started: same))
-        let afterB = try row()
-        result["rolledBackSameSecondNotClaimed"] = a != nil && afterB?.op == a?.op
-        // 1b. 同上，但 B 在寫操作紀錄之前就失敗（DEBUG 的 failSave、上游刪說話者前出錯）
-        try rebuild(job: 9, started: same, fail: false)
-        let a2 = try row()
-        do {
-            try app.pool.write { db in
-                _ = try ForkVoiceRebuild.before(app, db, m, inherited: [:])
-                throw Rollback()
-            }
-        } catch is Rollback {}
-        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 9, started: same))
-        let afterB2 = try row()
-        result["failedBeforeOpNotClaimed"] = a2 != nil && afterB2?.op == a2?.op
-        // 2. 兩次都成功提交（A、B 不同工作）之後才送 A 的完成 → 不認 B；B 的完成照常認領
-        try rebuild(job: 10, started: "2026-12-02T10:01:00Z", fail: false)
-        try rebuild(job: 11, started: "2026-12-02T10:02:00Z", fail: false)
-        let b = try row()
-        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 10, started: "2026-12-02T10:01:00Z"))
-        let afterOld = try row()
-        result["olderCallbackAfterTwoCommits"] = b?.job == 11 && afterOld?.op == b?.op
-        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 11, started: "2026-12-02T10:02:00Z"))
-        let afterOwn = try row()
-        result["ownCallbackClaims"] = afterOwn == nil
-        // 3. 同一個 job id、同一秒，兩次都提交：只有最新那一代（第二次）的完成認得到，而且只認一次
-        try rebuild(job: 12, started: same, fail: false)
-        try rebuild(job: 12, started: same, fail: false)
+        // 1. A 提交；同一個 job id 同一秒的 B 回滾，送 B 的完成 → 認不到 A
+        var a = start(job: 9, started: same, .ok)
+        let ra = try row()
+        var b = start(job: 9, started: same, .rollbackAfterOp)
+        finish(b)
+        let r1 = try row()
+        result["rolledBackSameSecondNotClaimed"] = ra != nil && r1?.op == ra?.op
+        finish(a)
+        // 1b. B 在寫操作紀錄之前就失敗（DEBUG 的 failSave、上游刪說話者前出錯）
+        a = start(job: 9, started: same, .ok)
+        let ra2 = try row()
+        b = start(job: 9, started: same, .failBeforeOp)
+        finish(b)
+        let r1b = try row()
+        result["failedBeforeOpNotClaimed"] = ra2 != nil && r1b?.op == ra2?.op
+        finish(a)
+        // 2. 不同工作，兩次都提交後才送 A 的完成 → 不動 B；B 的完成認領
+        a = start(job: 10, started: "2026-12-02T10:01:00Z", .ok)
+        b = start(job: 11, started: "2026-12-02T10:02:00Z", .ok)
+        let rb = try row()
+        finish(a)
+        let r2 = try row()
+        result["olderCallbackAfterTwoCommits"] = rb?.job == 11 && r2?.op == rb?.op
+        finish(b)
+        result["ownCallbackClaims"] = try row() == nil
+        // 2b. 同一個 job id、同一秒，兩次都提交，先送 A 再送 B（REV3-F16impl P2）：A 送完時 B 的列、pending、樣本原樣，最後由 B 認領
+        a = start(job: 12, started: same, .ok)
+        b = start(job: 12, started: same, .ok)
+        let before = try snap()
+        finish(a)
+        let afterA = try snap()
+        result["sameSecondOlderCallbackLeavesNewer"] = before.row.count == 1 && afterA == before
+        finish(b)
+        let r2b = try row()
+        result["sameSecondNewerClaims"] = afterA.row.count == 1 && r2b == nil   // B 送之前還在、B 自己送完才認領
+        // 3. 同一代只認一次：認領後列被寫回，沒有嘗試代號的回呼不再認領
+        a = start(job: 13, started: same, .ok)
         let latest = try row()
-        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 12, started: same))
+        finish(a)
         let claimedOnce = try row() == nil
         try app.pool.write { db in
-            try db.execute(sql: "INSERT INTO ma_voice_rebuild (meeting_id, op_id, kind, fingerprint, tag_learn_json, job_id, job_started, created_at) VALUES (?, ?, 'rediarize', '', '[]', 12, ?, 'x')",
+            try db.execute(sql: "INSERT INTO ma_voice_rebuild (meeting_id, op_id, kind, fingerprint, tag_learn_json, job_id, job_started, created_at) VALUES (?, ?, 'rediarize', '', '[]', 13, ?, 'x')",
                            arguments: [m, latest?.op, same])
         }
-        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 12, started: same))   // 同一代再送一次（例如外部寫回同一列）：不再認領
-        let afterAgain = try row()
-        result["sameAttemptClaimedOnce"] = latest != nil && claimedOnce && afterAgain != nil
+        let again = DispatchSemaphore(value: 0)
+        Thread {
+            defer { again.signal() }
+            ForkVoiceRebuild.complete(app, m, receipt: .init(id: 13, started: same))
+        }.start()
+        wait(again, "再送一次", errors)  // l10n-skip
+        let r3 = try row()
+        result["sameAttemptClaimedOnce"] = latest != nil && claimedOnce && r3 != nil
+        if let e = errors.first { throw e }
         return result
     }
 
-    private final class Errors: @unchecked Sendable {
+    final class Errors: @unchecked Sendable {
         private let lock = NSLock()
         private var list: [Error] = []
         func add(_ e: Error) { lock.withLock { list.append(e) } }

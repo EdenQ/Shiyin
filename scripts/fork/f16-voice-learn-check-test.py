@@ -56,11 +56,13 @@ def receipt_world(m, mutate):
                 return {'receipt': receipt, 'saved': True, 'completed': True}
             return {'receipt': receipt, 'saved': False, 'completed': mutate != 'b-no-complete' or name != 'B'}
         st['row'] = (f'op{st["n"]}', receipt, '[{"idx":3,"name":"Tia"}]')
-        return {'receipt': receipt, 'saved': True, 'completed': False}
+        st['attempt'] = f'att{st["n"]}'
+        return {'receipt': receipt, 'saved': True, 'completed': False, 'attempt': st['attempt']}
 
     def ctl(*a):
         if a[:2] == ('mavoice', 'complete') and st['row'] is not None:
-            if a[3] == st['row'][1] or mutate == 'old-callback-claims':
+            attempt_ok = len(a) < 5 or a[4] == st.get('attempt') or mutate == 'same-second-old-claims'
+            if (a[3] == st['row'][1] and attempt_ok) or mutate == 'old-callback-claims':
                 st['row'] = None
 
     m.run_retranscribe = run
@@ -143,7 +145,8 @@ def tickets_world(m, mutate):
 
 
 CASES = [
-    ('case_receipt', receipt_world, [None, 'b-noop', 'b-claims', 'b-not-rolled-back', 'b-no-complete', 'd2-claims', 'old-callback-claims']),
+    ('case_receipt', receipt_world, [None, 'b-noop', 'b-claims', 'b-not-rolled-back', 'b-no-complete', 'd2-claims', 'old-callback-claims',
+                                       'same-second-old-claims']),
     ('case_tickets', tickets_world, [None, 'no-kim2', 'apply-unfinished', 'sid-mismatch', 'sql-noop', 'stale-learns']),
 ]
 

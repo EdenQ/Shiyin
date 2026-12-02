@@ -78,8 +78,11 @@ final class AppDatabase: @unchecked Sendable {
                 CREATE TABLE speaker_tags (id INTEGER PRIMARY KEY, meeting_id INTEGER, start REAL, end REAL, name TEXT);
                 CREATE TABLE segments (id INTEGER PRIMARY KEY, meeting_id INTEGER, start REAL, end REAL, speaker INTEGER, kind TEXT);
                 CREATE TABLE jobs (id INTEGER PRIMARY KEY, meeting_id INTEGER, kind TEXT, status TEXT, created_at TEXT NOT NULL, started_at TEXT);
-                CREATE TABLE voiceprints (id INTEGER PRIMARY KEY, meeting_id INTEGER, speaker_idx INTEGER, person_id INTEGER);
-                CREATE TABLE ma_retranscribe_pending (meeting_id INTEGER PRIMARY KEY, op_id TEXT);
+                CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+                CREATE TABLE voiceprints (id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL, embedding BLOB NOT NULL, audio_source TEXT NOT NULL,
+                                          meeting_id INTEGER, speaker_idx INTEGER, created_at TEXT NOT NULL);
+                CREATE TABLE ma_retranscribe_pending (meeting_id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, payload TEXT NOT NULL,
+                                                      created_at TEXT NOT NULL, op_id TEXT);
                 CREATE TABLE ma_voice_rebuild (meeting_id INTEGER PRIMARY KEY, op_id TEXT, kind TEXT, fingerprint TEXT, tag_learn_json TEXT,
                                                job_id INTEGER, job_started TEXT, created_at TEXT);
                 """)
@@ -124,12 +127,18 @@ with tempfile.TemporaryDirectory(prefix='ma-f16-scope-') as w:
                     str(work / 'main.swift'), str(work / 'Stubs.swift'), str(work / 'VoiceRebuild.swift'),
                     str(ROOT / 'Sources/Shiyin/Fork/Voiceprints/VoiceScopeCheck.swift'),
                     str(ROOT / 'Sources/Shiyin/Fork/SpeakerTags/SpeakerTagging.swift'),
-                    str(obj), '-lsqlite3', '-o', str(exe)], check=True)
-    out = subprocess.run([str(exe), str(work)], check=True, capture_output=True, text=True).stdout
+                    str(obj), '-lsqlite3', '-o', str(exe)], check=True, timeout=600)
+    try:
+        run = subprocess.run([str(exe), str(work)], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as e:   # 同步點卡住：保留已經印出的內容（REV3-F16impl P3）
+        raise SystemExit(f'FAIL 驗證程式逾時（120 秒）：{(e.stdout or b"")!r} {(e.stderr or b"")!r}')
+    if run.returncode != 0:
+        raise SystemExit(f'FAIL 驗證程式 exit {run.returncode}：{run.stderr.strip()[-2000:]}')
+    out = run.stdout
     result = json.loads(out.strip().splitlines()[-1])
     bad = sorted(k for k, v in result.items() if v is not True)
     for k in sorted(result):
         print(('ok   ' if result[k] is True else 'FAIL ') + k)
     if bad:
         raise SystemExit(f'FAIL 繼承作用域與回執：{", ".join(bad)}')
-    print(f'PASS 繼承作用域與回執：{len(result)} 項（兩庫交錯、手動另立、同名、沒有作用域的執行緒、中途放棄；同秒回滾、兩次提交後的舊回呼、同代只認一次）')
+    print(f'PASS 繼承作用域與回執：{len(result)} 項（兩庫交錯、手動另立、同名、沒有作用域的執行緒、中途放棄；同秒回滾、兩次提交後的舊回呼、同秒同 job 先 A 後 B、同代只認一次）')
