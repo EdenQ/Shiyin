@@ -4,7 +4,7 @@
 > 上游任務在 fork 這邊的實測狀態寫在這裡。需求在 `docs/fork/requirements.md`，設計在 `docs/fork/design.md`。
 > 規則同 CLAUDE.md：每項都有驗證方式；`[~]` 是程式完成、還差要使用者的驗證。要使用者在電腦前測的，照場次排在 `docs/fork/acceptance-mac.md`。「design §F#」指 fork design，「design §數字」「D#」「R#」指上游文件。
 
-## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV4-F16spec 修訂）
+## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV5-F16spec 修訂）
 
 只做 Mac。
 
@@ -69,6 +69,18 @@
   - **建議**：撤下只清自己那一筆（後來的建議保留）、按下時失效 → `suggestionStale`、分割轉移和撤下（design §F16.9 案例 5）。
   - **重用編號**：三個條件逐份驗（同一個編號下混兩人的樣本、換編號、旗標 0、人物 NULL、新列不存在）。
   - **Golden、SQL**：先量基線（VP2-0）；`forkSchemaObjects` 精確名單；SQL 正規式含 schema、table 各自加引號的正反例。
+  - **建議經過防呆**（REV5-F16spec）：design §F16.9 案例 5「建議經過防呆」的五種情況 × 三個入口；比對旗標、新 id、來源。
+  - **回執的邊界**（REV5-F16spec）：
+    - 重建交易只配對**這場**、`status = 'running'`、種類是 transcribe／rediarize 的工作；零筆或好幾筆就不配（`job_id` NULL），NULL 不和「沒有回執」配對；
+    - 驗首次轉錄、重新轉錄、重新辨識、同一場另有排隊中的工作、工作出錯或取消。
+  - **DEBUG 回執**：scope 綁資料庫、會議、這次呼叫，用互斥隔離、結束時清；同場正有真的 running 工作時，不把 DEBUG 的重建綁到那個 job（拒絕重疊或優先用本次的 DEBUG token）；反例「同場真的工作停在 await，DEBUG 同時進入」；DEBUG `retranscribe-retry` 走同一套復原規則。
+  - **重啟順序**：`ForkStartup.install` 裡的 `resumeRebuilds` 同步做完，轉錄 lane 才可能跑到重建（`runner.start()` 只建立 MainActor task，跟 install 在同一個同步 init 裡）；驗同一個 job id 重跑、不同 UUID、清舊列失敗、重跑交易回滾、上游第二次當掉就標失敗；F12.15 pending 只有明確的復原入口能認領。
+  - **撤下、分割的 writer 內再比對**：
+    - 撤下時在 writer 裡核對附表仍是原列（`sid`），再查名字、原因和 F12.15 建議的空時間條件，不用先前讀到的資料刪掉後來換上的列；
+    - 畫面移除用同樣的身分條件，保留同編號、甚至同名的新 AI／聲紋建議；
+    - 分割先確認來源建議仍有效，再換新場指紋，不讓已失效的建議靠新指紋復活；
+    - 驗仍有效與早已失效的 NULL-hash 列、同名的新 AI 建議、改了會議語言、分割後立刻套用、舊場指紋沒變時保留有效建議。
+  - **待確認接點的整併**（只在要用備案時）：驗完整的來源分類和兩條待確認路徑，含套用端現有的 `source: "suggestion", learnVoice: true`。
   - **接點**：合併前用真的上游 diff 和 `isolation-check` 確認 ≤ 100。
 - [ ] **VP2 使用者實測**：`docs/fork/acceptance-mac.md` 場次 9（F16 的版本裝好後）。
 
