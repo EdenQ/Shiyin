@@ -147,16 +147,12 @@ extension AppDatabase {
     /// 人物頁的「用這場的聲音認他」「不要用這場的聲音認他」（design §104.2、R130.4）：這場連到這個人的說話者（通常一位）
     func setMeetingVoice(personId: Int64, meetingId: Int64, on: Bool) throws {
         try pool.write { db in
-            let idxs = try Int.fetchAll(db, sql: "SELECT idx FROM speakers WHERE meeting_id = ? AND person_id = ?", arguments: [meetingId, personId])
-            for idx in idxs {
-                try db.execute(sql: "DELETE FROM voiceprints WHERE meeting_id = ? AND speaker_idx = ?", arguments: [meetingId, idx])
-                try db.execute(sql: "UPDATE speakers SET learn_voice = ? WHERE meeting_id = ? AND idx = ?", arguments: [on, meetingId, idx])
-                if on { try Self.storeVoiceprint(db, meetingId: meetingId, idx: idx, personId: personId) }
-            }
+            try ForkVoiceLearn.meetingVoice(db, personId: personId, meetingId: meetingId, on: on)   // MA-FORK(F16)：全域關的 on 不動；來源、拒絕紀錄（fork design §F16.4）
         }
     }
 
     /// 把這場這位說話者的聲紋存給這個人：說話夠長、有聲紋才存；跟他已有的某份幾乎一樣就不重複存；每人最多 30 份（design §21.4）
+    static func forkStoreVoiceprint(_ db: Database, meetingId: Int64, idx: Int, personId: Int64) throws { try storeVoiceprint(db, meetingId: meetingId, idx: idx, personId: personId) }   // MA-FORK(F16)
     private static func storeVoiceprint(_ db: Database, meetingId: Int64, idx: Int, personId: Int64) throws {
         guard let speaker = try SpeakerName.filter(Column("meeting_id") == meetingId && Column("idx") == idx).fetchOne(db),
               let embedding = speaker.embedding, speaker.speechSeconds >= voiceprintMinimumSeconds else { return }
@@ -186,6 +182,7 @@ extension AppDatabase {
     func reassignSpeakers(_ meetingId: Int64, segmentSpeakers: [(id: Int64, speaker: Int?)], voices: [Int: SpeakerVoice],
                           inherited: [Int: (name: String, source: String, personId: Int64?)]) throws {
         try pool.write { db in
+            let forkRebuild = try ForkVoiceRebuild.before(self, db, meetingId, inherited: inherited)   // MA-FORK(F16)：刪舊說話者前讀學／不學（fork design §F16.3）
             for item in segmentSpeakers {
                 try db.execute(sql: "UPDATE segments SET speaker = ? WHERE id = ?", arguments: [item.speaker, item.id])
             }
@@ -208,6 +205,7 @@ extension AppDatabase {
                 }
                 try speaker.insert(db)
             }
+            try ForkVoiceRebuild.after(db, meetingId, forkRebuild)   // MA-FORK(F16)：新說話者的旗標、標記套名、操作紀錄
             try Self.deleteOrphanPeople(db)
             // 舊的復原資料對不上新的說話者了（design §24.2）
             try db.execute(sql: "DELETE FROM speaker_undo WHERE meeting_id = ?", arguments: [meetingId])

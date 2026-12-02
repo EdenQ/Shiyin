@@ -907,6 +907,7 @@ final class AppDatabase: @unchecked Sendable {
                 }
                 try speaker.insert(db)
             }
+            try ForkVoiceRebuild.rebuilt(db, meetingId)   // MA-FORK(F16)：標記套名、旗標、重用編號的舊樣本、操作紀錄（fork design §F16.3）
             if var m = try Meeting.fetchOne(db, key: meetingId) {
                 m.durationSeconds = duration
                 if let transcribedWith { m.transcribedWith = transcribedWith }
@@ -1071,6 +1072,7 @@ final class AppDatabase: @unchecked Sendable {
     /// 只改名字和名字的來源，不動聲紋等其他欄位（design §21.1）
     func renameSpeaker(_ meetingId: Int64, idx: Int, name: String) throws {
         try pool.write { db in
+            try ForkVoiceLearn.renaming(db, meetingId, idx: idx, to: name)   // MA-FORK(F16)：全域關閉時改成別人，清這場這位的錯連結和樣本（Q3）
             try db.execute(sql: """
                 INSERT INTO speakers (meeting_id, idx, name, name_source) VALUES (?, ?, ?, ?)
                 ON CONFLICT (meeting_id, idx) DO UPDATE SET name = excluded.name, name_source = excluded.name_source

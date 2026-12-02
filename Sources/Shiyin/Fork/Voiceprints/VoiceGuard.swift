@@ -25,6 +25,8 @@ enum ForkVoiceGuard {
         var target: Double?
         /// 上游改名視窗的「用這段聲音認得他」（R130.1）：nil 是照上游的預設；擋下後再改名時照這個（F15.8）
         var learnVoice: Bool? = nil
+        /// F16：擋下時這次改名的原因（含 F12.15 建議的核對票）；放行時照放行表換成這次的原因（fork design §F16.1）
+        var reason: ForkVoiceLearn.Reason = .keepCurrent
         var id: String { ForkVoiceSources.key(meetingId, idx) }
     }
 
@@ -43,7 +45,7 @@ enum ForkVoiceGuard {
     private struct Release {
         var name: String
         var warned: Bool
-        var noVoice: Bool
+        var reason: ForkVoiceLearn.Reason
         var at = Date()
     }
     private static var releases: [String: Release] = [:]
@@ -52,18 +54,27 @@ enum ForkVoiceGuard {
     static func holds(_ model: AppModel, meetingId: Int64, idx: Int, name: String, source: String, learnVoice: Bool? = nil) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = ForkVoiceSources.key(meetingId, idx)
+        ForkVoiceLearn.setReason(meetingId, idx, nil)   // F16：先清掉上一個
         if let release = releases.removeValue(forKey: key), release.name == trimmed,
            Date().timeIntervalSince(release.at) < ForkVoiceSources.intentLifetime {
-            ForkVoiceSources.noteNaming(meetingId, idx, source: source, warned: release.warned, noVoice: release.noVoice)
+            // F16：放行（改名寫入之前）照放行表換成這次的原因；建議用 item 的 sid 重驗、換新票
+            ForkVoiceLearn.setReason(meetingId, idx, ForkVoiceLearn.released(model, item: release.reason, meetingId: meetingId, idx: idx),
+                                     warned: release.warned)
             return false
         }
-        ForkVoiceSources.noteNaming(meetingId, idx, source: source)
-        guard AppSettings.voiceprints, !trimmed.isEmpty, !AppDatabase.isDefaultSpeakerName(trimmed) else { return false }
+        let base = ForkVoiceLearn.baseReason(model, meetingId: meetingId, idx: idx, source: source, learnVoice: learnVoice)
+        guard AppSettings.voiceprints, !trimmed.isEmpty, !AppDatabase.isDefaultSpeakerName(trimmed) else {
+            ForkVoiceLearn.setReason(meetingId, idx, base)
+            return false
+        }
         let verdict = evaluate(model.db, meetingId: meetingId, idx: idx, name: trimmed)
-        guard verdict.warn, let other = verdict.other else { return false }
+        guard verdict.warn, let other = verdict.other else {
+            ForkVoiceLearn.setReason(meetingId, idx, base)
+            return false
+        }
         let current = model.detail?.meeting.id == meetingId ? (model.detail?.speakers[idx] ?? "") : ""
         let item = Item(meetingId: meetingId, idx: idx, current: current, name: trimmed, source: source, other: other, target: verdict.target,
-                        learnVoice: learnVoice)
+                        learnVoice: learnVoice, reason: base)
         model.fork.voiceGuard.removeAll { $0.id == item.id }
         model.fork.voiceGuard.append(item)
         model.fork.voiceGuardShowing = true
@@ -103,7 +114,7 @@ enum ForkVoiceGuard {
         model.fork.voiceGuardShowing = false
         guard choice != .cancel else { return }
         for item in items {
-            releases[item.id] = Release(name: item.name, warned: choice == .keep, noVoice: choice == .nameOnly)
+            releases[item.id] = Release(name: item.name, warned: choice == .keep, reason: choice == .nameOnly ? .explicitOff : item.reason)
             // 「只改名」就是上游的不學（R130.2）；「仍要存」照使用者在改名視窗的選擇，沒經過改名視窗（選單、DEBUG）就是要學
             // （不照上游「沿用上次」的預設：上次選了只改名時，這次明確說要存）（F15.8）
             model.renameSpeaker(item.idx, to: item.name, source: item.source, learnVoice: choice == .nameOnly ? false : (item.learnVoice ?? true))

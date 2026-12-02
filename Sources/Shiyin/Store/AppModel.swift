@@ -1514,7 +1514,7 @@ final class AppModel {
                                        label: String(localized: "把「\(fromName)」合併到「\(intoName)」")) != nil else { return }
             // 使用者取的名字：用合併後的聲紋重新學（自動帶入的名字不學，design §21.4）
             if AppSettings.voiceprints, source == "manual" || source == "suggestion" || source == "tag" {   // MA-FORK(F2)：標記的名字也重新學（F2.9）
-                try db.learnVoiceprint(id, idx: into, name: intoName, source: source ?? "manual")
+                try ForkVoiceLearn.learn(db, id, idx: into, name: intoName, source: source ?? "manual", reason: .merge)   // MA-FORK(F16)：旗標已在合併交易裡決定（§F16.4）
             }
             noticeMessage = String(localized: "已把「\(fromName)」合併到「\(intoName)」。要復原的話，點說話者的名字選「復原」。")
         }
@@ -1879,7 +1879,7 @@ final class AppModel {
             try db.renameSpeaker(id, idx: idx, name: name)
             // 記住這個人的聲音（design §21.4）；改回預設名稱就忘掉這場會議的這一份
             if AppSettings.voiceprints {
-                try db.learnVoiceprint(id, idx: idx, name: name, source: source, learn: learnVoice ?? (detail?.speakerVoice[idx]?.learn ?? true))
+                try ForkVoiceLearn.renamed(db, id, idx: idx, name: name, source: source)   // MA-FORK(F16)：照這次改名的原因學（fork design §F16.1）
             }
             try db.clearSpeakerSuggestion(id, idx: idx)
             // 會議紀錄裡的舊名字換成新名字（design §21.6）
@@ -1930,7 +1930,7 @@ final class AppModel {
             if yes {
                 applySpeakerSuggestion(idx)
             } else if !name.isEmpty {
-                renameSpeaker(idx, to: name, learnVoice: true)   // 待確認回答的照舊會學（R130.3）
+                ForkVoiceLearn.asReviewAnswer(self, idx) { renameSpeaker(idx, to: name, learnVoice: true) }   // MA-FORK(F16)：待確認回答照舊會學（R130.3）
             } else {
                 dismissSpeakerSuggestion(idx)
             }

@@ -77,10 +77,14 @@
         "ma_voiceprint_pending",
         "ma_retranscribe_pending",
         "ma_retranscribe_suggestion",
-        "ma_meeting_edit_retranscribe"
+        "ma_meeting_edit_retranscribe",
+        "ma_voice_rebuild",
+        "ma_speaker_undo_extra",
+        "ma_meeting_edit_rejects"
       ],
       "indexes": [
-        "speaker_tags_meeting"
+        "speaker_tags_meeting",
+        "ma_meeting_edit_rejects_meeting"
       ],
       "triggers": []
     }
@@ -242,22 +246,22 @@
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
           "line": 511,
-          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId)"
+          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job.id)"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
           "line": 584,
-          "hook": "if let speaker = old.first(where: { $0.idx == o }), speaker.nameSource != \"default\", speaker.nameSource != \"tag\" {"
+          "hook": "if let speaker = old.first(where: { $0.idx == o }), speaker.nameSource != \"default\", speaker.nameSource != \"tag\", ForkVoiceRebuild.noteInherit(speaker, new: next) {"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
           "line": 595,
-          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId)"
+          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job.id)"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
-          "line": 631,
-          "hook": "let named = Dictionary(old.filter { $0.nameSource != \"default\" && $0.nameSource != \"tag\" }.map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })"
+          "line": 627,
+          "hook": "let named = ForkVoiceRebuild.inheritCandidates(old)"
         },
         {
           "file": "Sources/Shiyin/Store/AppDatabase.swift",
@@ -327,7 +331,7 @@
         {
           "file": "Sources/Shiyin/Store/MeetingEdits.swift",
           "line": 202,
-          "hook": "try ForkSpeakerTags.copyForMerge(db, into: id, from: other, plan: plan)"
+          "hook": "try ForkSpeakerTags.copyForMerge(db, into: id, from: other, plan: plan, speakers: speakerMap)"
         },
         {
           "file": "Sources/Shiyin/Store/MeetingEdits.swift",
@@ -336,12 +340,12 @@
         },
         {
           "file": "Sources/Shiyin/Store/SpeakerEdits.swift",
-          "line": 241,
+          "line": 244,
           "hook": "static func forkSaveSpeakerUndo(_ db: Database, meetingId: Int64, label: String) throws { try saveSpeakerUndo(db, meetingId: meetingId, label: label) }"
         },
         {
           "file": "Sources/Shiyin/Store/SpeakerEdits.swift",
-          "line": 242,
+          "line": 245,
           "hook": "static func forkAddSpeaker(_ db: Database, meetingId: Int64) throws -> Int { try addSpeaker(db, meetingId: meetingId) }"
         },
         {
@@ -351,7 +355,7 @@
         },
         {
           "file": "Sources/Shiyin/Views/MeetingDetailView.swift",
-          "line": 175,
+          "line": 176,
           "hook": "if let chip = ForkSpeakerChip(idx: idx, name: name, detail: detail) { chip } else if detail.speakerSources[idx] == \"voiceprint\" {"
         },
         {
@@ -381,27 +385,27 @@
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 563,
+          "line": 564,
           "hook": "tagged: detail.speakerSources[idx] == \"tag\","
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 620,
+          "line": 621,
           "hook": "if let idx = segment.speaker { ForEach(detail.unappliedTags(on: segment.id)) { UnappliedTagLine(tag: $0, idx: idx, detail: detail) } }"
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 857,
+          "line": 858,
           "hook": "var tagged = false"
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 874,
+          "line": 875,
           "hook": "if tagged { ForkTaggedNameNote() } else if automatic {"
         },
         {
           "file": "Sources/Shiyin/Views/TranscriptTab.swift",
-          "line": 893,
+          "line": 894,
           "hook": "if automatic || tagged, let onReject {"
         }
       ],
@@ -855,7 +859,7 @@
         },
         {
           "file": "Sources/Shiyin/Views/MeetingDetailView.swift",
-          "line": 605,
+          "line": 606,
           "hook": "ForkDetailBanners(detail: detail, active: !isRecording && !trashed)"
         },
         {
@@ -1156,6 +1160,160 @@
         "python3 scripts/fork/brand-test.py",
         "python3 scripts/fork/hotkey-id-check.py",
         "scripts/fork/check.sh --only 7"
+      ]
+    },
+    "F16": {
+      "title": "聲紋學習照使用者的選擇：不學不被自動流程改回、全域關閉不存、合併／復原／重建保留選擇",
+      "design": "docs/fork/design.md §F16、DF20、§F-DB",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Voiceprints/LearnGate.swift",
+        "Sources/Shiyin/Fork/Voiceprints/LearnReason.swift",
+        "Sources/Shiyin/Fork/Voiceprints/LearnOps.swift",
+        "Sources/Shiyin/Fork/Voiceprints/VoiceRebuild.swift",
+        "Sources/Shiyin/Fork/Voiceprints/SpeakerUndo.swift",
+        "Sources/Shiyin/Fork/Store/ForkVoiceLearnMigration.swift",
+        "Sources/Shiyin/Fork/Voiceprints/LearnDebug.swift"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Services/JobRunner.swift",
+        "Sources/Shiyin/Store/AppDatabase.swift",
+        "Sources/Shiyin/Store/AppModel.swift",
+        "Sources/Shiyin/Store/SpeakerEdits.swift",
+        "Sources/Shiyin/Store/Voiceprints.swift",
+        "Sources/Shiyin/Views/MeetingDetailView.swift",
+        "Sources/Shiyin/Views/TranscriptTab.swift"
+      ],
+      "symbols": [
+        "ForkVoiceLearn",
+        "ForkVoiceRebuild",
+        "ForkSpeakerUndo",
+        "ForkVoiceDebug"
+      ],
+      "keywords": [
+        "記住說話者的聲音已關閉"
+      ],
+      "settingsKeys": [],
+      "debugCommands": [
+        "malearn"
+      ],
+      "migrations": [
+        "ma_voice_learn_v1"
+      ],
+      "tables": [
+        "ma_voice_rebuild",
+        "ma_speaker_undo_extra",
+        "ma_meeting_edit_rejects"
+      ],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Services/JobRunner.swift",
+          "line": 550,
+          "hook": "let task = Task { try await ForkVoiceDebug.diarize(meetingId: job.meetingId, samples: samples, minSpeakers: minSpeakers, onProgress: report) }"
+        },
+        {
+          "file": "Sources/Shiyin/Services/JobRunner.swift",
+          "line": 568,
+          "hook": "let old = try ForkVoiceRebuild.openInherit(db, job.meetingId)"
+        },
+        {
+          "file": "Sources/Shiyin/Services/JobRunner.swift",
+          "line": 598,
+          "hook": "try ForkVoiceRebuild.relearnInherited(db, job.meetingId, inherited: inherited)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/AppDatabase.swift",
+          "line": 910,
+          "hook": "try ForkVoiceRebuild.rebuilt(db, meetingId)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/AppDatabase.swift",
+          "line": 1075,
+          "hook": "try ForkVoiceLearn.renaming(db, meetingId, idx: idx, to: name)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/AppModel.swift",
+          "line": 1517,
+          "hook": "try ForkVoiceLearn.learn(db, id, idx: into, name: intoName, source: source ?? \"manual\", reason: .merge)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/AppModel.swift",
+          "line": 1882,
+          "hook": "try ForkVoiceLearn.renamed(db, id, idx: idx, name: name, source: source)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/AppModel.swift",
+          "line": 1933,
+          "hook": "ForkVoiceLearn.asReviewAnswer(self, idx) { renameSpeaker(idx, to: name, learnVoice: true) }"
+        },
+        {
+          "file": "Sources/Shiyin/Store/SpeakerEdits.swift",
+          "line": 41,
+          "hook": "try ForkSpeakerUndo.saved(db, meetingId: meetingId, snapshot: json)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/SpeakerEdits.swift",
+          "line": 77,
+          "hook": "try ForkSpeakerUndo.finish(db, meetingId: meetingId, snapshot: json)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/SpeakerEdits.swift",
+          "line": 119,
+          "hook": "try ForkVoiceLearn.merged(db, meetingId, into: a, from: b, mergedEmbedding: merged.embedding)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/Voiceprints.swift",
+          "line": 150,
+          "hook": "try ForkVoiceLearn.meetingVoice(db, personId: personId, meetingId: meetingId, on: on)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/Voiceprints.swift",
+          "line": 155,
+          "hook": "static func forkStoreVoiceprint(_ db: Database, meetingId: Int64, idx: Int, personId: Int64) throws { try storeVoiceprint(db, meetingId: meetingId, idx: idx, personId: personId) }"
+        },
+        {
+          "file": "Sources/Shiyin/Store/Voiceprints.swift",
+          "line": 185,
+          "hook": "let forkRebuild = try ForkVoiceRebuild.before(self, db, meetingId, inherited: inherited)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/Voiceprints.swift",
+          "line": 208,
+          "hook": "try ForkVoiceRebuild.after(db, meetingId, forkRebuild)"
+        },
+        {
+          "file": "Sources/Shiyin/Views/MeetingDetailView.swift",
+          "line": 74,
+          "hook": "@State private var forkOpened: ForkVoiceLearn.Opened?"
+        },
+        {
+          "file": "Sources/Shiyin/Views/MeetingDetailView.swift",
+          "line": 225,
+          "hook": "speakerLearn = ForkVoiceLearn.open(&forkOpened, detail, idx)"
+        },
+        {
+          "file": "Sources/Shiyin/Views/MeetingDetailView.swift",
+          "line": 236,
+          "hook": "ForkVoiceLearn.rename(model, idx, to: name, learnVoice: learn, opened: forkOpened)"
+        },
+        {
+          "file": "Sources/Shiyin/Views/TranscriptTab.swift",
+          "line": 31,
+          "hook": "@State private var forkOpened: ForkVoiceLearn.Opened?"
+        },
+        {
+          "file": "Sources/Shiyin/Views/TranscriptTab.swift",
+          "line": 545,
+          "hook": "renameLearn = ForkVoiceLearn.open(&forkOpened, detail, idx)"
+        },
+        {
+          "file": "Sources/Shiyin/Views/TranscriptTab.swift",
+          "line": 574,
+          "hook": "ForkVoiceLearn.rename(model, idx, to: renameText, learnVoice: detail.speakerVoice[idx]?.learnable == true ? renameLearn : nil, opened: forkOpened)"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f16-voice-learn-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾>",
+        "scripts/fork/check.sh --only 17,18"
       ]
     }
   },

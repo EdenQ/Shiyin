@@ -83,5 +83,45 @@ enum ForkMigrations {
                 );
                 """)
         }
+        // F16 聲紋學習照使用者的選擇（fork design §F16.6）：重建的操作紀錄（回執、同代）、說話者復原的附表（外鍵掛上游 speaker_undo）、
+        // 還原編輯前的拒絕紀錄（外鍵掛 meeting_edits）；F12.15 的建議多「不學」、身分，pending 多代號。升級時替既有的補值
+        migrator.registerMigration("ma_voice_learn_v1") { db in
+            try db.execute(sql: """
+                CREATE TABLE ma_voice_rebuild (
+                  meeting_id     INTEGER PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+                  op_id          TEXT NOT NULL,
+                  kind           TEXT NOT NULL,
+                  fingerprint    TEXT NOT NULL,
+                  tag_learn_json TEXT NOT NULL,
+                  job_id         INTEGER,
+                  created_at     TEXT NOT NULL
+                );
+                CREATE TABLE ma_speaker_undo_extra (
+                  meeting_id         INTEGER PRIMARY KEY REFERENCES speaker_undo(meeting_id) ON DELETE CASCADE,
+                  snapshot_sha       TEXT NOT NULL,
+                  speakers_json      TEXT NOT NULL,
+                  merge_from         INTEGER,
+                  merge_into         INTEGER,
+                  merge_hash         TEXT,
+                  merge_samples_json TEXT NOT NULL DEFAULT '[]',
+                  rejects_json       TEXT NOT NULL DEFAULT '[]',
+                  created_at         TEXT NOT NULL
+                );
+                CREATE TABLE ma_meeting_edit_rejects (
+                  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                  meeting_id  INTEGER NOT NULL REFERENCES meeting_edits(meeting_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+                  idx         INTEGER NOT NULL,
+                  name        TEXT NOT NULL,
+                  person_id   INTEGER,
+                  voice_hash  TEXT,
+                  recorded_at TEXT NOT NULL
+                );
+                CREATE INDEX ma_meeting_edit_rejects_meeting ON ma_meeting_edit_rejects(meeting_id);
+                ALTER TABLE ma_retranscribe_suggestion ADD COLUMN declined INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE ma_retranscribe_suggestion ADD COLUMN sid TEXT;
+                ALTER TABLE ma_retranscribe_pending ADD COLUMN op_id TEXT;
+                """)
+            try ForkVoiceLearnMigration.backfill(db)
+        }
     }
 }

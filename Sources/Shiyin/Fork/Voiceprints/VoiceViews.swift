@@ -175,6 +175,11 @@ struct ForkPersonVoiceprints: View {
                 if let id = confirming { delete(id) }
                 confirming = nil
             }
+            // F16（Q5）：刪掉後確認樣本仍對應同一位說話者，才把那場那位記成不學（fork design §F16.4）
+            Button("刪除這份，這場也不再學", role: .destructive) {
+                if let id = confirming { deleteAndStop(id) }
+                confirming = nil
+            }
             Button("取消", role: .cancel) { confirming = nil }
         } message: {
             Text("會議裡的名字不會變；之後的會議不再用這份比對。")
@@ -233,6 +238,18 @@ struct ForkPersonVoiceprints: View {
     private func delete(_ id: Int64) {
         do {
             try ForkVoiceSources.delete(model.db, voiceprintId: id)
+        } catch {
+            model.errorMessage = error.localizedDescription
+        }
+        ForkVoiceprintsUI.afterDelete(model)
+        load()
+    }
+
+    private func deleteAndStop(_ id: Int64) {
+        do {
+            let stopped = try ForkVoiceLearn.deleteAndStop(model.db, voiceprintId: id)
+            model.noticeMessage = stopped ? String(localized: "已刪除，之後不再用這場的聲音認他")
+                                          : String(localized: "已刪除這份；這場的說話者已經變了，沒有改「不學」")
         } catch {
             model.errorMessage = error.localizedDescription
         }

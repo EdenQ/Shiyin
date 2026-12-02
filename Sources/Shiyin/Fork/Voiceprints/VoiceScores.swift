@@ -48,6 +48,7 @@ enum ForkVoiceScores {
     static func install(_ model: AppModel) {
         database.value = model.db
         ForkVoiceSources.resolveIfNeeded(model.db)
+        ForkVoiceRebuild.resume(model.db)     // F16：留下來的標記學習佇列不學、清掉（在 retryAll 之前，fork design §F16.3）
         ForkRetranscribe.retryAll(model.db)   // F12.15：上次重新轉錄存檔後沒處理完的再做
     }
 

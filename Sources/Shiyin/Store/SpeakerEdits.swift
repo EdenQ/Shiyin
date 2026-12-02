@@ -38,6 +38,7 @@ extension AppDatabase {
         let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
         try db.execute(sql: "INSERT OR REPLACE INTO speaker_undo (meeting_id, snapshot, label, created_at) VALUES (?, ?, ?, ?)",
                        arguments: [meetingId, json, label, Clock.now()])
+        try ForkSpeakerUndo.saved(db, meetingId: meetingId, snapshot: json)   // MA-FORK(F16)：附表存旗標、建議（fork design §F16.4）
     }
 
     /// 可以復原的調整（顯示用的說明），沒有就是 nil
@@ -73,6 +74,7 @@ extension AppDatabase {
                 row.audioSource = s.audioSource
                 try row.insert(db)
             }
+            try ForkSpeakerUndo.finish(db, meetingId: meetingId, snapshot: json)   // MA-FORK(F16)：旗標、建議回到快照，拿掉合併的混合樣本
             try db.execute(sql: "DELETE FROM speaker_undo WHERE meeting_id = ?", arguments: [meetingId])
             return true
         }
@@ -114,6 +116,7 @@ extension AppDatabase {
             }
             try db.execute(sql: "UPDATE speakers SET speech_seconds = ?, embedding = ? WHERE meeting_id = ? AND idx = ?",
                            arguments: [merged.speechSeconds, merged.embedding, meetingId, into])
+            try ForkVoiceLearn.merged(db, meetingId, into: a, from: b, mergedEmbedding: merged.embedding)   // MA-FORK(F16)：任一方不學就不學（Q1）
             try db.execute(sql: "DELETE FROM speakers WHERE meeting_id = ? AND idx = ?", arguments: [meetingId, from])
             try db.execute(sql: "DELETE FROM voiceprints WHERE meeting_id = ? AND speaker_idx = ?", arguments: [meetingId, from])
             try Self.deleteOrphanPeople(db)

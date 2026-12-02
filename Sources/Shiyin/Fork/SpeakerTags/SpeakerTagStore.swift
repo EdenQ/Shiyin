@@ -131,25 +131,9 @@ extension ForkSpeakerTags {
         return try ForkVoiceSources.willStore(db, meetingId: meetingId, idx: idx, source: source)
     }
 
-    /// 上游 JobRunner 轉錄存檔、重新辨識說話者之後的接點（F2.3、F2.10）：在聲紋比對之前套用，使用者自己標的優先；
-    /// 跟手動改名一樣記住聲紋，但說話者辨識可能把人併在一起時只連到認識的人、不存聲紋（F2.9）。setSpeakerCheck 要先寫好
-    static func applyTags(_ db: AppDatabase, _ meetingId: Int64) throws {
-        let tagged = try db.applySpeakerTags(meetingId)
-        guard !tagged.isEmpty else { return }
-        let remember = try db.rememberTaggedVoices(meetingId)
-        log.info("speaker tags applied to \(tagged.count) speakers, voiceprints \(remember ? "kept" : "skipped", privacy: .public)")
-        if AppSettings.voiceprints {
-            for (idx, name) in tagged {
-                ForkVoiceSources.noteTagging(meetingId, idx)   // F12：來源記成「錄音時標記」
-                try db.learnVoiceprint(meetingId, idx: idx, name: name, source: "tag")
-            }
-        }
-    }
-
-    /// 套用失敗不影響逐字稿和之後的整理，只記 log
-    static func afterTranscription(_ db: AppDatabase, _ meetingId: Int64) {
-        do { try applyTags(db, meetingId) } catch { log.error("apply speaker tags failed: \(error.logSummary, privacy: .public)") }
-        // F12.15：重新轉錄後刪對不上的舊聲紋、沿用的名字重新學、對不上的名字存成建議（只處理 saveTranscript 記下結果的會議）
-        do { try ForkRetranscribe.after(db, meetingId) } catch { log.error("retranscribe names failed: \(error.logSummary, privacy: .public)") }
+    /// 上游 JobRunner 轉錄存檔、重新辨識說話者之後的接點（F2.3、F2.10；F16 帶這次工作的回執）：標記已經在重建交易裡套好
+    /// （`ForkVoiceRebuild.rebuilt`／`after`），這裡只學標記的聲音（F2.9 用剛寫好的 speaker_check）、再做 F12.15（fork design §F16.3）
+    static func afterTranscription(_ db: AppDatabase, _ meetingId: Int64, job: Int64?) {
+        ForkVoiceRebuild.complete(db, meetingId, job: job)
     }
 }

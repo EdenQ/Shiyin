@@ -71,7 +71,7 @@ extension ForkDebug {
             simulateRetranscribe(model, meeting, spec)
         case "retranscribe-retry":   // mavoice retranscribe-retry <會議>：再呼叫一次存檔後的處理（同啟動時的重試）
             if let meeting {
-                do { try ForkRetranscribe.after(model.db, meeting) } catch { log.error("mavoice retranscribe-retry failed: \(error.logSummary, privacy: .public)") }
+                do { try ForkRetranscribe.after(model.db, meeting, op: nil) } catch { log.error("mavoice retranscribe-retry failed: \(error.logSummary, privacy: .public)") }
                 if model.selection == meeting { model.reloadDetail() }
             }
         case "dismiss":   // mavoice dismiss <會議> <說話者>：等於按建議的「忽略」
@@ -111,12 +111,14 @@ extension ForkDebug {
             }
             for (n, v) in vectors where voices[n] == nil { voices[n] = SpeakerVoice(embedding: v, seconds: seconds[n] ?? 30, source: "mix") }
             let count = max(segments.compactMap(\.speaker).max() ?? 0, voices.keys.max() ?? 0)
-            try db.saveTranscript(meetingId, segments: segments, duration: model.detail?.meeting.durationSeconds ?? 0, speakerCount: count, voices: voices)
+            try ForkVoiceRebuild.withDebugReceipt(meetingId, -2) {   // F16：DEBUG 的回執（沒有工作列）
+                try db.saveTranscript(meetingId, segments: segments, duration: model.detail?.meeting.durationSeconds ?? 0, speakerCount: count, voices: voices)
+            }
         } catch {
             // failSave：存檔回滾。照樣呼叫 afterTranscription（模擬之後別的流程，例如重新辨識說話者，也會呼叫），應該不做事
             log.error("mavoice retranscribe save failed: \(error.logSummary, privacy: .public)")
         }
-        ForkSpeakerTags.afterTranscription(db, meetingId)
+        ForkSpeakerTags.afterTranscription(db, meetingId, job: -2)
         if AppSettings.voiceprints { _ = try? db.matchVoiceprints(meetingId) }
         ForkRetranscribe.debugFailSave.value = false
         ForkRetranscribe.debugFailLearn.value = false

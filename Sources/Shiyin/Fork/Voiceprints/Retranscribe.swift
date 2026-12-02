@@ -15,7 +15,7 @@ enum ForkRetranscribe {
     struct Payload: Codable {
         /// 存檔後預期的名字、來源、人物、聲音雜湊：重試前核對，使用者後來改過就跳過（REV2-F12c P2-1）
         struct Mapped: Codable { var idx: Int; var name: String; var source: String; var personId: Int64?; var voiceHash: String? }
-        struct Unmatched: Codable { var name: String; var oldIdx: Int; var best: Int?; var score: Double }
+        struct Unmatched: Codable { var name: String; var oldIdx: Int; var best: Int?; var score: Double; var declined: Bool? }   // F16：declined 是舊說話者不學
         var mapped: [Mapped] = []
         var unmatched: [Unmatched] = []
     }
@@ -31,27 +31,19 @@ enum ForkRetranscribe {
     /// DEBUG：`after` 比過之後、學之前，把這一位的 learn_voice 改成 0（模擬使用者剛好在這時關掉「用這段聲音認得他」）
     static let debugOptOutBeforeLearn = LockedValue<Int?>(nil)
 
-    // MARK: 不學聲音（R130.2）
+    // MARK: 同代（F16，fork design §F16.3）
 
-    /// 寫入連線上的暫存表、觸發器：上游 `learnVoiceprint` 的 UPDATE 會先把 learn_voice 寫成傳進來的值，
-    /// 之後 `willStore` 讀不到原本的值；觸發器把被覆寫前的值記下來，重學時核對（REV-UP55 P2-1）。
-    /// 只在寫入連線（DatabasePool 只有一條），不寫進資料庫檔；每次 `after` 開頭建（IF NOT EXISTS）
-    static func installLearnGuard(_ db: Database) throws {
-        try db.execute(sql: """
-            CREATE TEMP TABLE IF NOT EXISTS ma_learn_before (meeting_id INTEGER NOT NULL, idx INTEGER NOT NULL, learn INTEGER,
-                                                              PRIMARY KEY (meeting_id, idx));
-            CREATE TEMP TRIGGER IF NOT EXISTS ma_learn_before_update BEFORE UPDATE OF learn_voice ON main.speakers BEGIN
-              INSERT OR REPLACE INTO ma_learn_before (meeting_id, idx, learn) VALUES (OLD.meeting_id, OLD.idx, OLD.learn_voice);
-            END;
-            """)
+    /// `learn(.retranscribeRetry)` 第 2 步：pending 仍是這一代（op_id 相同），而且這位的項目還在 payload 的 mapped 裡
+    static func stillCurrent(_ db: Database, meetingId: Int64, idx: Int, op: String?) throws -> Bool {
+        guard let op, let row = try Row.fetchOne(db, sql: "SELECT op_id, payload FROM ma_retranscribe_pending WHERE meeting_id = ?",
+                                                arguments: [meetingId]),
+              (row["op_id"] as String?) == op,
+              let payload = try? JSONDecoder().decode(Payload.self, from: Data((row["payload"] as String).utf8)) else { return false }
+        return payload.mapped.contains { $0.idx == idx }
     }
 
-    /// `willStore` 在重學的交易裡呼叫：這筆 UPDATE 之前的 learn_voice 是 1 才可以學；讀不到（觸發器沒建好）也不學
-    static func learnedBefore(_ db: Database, meetingId: Int64, idx: Int) throws -> Bool {
-        let before = try Int.fetchOne(db, sql: "SELECT learn FROM temp.ma_learn_before WHERE meeting_id = ? AND idx = ?",
-                                      arguments: [meetingId, idx])
-        try db.execute(sql: "DELETE FROM temp.ma_learn_before WHERE meeting_id = ? AND idx = ?", arguments: [meetingId, idx])
-        return before == 1
+    private static func current(_ db: Database, _ meetingId: Int64, op: String) throws -> Bool {
+        try String.fetchOne(db, sql: "SELECT op_id FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [meetingId]) == op
     }
 
     // MARK: 說話者指紋
@@ -107,11 +99,13 @@ enum ForkRetranscribe {
                 payload.mapped.append(.init(idx: best.0, name: old.name, source: old.nameSource, personId: old.personId,
                                             voiceHash: voices[best.0].map { voiceHash(Voiceprint.data($0.embedding)) } ?? nil))
             } else {
-                payload.unmatched.append(.init(name: old.name, oldIdx: old.idx, best: best.0, score: best.1))
+                payload.unmatched.append(.init(name: old.name, oldIdx: old.idx, best: best.0, score: best.1, declined: !old.learnVoice))
             }
         }
         // 沒有聲紋可比的照編號（上游）；那個編號已經被聲音對應用掉時不沿用
         for old in fallback where result[old.idx] == nil { result[old.idx] = old }
+        // F16：這筆交易的舊說話者、舊新對應交給 `ForkVoiceRebuild.rebuilt`（同一筆交易，插完新說話者後）
+        ForkVoiceRebuild.capture(meetingId, old: existing, mapping: result.mapValues(\.idx))
         // 存檔後的說話者指紋：上游接著照 1…count 重建說話者，聲紋是 voices 的
         let expected = fingerprint(stride(from: 1, through: count, by: 1).map { idx in
             (idx: idx, embedding: voices[idx].map { Voiceprint.data($0.embedding) })
@@ -130,27 +124,36 @@ enum ForkRetranscribe {
 
     // MARK: 存檔後
 
-    /// 存檔後（`ForkSpeakerTags.afterTranscription`，在 F2 套用標記之後、上游 matchVoiceprints 之前；啟動時 `retryAll` 也呼叫）。
-    /// 沒有 pending、或指紋跟現在的說話者不合（重新辨識說話者、別的流程改過說話者）：刪掉 pending、不做事。
-    /// 刪對不上的舊聲紋 → 重新學 → 存建議並消耗 pending，各自一筆交易、不巢狀；pending 到最後才消耗，任何一步失敗往上丟，
-    /// pending 留著，重試時整個再做一次（每一步都可以重做；REV-F12c P2-3）
-    static func after(_ app: AppDatabase, _ meetingId: Int64) throws {
-        let loaded = try app.pool.read { db -> (payload: Payload, stored: String, current: String)? in
-            guard let row = try Row.fetchOne(db, sql: "SELECT fingerprint, payload FROM ma_retranscribe_pending WHERE meeting_id = ?",
+    /// 存檔後的處理（fork design §F16.3）。正常完成（`ForkVoiceRebuild.complete`）帶這次重建的 op；op 是 nil 只給復原入口
+    /// （`retryAll`、DEBUG `retranscribe-retry`）：認領目前的 pending（op_id 是 NULL 時在認領的交易裡補新的 UUID）。
+    /// 沒有 pending、代號不合、或指紋跟現在的說話者不合：不做事（不刪別代的 pending）。
+    /// 刪對不上的舊聲紋 → 重新學 → 存建議並消耗 pending，各自一筆交易、每一筆開頭核對同一代；pending 到最後才消耗（REV-F12c P2-3）
+    static func after(_ app: AppDatabase, _ meetingId: Int64, op: String?) throws {
+        let loaded = try app.pool.write { db -> (payload: Payload, stored: String, current: String, op: String)? in
+            guard let row = try Row.fetchOne(db, sql: "SELECT fingerprint, payload, op_id FROM ma_retranscribe_pending WHERE meeting_id = ?",
                                              arguments: [meetingId]) else { return nil }
+            var rowOp: String? = row["op_id"]
+            if let op {
+                guard rowOp == op else { return nil }   // 正常完成只認自己這一代
+            } else if rowOp == nil {
+                let claimed = UUID().uuidString        // 復原入口：NULL（降版後舊程式寫的）原子認領
+                try db.execute(sql: "UPDATE ma_retranscribe_pending SET op_id = ? WHERE meeting_id = ? AND op_id IS NULL", arguments: [claimed, meetingId])
+                rowOp = claimed
+            }
             let payload = try JSONDecoder().decode(Payload.self, from: Data((row["payload"] as String).utf8))
-            return (payload, row["fingerprint"], try fingerprint(db, meetingId))
+            return (payload, row["fingerprint"], try fingerprint(db, meetingId), rowOp!)
         }
         guard let loaded else { return }
         guard loaded.stored == loaded.current else {
-            try app.pool.write { db in try db.execute(sql: "DELETE FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [meetingId]) }
+            try app.pool.write { db in
+                try db.execute(sql: "DELETE FROM ma_retranscribe_pending WHERE meeting_id = ? AND op_id = ?", arguments: [meetingId, loaded.op])
+            }
             log.info("retranscribe names: pending for meeting \(meetingId) is for other speakers, dropped")
             return
         }
-        // 1. 刪掉跟同編號新說話者對不上的舊聲紋（只比有效的向量；來源紀錄由外鍵一起刪）。要先刪：上游 learnVoiceprint 跟同一人
-        //    既有的某份 > 0.95 就不存，舊編號那份還在時會擋掉新編號的學習。pending 到最後才消耗，之後的步驟失敗時重試會再學回來
+        // 1. 刪掉跟同編號新說話者對不上的舊聲紋（只比有效的向量；來源紀錄由外鍵一起刪）
         let removed = try app.pool.write { db -> Int in
-            guard try fingerprint(db, meetingId) == loaded.stored else { return 0 }
+            guard try current(db, meetingId, op: loaded.op), try fingerprint(db, meetingId) == loaded.stored else { return 0 }
             var removed = 0
             for row in try Row.fetchAll(db, sql: """
                 SELECT v.id, v.embedding AS print, s.embedding AS current FROM voiceprints v
@@ -165,19 +168,10 @@ enum ForkRetranscribe {
             }
             return removed
         }
-        // 2. 跟著聲音沿用的使用者取名，用新聲音重新學（同 rediarize；自動帶入的不學）。上游先刪這位說話者的聲紋再存，重做沒關係
-        var relearned = 0, skipped = 0, optedOut = 0
+        // 2. 跟著聲音沿用的使用者取名，用新聲音重新學（同 rediarize；自動帶入的不學）。核對在學習交易的最前面（F16 的 retranscribeRetry）
+        var relearned = 0, skipped = 0
         if AppSettings.voiceprints {
-            try app.pool.write { db in try installLearnGuard(db) }
             for item in loaded.payload.mapped.sorted(by: { $0.idx < $1.idx }) where item.source == "manual" || item.source == "suggestion" {
-                // 使用者後來改過（改名、不是他、只改名）就跳過：先比一次，學的交易裡 willStore 再比一次（REV2-F12c P2-1）
-                let current = try app.pool.read { db in
-                    try SpeakerName.filter(Column("meeting_id") == meetingId && Column("idx") == item.idx).fetchOne(db)
-                }
-                guard let current, current.name == item.name, current.nameSource == item.source, current.personId == item.personId,
-                      voiceHash(current.embedding) == item.voiceHash else { skipped += 1; continue }
-                // R130.2 的「不學」（沒勾「用這段聲音認得他」、人物頁不用這場）：不學、不改旗標；學的交易裡 willStore 再核對被覆寫前的值（REV-UP55 P2-1）
-                guard current.learnVoice else { optedOut += 1; continue }
                 #if DEBUG
                 if debugOptOutBeforeLearn.value == item.idx {
                     debugOptOutBeforeLearn.value = nil
@@ -186,9 +180,9 @@ enum ForkRetranscribe {
                     }
                 }
                 #endif
-                ForkVoiceSources.noteNaming(meetingId, item.idx, source: "retranscribe", expectName: item.name, expectHash: item.voiceHash)
+                let expect = ForkVoiceLearn.Expect(op: loaded.op, name: item.name, source: item.source, personId: item.personId, voiceHash: item.voiceHash)
                 do {
-                    try app.learnVoiceprint(meetingId, idx: item.idx, name: item.name, source: item.source, learn: true)
+                    try ForkVoiceLearn.learn(app, meetingId, idx: item.idx, name: item.name, source: item.source, reason: .retranscribeRetry(expect))
                 } catch is Stale {
                     skipped += 1
                     continue
@@ -199,9 +193,9 @@ enum ForkRetranscribe {
                 #endif
             }
         }
-        // 3. 一筆交易：存對不上的名字建議、消耗 pending
+        // 3. 一筆交易：存對不上的名字建議（F16：declined、身分 sid）、消耗 pending（同一代才刪）
         let suggested = try app.pool.write { db -> Int in
-            guard try fingerprint(db, meetingId) == loaded.stored else { return 0 }
+            guard try current(db, meetingId, op: loaded.op), try fingerprint(db, meetingId) == loaded.stored else { return 0 }
             let language = try Meeting.fetchOne(db, key: meetingId)?.meetingLanguage ?? .zh
             let speakers = Dictionary(try SpeakerName.filter(Column("meeting_id") == meetingId).fetchAll(db).map { ($0.idx, $0) },
                                       uniquingKeysWith: { a, _ in a })
@@ -218,24 +212,25 @@ enum ForkRetranscribe {
                     UPDATE speakers SET suggested_name = ?, suggestion_reason = ?, suggestion_time = NULL WHERE meeting_id = ? AND idx = ?
                     """, arguments: [item.name, reason(item.name, language: language), meetingId, target])
                 try db.execute(sql: """
-                    INSERT OR REPLACE INTO ma_retranscribe_suggestion (meeting_id, speaker_idx, name, fingerprint, created_at, speaker_hash)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """, arguments: [meetingId, target, item.name, loaded.stored, Clock.now(), voiceHash(speakers[target]?.embedding)])
+                    INSERT OR REPLACE INTO ma_retranscribe_suggestion (meeting_id, speaker_idx, name, fingerprint, created_at, speaker_hash, declined, sid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [meetingId, target, item.name, loaded.stored, Clock.now(), voiceHash(speakers[target]?.embedding),
+                                     item.declined == true ? 1 : 0, UUID().uuidString])
             }
-            try db.execute(sql: "DELETE FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [meetingId])
+            try db.execute(sql: "DELETE FROM ma_retranscribe_pending WHERE meeting_id = ? AND op_id = ?", arguments: [meetingId, loaded.op])
             return chosen.count
         }
-        log.info("retranscribe names: \(loaded.payload.mapped.count) by voice, \(loaded.payload.unmatched.count) unmatched (\(suggested) suggested), \(removed) stale voiceprints removed, \(relearned) relearned, \(skipped) skipped (changed by the user), \(optedOut) opted out")
+        log.info("retranscribe names: \(loaded.payload.mapped.count) by voice, \(loaded.payload.unmatched.count) unmatched (\(suggested) suggested), \(removed) stale voiceprints removed, \(relearned) relearned, \(skipped) skipped (changed or opted out)")
     }
 
-    /// 啟動時（`ForkStartup.install`）：上次沒處理完的逐場再做（存檔後 app 結束、學到一半失敗）
+    /// 啟動時（`ForkStartup.install`）：上次沒處理完的逐場再做（復原入口，認領目前的 pending）
     static func retryAll(_ app: AppDatabase) {
         // 從最舊的開始，一次最多 retryLimit 場，其他的下次啟動再做（不拖慢啟動）
         let ids = (try? app.pool.read { db in
             try Int64.fetchAll(db, sql: "SELECT meeting_id FROM ma_retranscribe_pending ORDER BY created_at, meeting_id LIMIT ?", arguments: [retryLimit])
         }) ?? []
         for id in ids {
-            do { try after(app, id) } catch { log.error("retranscribe names retry failed: \(error.logSummary, privacy: .public)") }
+            do { try after(app, id, op: nil) } catch { log.error("retranscribe names retry failed: \(error.logSummary, privacy: .public)") }
         }
     }
 
@@ -245,34 +240,50 @@ enum ForkRetranscribe {
     /// 被上游 matchVoiceprints 換成別人的建議時寫回；高信心自動帶名（name_source = voiceprint）時照樣放進建議清單（REV-F12c P2-1）
     static func present(_ detail: inout MeetingDetail, _ rows: [SpeakerName], app: AppDatabase) {
         guard let meetingId = detail.meeting.id else { return }
+        detail.forkTags.suggestionSids = [:]
         do {
             let saved = try app.pool.read { db in
-                try Row.fetchAll(db, sql: "SELECT speaker_idx, name, fingerprint, speaker_hash FROM ma_retranscribe_suggestion WHERE meeting_id = ?",
+                try Row.fetchAll(db, sql: "SELECT speaker_idx, name, fingerprint, speaker_hash, sid FROM ma_retranscribe_suggestion WHERE meeting_id = ?",
                                  arguments: [meetingId])
             }
             guard !saved.isEmpty else { return }
             let current = fingerprint(rows)
             let language = detail.meeting.meetingLanguage
-            var drop: [Int] = []
+            var drop: [(idx: Int, name: String, sid: String?)] = []
             var restore: [(Int, String)] = []
             for row in saved {
-                let idx: Int = row["speaker_idx"], name: String = row["name"], stored: String = row["fingerprint"]
+                let idx: Int = row["speaker_idx"], name: String = row["name"], stored: String = row["fingerprint"], sid: String? = row["sid"]
                 let speaker = rows.first { $0.idx == idx }
                 // 同一個人：那位說話者的聲音雜湊相同（REV2-F12c P2-2；沒有記雜湊的舊紀錄才比整場指紋）
                 let same = (row["speaker_hash"] as String?).map { $0 == voiceHash(speaker?.embedding) } ?? (stored == current)
                 guard same, let speaker,
                       speaker.nameSource == "default" || speaker.nameSource == "voiceprint",
                       speaker.suggestedName != nil else {
-                    drop.append(idx)
+                    drop.append((idx, name, sid))
+                    // F16：畫面上這一項只有在仍是這一筆（同名、F12.15 的原因）時才拿掉，後來的 AI／聲紋建議保留（§F16.3）
+                    if let shown = detail.speakerSuggestions[idx], shown.name == name, isRetranscribeSuggestion(shown) {
+                        detail.speakerSuggestions.removeValue(forKey: idx)
+                    }
                     continue
                 }
                 if speaker.suggestedName != name { restore.append((idx, name)) }
                 detail.speakerSuggestions[idx] = SpeakerNaming.Suggestion(speaker: idx, name: name, reason: reason(name, language: language), time: "")
+                if let sid { detail.forkTags.suggestionSids[idx] = sid }
             }
             if !drop.isEmpty || !restore.isEmpty {
                 try app.pool.write { db in
-                    for idx in drop {
-                        try db.execute(sql: "DELETE FROM ma_retranscribe_suggestion WHERE meeting_id = ? AND speaker_idx = ?", arguments: [meetingId, idx])
+                    for item in drop {
+                        // writer 裡再比一次身分（sid）：不用先前讀到的資料刪掉後來換上的列
+                        try db.execute(sql: "DELETE FROM ma_retranscribe_suggestion WHERE meeting_id = ? AND speaker_idx = ? AND sid IS ? AND name = ?",
+                                       arguments: [meetingId, item.idx, item.sid, item.name])
+                        guard db.changesCount > 0 else { continue }
+                        // 說話者的建議欄只在仍是這一筆（同名、時間空、原因是任何會議語言的「重新轉錄前的名字」）時才清
+                        let reasons = MeetingLanguage.allCases.map { reason(item.name, language: $0) }
+                        let marks = reasons.map { _ in "?" }.joined(separator: ",")
+                        try db.execute(sql: """
+                            UPDATE speakers SET suggested_name = NULL, suggestion_reason = NULL, suggestion_time = NULL
+                            WHERE meeting_id = ? AND idx = ? AND suggested_name = ? AND suggestion_time IS NULL AND suggestion_reason IN (\(marks))
+                            """, arguments: StatementArguments([meetingId, item.idx, item.name] as [any DatabaseValueConvertible] + reasons))
                     }
                     for (idx, name) in restore {
                         try db.execute(sql: """
@@ -300,7 +311,7 @@ enum ForkRetranscribe {
     // MARK: 編輯會議（REV2-F12c P2-2；由 ForkSpeakerTags 的編輯入口呼叫，同一筆交易）
 
     struct EditSnapshot: Codable {
-        struct Suggestion: Codable { var idx: Int; var name: String; var fingerprint: String; var createdAt: String; var speakerHash: String? }
+        struct Suggestion: Codable { var idx: Int; var name: String; var fingerprint: String; var createdAt: String; var speakerHash: String?; var declined: Bool? }   // F16：declined（舊快照 nil）
         struct Pending: Codable { var fingerprint: String; var payload: String; var createdAt: String }
         var suggestions: [Suggestion]
         var pending: Pending?
@@ -309,9 +320,10 @@ enum ForkRetranscribe {
     /// 第一次編輯前：存下這場的建議、pending（跟著上游的 meeting_edits 刪）
     static func snapshot(_ db: Database, meetingId: Int64) throws {
         let suggestions = try Row.fetchAll(db, sql: """
-            SELECT speaker_idx, name, fingerprint, created_at, speaker_hash FROM ma_retranscribe_suggestion WHERE meeting_id = ? ORDER BY speaker_idx
+            SELECT speaker_idx, name, fingerprint, created_at, speaker_hash, declined FROM ma_retranscribe_suggestion WHERE meeting_id = ? ORDER BY speaker_idx
             """, arguments: [meetingId]).map {
-                EditSnapshot.Suggestion(idx: $0["speaker_idx"], name: $0["name"], fingerprint: $0["fingerprint"], createdAt: $0["created_at"], speakerHash: $0["speaker_hash"])
+                EditSnapshot.Suggestion(idx: $0["speaker_idx"], name: $0["name"], fingerprint: $0["fingerprint"], createdAt: $0["created_at"],
+                                        speakerHash: $0["speaker_hash"], declined: ($0["declined"] as Int? ?? 0) != 0)
             }
         let pending = try Row.fetchOne(db, sql: "SELECT fingerprint, payload, created_at FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [meetingId])
             .map { EditSnapshot.Pending(fingerprint: $0["fingerprint"], payload: $0["payload"], createdAt: $0["created_at"]) }
@@ -324,16 +336,34 @@ enum ForkRetranscribe {
         try db.execute(sql: "DELETE FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [meetingId])
     }
 
-    /// 分割：上游照原編號複製說話者到新的那場。建議照編號複製（新的那場有這位、聲音雜湊相同的）；兩場的 pending 失效
+    /// 分割（F16，fork design §F16.3）：上游照原編號把整筆說話者（含建議欄）複製到新的那場。附表列有效、新場那位是上游剛複製的同一筆
+    /// （編號、名字、聲音雜湊相同，雜湊可以都是 NULL）→ 連 declined 轉過去、身分換新的、指紋換成新場的；證實不了 → 清掉新場這位的建議欄。
+    /// 兩場的 pending 失效
     static func split(_ db: Database, from id: Int64, to newId: Int64) throws {
-        let hashes = Dictionary(try Row.fetchAll(db, sql: "SELECT idx, embedding FROM speakers WHERE meeting_id = ?", arguments: [newId])
-            .map { ($0["idx"] as Int, voiceHash($0["embedding"] as Data?)) }, uniquingKeysWith: { a, _ in a })
-        for row in try Row.fetchAll(db, sql: "SELECT * FROM ma_retranscribe_suggestion WHERE meeting_id = ?", arguments: [id]) {
-            let idx: Int = row["speaker_idx"]
-            guard let hash = hashes[idx] ?? nil, hash == (row["speaker_hash"] as String?) else { continue }
-            try db.execute(sql: """
-                INSERT OR REPLACE INTO ma_retranscribe_suggestion (meeting_id, speaker_idx, name, fingerprint, created_at, speaker_hash) VALUES (?, ?, ?, ?, ?, ?)
-                """, arguments: [newId, idx, row["name"] as String, row["fingerprint"] as String, row["created_at"] as String, hash])
+        let olds = Dictionary(try SpeakerName.filter(Column("meeting_id") == id).fetchAll(db).map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })
+        let newFingerprint = try fingerprint(db, newId)
+        // 分割前那一場的說話者 = 兩場的聯集（上游複製同一筆；兩邊同編號的聲紋相同）：沒有 hash 的建議跟它比，確認分割前仍有效
+        var union = olds
+        for s in try SpeakerName.filter(Column("meeting_id") == newId).fetchAll(db) where union[s.idx] == nil { union[s.idx] = s }
+        let preSplit = fingerprint(Array(union.values))
+        let rows = Dictionary(try Row.fetchAll(db, sql: "SELECT * FROM ma_retranscribe_suggestion WHERE meeting_id = ?", arguments: [id])
+            .map { ($0["speaker_idx"] as Int, $0) }, uniquingKeysWith: { a, _ in a })
+        for s in try SpeakerName.filter(Column("meeting_id") == newId).fetchAll(db) {
+            guard let suggested = s.suggestedName, s.suggestionTime == nil,
+                  MeetingLanguage.allCases.contains(where: { s.suggestionReason == reason(suggested, language: $0) }) else { continue }
+            let hash = voiceHash(s.embedding)
+            if let row = rows[s.idx], (row["name"] as String) == suggested, let old = olds[s.idx],
+               old.name == s.name, voiceHash(old.embedding) == hash,
+               // 來源的建議要先有效：有 hash 比 hash；沒有 hash 比分割前的整場指紋（不讓已失效的建議靠新指紋復活）
+               (row["speaker_hash"] as String?).map({ $0 == hash }) ?? ((row["fingerprint"] as String) == preSplit) {
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO ma_retranscribe_suggestion (meeting_id, speaker_idx, name, fingerprint, created_at, speaker_hash, declined, sid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [newId, s.idx, suggested, newFingerprint, row["created_at"] as String, hash, row["declined"] as Int? ?? 0, UUID().uuidString])
+            } else {
+                try db.execute(sql: "UPDATE speakers SET suggested_name = NULL, suggestion_reason = NULL, suggestion_time = NULL WHERE meeting_id = ? AND idx = ?",
+                               arguments: [newId, s.idx])
+            }
         }
         try invalidatePending(db, meetingId: id)
         try invalidatePending(db, meetingId: newId)
@@ -345,14 +375,15 @@ enum ForkRetranscribe {
               let saved = try? JSONDecoder().decode(EditSnapshot.self, from: Data(json.utf8)) else { return }
         try db.execute(sql: "DELETE FROM ma_retranscribe_suggestion WHERE meeting_id = ?", arguments: [meetingId])
         try db.execute(sql: "DELETE FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [meetingId])
-        for s in saved.suggestions {
+        for s in saved.suggestions {   // F16：還原給新的身分（sid）
             try db.execute(sql: """
-                INSERT INTO ma_retranscribe_suggestion (meeting_id, speaker_idx, name, fingerprint, created_at, speaker_hash) VALUES (?, ?, ?, ?, ?, ?)
-                """, arguments: [meetingId, s.idx, s.name, s.fingerprint, s.createdAt, s.speakerHash])
+                INSERT INTO ma_retranscribe_suggestion (meeting_id, speaker_idx, name, fingerprint, created_at, speaker_hash, declined, sid)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [meetingId, s.idx, s.name, s.fingerprint, s.createdAt, s.speakerHash, s.declined == true ? 1 : 0, UUID().uuidString])
         }
-        if let p = saved.pending {
-            try db.execute(sql: "INSERT INTO ma_retranscribe_pending (meeting_id, fingerprint, payload, created_at) VALUES (?, ?, ?, ?)",
-                           arguments: [meetingId, p.fingerprint, p.payload, p.createdAt])
+        if let p = saved.pending {   // F16：還原算新的一代（新的 op_id），還原前開始的 after 不能消耗它
+            try db.execute(sql: "INSERT INTO ma_retranscribe_pending (meeting_id, fingerprint, payload, created_at, op_id) VALUES (?, ?, ?, ?, ?)",
+                           arguments: [meetingId, p.fingerprint, p.payload, p.createdAt, UUID().uuidString])
         }
     }
 
