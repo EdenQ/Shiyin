@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """標準答案的比對合約（fork design §F16.7）：DEBUG 版 dump-golden 的兩次輸出 vs shared/golden/expected/。
 
-1. 兩次輸出根目錄的 result.json（GoldenDump 自己的執行回執）都存在、可以解析、ok == true；它不在 expected 裡，只扣掉這一個檔。
+1. 兩次輸出根目錄的 result.json（GoldenDump 自己的執行回執）都存在、可以解析、ok == true；它不在 expected 裡，比清單時扣掉。
+   llm/mac-requests.jsonl 由 fake-llm-server 另外錄，不是 dump-golden 產生的，比清單時也扣掉。
 2. 兩次輸出逐檔相同（含根回執以外的所有檔）。
 3. 檔案清單：扣掉根回執後，輸出和 expected 完全相同。
-4. db/schema.sql 以外的每個檔（含 server/result.json）逐位元組相同。
+4. db/schema.sql 以外的每個檔（含 server/result.json）逐位元組相同；不同時只允許品牌替換（方案 A）：兩邊都是 JSON，
+   逐值對照，字串不同時 expected 要符合 app 翻譯表裡含「拾音／Shiyin」的鍵，輸出要等於 brand.py 的 brand(expected, zh-Hant)。
 5. db/schema.sql 按物件比：拆成每一句 CREATE，排除 manifest rules.forkSchemaObjects 精確列名的 fork 物件
    （表、索引、觸發器；用名稱和所屬的表判斷，不用前綴猜），其餘物件的集合、每一句的文字要跟 expected 相同。
 6. 完整的 fork schema（被排除的那些句子）跟 scripts/fork/golden-fork-schema.sql 相同；--write-fork-schema 重新產生這個檔。
@@ -21,6 +23,42 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RECEIPT = 'result.json'
 SCHEMA = 'db/schema.sql'
+NOT_DUMPED = {'llm/mac-requests.jsonl'}   # fake-llm-server 另外錄（design-windows.md:129、design.md:4056）
+BRAND_LANG = 'zh-Hant'                    # check.sh 的 DEBUG 版用 zh-Hant 啟動
+
+sys.path.insert(0, str(ROOT / 'scripts/fork'))
+import brand as _brand  # noqa: E402  直接用 brand.py 的規則，不另寫
+
+
+def localized_patterns(xcstrings=ROOT / 'Resources/Localizable.xcstrings'):
+    """app 翻譯表裡含「拾音／Shiyin」的鍵（app 真的會替換的字串），格式碼當萬用字元"""
+    keys = json.loads(Path(xcstrings).read_text())['strings'].keys()
+    pats = []
+    for k in keys:
+        if not _brand.UPSTREAM.search(k):
+            continue
+        parts = _brand.FORMAT.split(k)
+        pats.append(re.compile('(?s)' + '.+?'.join(re.escape(p) for p in parts)))
+    return pats
+
+
+def branded_equal(exp, got, patterns, lang=BRAND_LANG):
+    """expected、輸出兩個 JSON 值：結構相同，字串不同時只允許 app 翻譯表字串的品牌替換"""
+    if isinstance(exp, dict):
+        return isinstance(got, dict) and exp.keys() == got.keys() and all(branded_equal(exp[k], got[k], patterns, lang) for k in exp)
+    if isinstance(exp, list):
+        return isinstance(got, list) and len(exp) == len(got) and all(branded_equal(a, b, patterns, lang) for a, b in zip(exp, got))
+    if isinstance(exp, str) and isinstance(got, str) and exp != got:
+        return any(p.fullmatch(exp) for p in patterns) and _brand.brand(exp, lang) == got
+    return type(exp) is type(got) and exp == got
+
+
+def json_branded_equal(exp_path, got_path, patterns):
+    try:
+        exp, got = json.loads(Path(exp_path).read_text()), json.loads(Path(got_path).read_text())
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return branded_equal(exp, got, patterns)
 
 
 def files(root: Path) -> dict:
@@ -76,6 +114,8 @@ def main() -> int:
     f1, f2, fe = files(a.out1), files(a.out2), files(a.expected)
     for f in (f1, f2):
         f.pop(RECEIPT, None)
+    for k in NOT_DUMPED:
+        fe.pop(k, None)
 
     # 2. 兩次相同
     if f1.keys() != f2.keys():
@@ -89,9 +129,16 @@ def main() -> int:
         problems.append(f'檔案清單跟 expected 不同：多 {sorted(f1.keys() - fe.keys())}，少 {sorted(fe.keys() - f1.keys())}')
 
     # 4. schema 以外逐位元組
+    patterns = localized_patterns()
+    branded = []
     for k in sorted((f1.keys() & fe.keys()) - {SCHEMA}):
         if f1[k].read_bytes() != fe[k].read_bytes():
-            problems.append(f'跟 expected 不同：{k}')
+            if k.endswith('.json') and json_branded_equal(fe[k], f1[k], patterns):
+                branded.append(k)
+            else:
+                problems.append(f'跟 expected 不同：{k}')
+    for k in branded:
+        print(f'品牌替換（app 翻譯表的字串）：{k}')
 
     # 5、6. schema 按物件
     if SCHEMA in f1 and SCHEMA in fe:

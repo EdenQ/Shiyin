@@ -324,6 +324,7 @@ i_golden() {   # 標準答案（fork design §F16.7）：dump-golden 跑兩次�
     [ -f "$d/result.json" ] || { NOTE="第 $n 次 dump-golden 兩分鐘內沒有寫出 result.json"; return 1; }
   done
   cp -R "$RUN/golden-1" "$OUT/golden-1" 2>/dev/null
+  run python3 "$ROOT/scripts/fork/golden-compare-test.py" || fail=1
   run python3 "$ROOT/scripts/fork/golden-compare.py" "$RUN/golden-1" "$RUN/golden-2" || fail=1
   EVID="logs/18.log、golden-1/"; return $fail
 }
