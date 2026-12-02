@@ -339,6 +339,14 @@ i_f16() {   # F16 聲紋學習照使用者的選擇（fork design §F16.9）：�
   stop_debug || { NOTE="重啟前 DEBUG 版結束不了"; return 1; }
   KEEP_HOME=1 start_debug zh-Hant || { NOTE="重啟 DEBUG 版開不起來"; return 1; }
   run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase restart-check || c=1
+  # 舊資料＋R81（REV2-F16impl）：新的暫存 SHIYIN_HOME 放資料、存編輯快照 → 結束 → 退回 F16 之前的結構 → 重開（升級補值）→ 還原、重新辨識
+  stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
+  start_debug zh-Hant || { NOTE="R81 的 DEBUG 版開不起來"; return 1; }
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase r81-seed || c=1
+  stop_debug || { NOTE="R81 退回前 DEBUG 版結束不了"; return 1; }
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase r81-downgrade --scratch-path "$SCRATCH" || c=1
+  KEEP_HOME=1 start_debug zh-Hant || { NOTE="R81 升級的 DEBUG 版開不起來"; return 1; }
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase r81-check || c=1
   stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
   EVID="logs/17.log、f16/"; return $c
 }

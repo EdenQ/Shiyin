@@ -69,6 +69,11 @@ extension ForkDebug {
             guard let meeting, args.count > 3, let data = FileManager.default.contents(atPath: args[3]),
                   let spec = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
             simulateRetranscribe(model, meeting, spec)
+        case "complete":   // mavoice complete <會議> <回執>：拿某一次的 DEBUG 回執送完成流程（兩次提交後才送舊的回呼，fork design §F16.9）
+            if let meeting, args.count > 3, let id = Int64(args[3]) {
+                ForkVoiceRebuild.complete(model.db, meeting, receipt: .init(id: id, started: nil))
+                if model.selection == meeting { model.reloadDetail() }
+            }
         case "retranscribe-retry":   // mavoice retranscribe-retry <會議>：再呼叫一次存檔後的處理（同啟動時的重試）
             if let meeting {
                 do { try ForkRetranscribe.after(model.db, meeting, op: nil) } catch { log.error("mavoice retranscribe-retry failed: \(error.logSummary, privacy: .public)") }
@@ -95,6 +100,13 @@ extension ForkDebug {
         ForkRetranscribe.debugOptOutBeforeLearn.value = spec["optOutBeforeLearn"] as? Int
         let db = model.db
         var receipt: ForkVoiceRebuild.Receipt?   // F16：這一次唯一的 DEBUG 回執（存檔失敗時也只帶自己的，認不到前一次的列）
+        var saved = false
+        // report：把這一次的回執、存檔有沒有提交、有沒有走完成流程寫出來（#17 用來確認關鍵動作真的發生）
+        func report(completed: Bool) {
+            if let path = spec["report"] as? String {
+                ForkDebug.write(["receipt": receipt?.id ?? NSNull(), "saved": saved, "completed": completed], to: path)
+            }
+        }
         do {
             let old = try db.speakers(meetingId)
             let segments = try db.segments(meetingId).enumerated().map { i, s -> Segment in
@@ -112,21 +124,25 @@ extension ForkDebug {
             }
             for (n, v) in vectors where voices[n] == nil { voices[n] = SpeakerVoice(embedding: v, seconds: seconds[n] ?? 30, source: "mix") }
             let count = max(segments.compactMap(\.speaker).max() ?? 0, voices.keys.max() ?? 0)
-            try ForkVoiceRebuild.withDebugReceipt(db, meetingId) { r in
+            // fixedReceipt：同一個回執（模擬同一個 job id、同一秒重跑的兩次嘗試）
+            try ForkVoiceRebuild.withDebugReceipt(db, meetingId, fixed: (spec["fixedReceipt"] as? Int).map(Int64.init)) { r in
                 receipt = r
                 try db.saveTranscript(meetingId, segments: segments, duration: model.detail?.meeting.durationSeconds ?? 0, speakerCount: count, voices: voices)
             }
+            saved = true
         } catch {
             // failSave：存檔回滾。照樣呼叫 afterTranscription（模擬之後別的流程，例如重新辨識說話者，也會呼叫），應該不做事
             log.error("mavoice retranscribe save failed: \(error.logSummary, privacy: .public)")
         }
         // skipComplete：存檔後不做完成流程（留下這一代的標記佇列、F12.15 pending；測回執、重啟用，fork design §F16.9）
         if spec["skipComplete"] as? Bool == true {
+            report(completed: false)
             ForkRetranscribe.debugFailSave.value = false
             if model.selection == meetingId { model.reloadDetail() }
             return
         }
         ForkSpeakerTags.afterTranscription(db, meetingId, receipt: receipt)
+        report(completed: true)
         if AppSettings.voiceprints { _ = try? db.matchVoiceprints(meetingId) }
         ForkRetranscribe.debugFailSave.value = false
         ForkRetranscribe.debugFailLearn.value = false
@@ -146,7 +162,7 @@ extension ForkDebug {
                                        "basis": (basis?.ranked ?? []).map { ["name": $0.name, "score": $0.score] },
                                        "autoBasis": detail.speakerSources[idx] == "voiceprint" ? basis.map { ForkVoiceScores.autoBasis($0, name: name) } ?? NSNull() : NSNull()]
             if let s = detail.speakerSuggestions[idx] {
-                item["suggestion"] = ["name": s.name, "reason": s.reason, "time": s.time]
+                item["suggestion"] = ["name": s.name, "reason": s.reason, "time": s.time, "sid": detail.forkTags.suggestionSids[idx].map { $0 as Any } ?? NSNull()] as [String: Any]
             }
             return item
         }

@@ -12,14 +12,31 @@ enum ForkVoiceRebuild {
     /// 重新轉錄：上游 saveTranscript 交易裡 `named` 讀到的舊說話者、舊新對應。鍵是那一筆交易的寫入連線；
     /// 同一筆交易的 `rebuilt` 用完就清，交易提交或回滾時也一定清掉（不留給下一次）
     nonisolated(unsafe) private static var captured: [Key: (old: [SpeakerName], mapping: [Int: Int])] = [:]
-    /// 重新辨識：`openInherit` 開啟的作用域（場、舊說話者指紋、記下的繼承）。鍵是 AppDatabase；`active` 是這一次呼叫開的那一個
+    /// 重新辨識：`openInherit` 開啟的作用域（場、舊說話者指紋、這次工作的回執、記下的繼承）。鍵是 AppDatabase＋場；
+    /// 記錄只寫進「這個執行緒上這一次 openInherit 開的那一個」（世代相同），不看全域的「目前作用域」（REV2-F16impl P2-1）
     struct InheritScope {
+        var generation: UUID
         var fingerprint: String
+        var receipt: Receipt?
         var candidates: [SpeakerName] = []
         var manual: [Int: Int] = [:]   // 新編號 → 手動句子另立時的舊編號（JobRunner.swift:584 的 o）
     }
     nonisolated(unsafe) private static var scopes: [Key: InheritScope] = [:]
-    nonisolated(unsafe) private static var active: Key?
+    /// 這個執行緒持有的作用域（鍵＋世代）。上游從 openInherit 到 inheritNames、手動另立是同一段同步程式（中間沒有 await），
+    /// 一定在同一個執行緒；別的執行緒（另一個 pool 的工作、GoldenDump）拿不到
+    private final class Held: NSObject {
+        let key: Key, generation: UUID
+        init(_ key: Key, _ generation: UUID) { self.key = key; self.generation = generation }
+    }
+    private static let heldKey = "ma.f16.inheritScope"
+    private static var held: Held? {
+        get { Thread.current.threadDictionary[heldKey] as? Held }
+        set { Thread.current.threadDictionary[heldKey] = newValue }
+    }
+    /// 重建交易提交後、還沒被這個程序的完成流程認領的操作（寫入連線＋場 → op_id）。不可碰撞的嘗試代號：
+    /// 同一個 job id、同一秒重跑也分得開。下一次重建一開始（capture、before）就清掉，回滾也清（較舊的那一代都認不到）；
+    /// 重開 app 就沒有（佇列由 resume 清）
+    nonisolated(unsafe) private static var committed: [Key: String] = [:]
 
     /// 回執：這次工作的 jobs.id 加上開始時間（同一個 job id 重跑時開始時間不同，舊列認不到）；DEBUG 是每次唯一的負數
     struct Receipt: Equatable { var id: Int64; var started: String? }
@@ -34,7 +51,10 @@ enum ForkVoiceRebuild {
     /// `ForkRetranscribe.named` 呼叫：記下這筆交易的舊說話者和舊新對應（新編號 → 舊編號）
     static func capture(_ db: Database, _ meetingId: Int64, old: [SpeakerName], mapping: [Int: Int]) {
         let key = Key(database: ObjectIdentifier(db), meetingId: meetingId)
-        lock.withLock { captured[key] = (old, mapping) }
+        lock.withLock {
+            captured[key] = (old, mapping)
+            committed.removeValue(forKey: key)   // 新的一次重建開始：之前提交、還沒認領的那一代不再能認領（即使這一次之後回滾）
+        }
         let clear: @Sendable (Database) -> Void = { _ in _ = lock.withLock { captured.removeValue(forKey: key) } }
         db.afterNextTransaction(onCommit: clear, onRollback: clear)
     }
@@ -61,30 +81,45 @@ enum ForkVoiceRebuild {
 
     /// JobRunner.swift:568 的接點：開啟這次的繼承作用域，回傳舊說話者（同上游 `db.speakers`）
     static func openInherit(_ app: AppDatabase, _ meetingId: Int64) throws -> [SpeakerName] {
+        dropHeld()   // 這個執行緒前一次開了、中途出錯沒走到 before：先清掉
         let old = try app.speakers(meetingId)
-        let key = Key(database: ObjectIdentifier(app), meetingId: meetingId)
-        lock.withLock {
-            scopes[key] = InheritScope(fingerprint: ForkRetranscribe.fingerprint(old))
-            active = key
-        }
+        let receipt = try app.pool.read { db in try receipt(db, meetingId) }
+        let key = Key(database: ObjectIdentifier(app), meetingId: meetingId), generation = UUID()
+        lock.withLock { scopes[key] = InheritScope(generation: generation, fingerprint: ForkRetranscribe.fingerprint(old), receipt: receipt) }
+        held = Held(key, generation)
         return old
     }
 
-    /// JobRunner.swift:631 的接點：上游 inheritNames 的具名舊說話者字典（原樣回傳）；作用域開著、指紋相符才記
+    /// 清掉這個執行緒持有、還沒被 before 取走的作用域
+    static func dropHeld() {
+        guard let h = held else { return }
+        held = nil
+        lock.withLock { if scopes[h.key]?.generation == h.generation { scopes.removeValue(forKey: h.key) } }
+    }
+
+    /// 只改這個執行緒持有的那一個作用域（同一場、同一世代）；沒有就什麼都不做
+    private static func record(_ meetingId: Int64, _ body: (inout InheritScope) -> Void) {
+        guard let h = held, h.key.meetingId == meetingId else { return }
+        lock.withLock {
+            guard var scope = scopes[h.key], scope.generation == h.generation else { return }
+            body(&scope)
+            scopes[h.key] = scope
+        }
+    }
+
+    /// JobRunner.swift:631 的接點：上游 inheritNames 的具名舊說話者字典（原樣回傳）；這個執行緒的作用域開著、指紋相符才記
     static func inheritCandidates(_ old: [SpeakerName]) -> [Int: SpeakerName] {
         let named = Dictionary(old.filter { $0.nameSource != "default" && $0.nameSource != "tag" }.map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })
         if let meetingId = old.first?.meetingId {
             let fp = ForkRetranscribe.fingerprint(old)
-            lock.withLock {   // 只記進這一次呼叫開的作用域（GoldenDump 直接呼叫 inheritNames 時沒有開，什麼都不記）
-                if let key = active, key.meetingId == meetingId, scopes[key]?.fingerprint == fp { scopes[key]?.candidates = Array(named.values) }
-            }
+            record(meetingId) { if $0.fingerprint == fp { $0.candidates = Array(named.values) } }   // GoldenDump 直接呼叫時沒有作用域，不記
         }
         return named
     }
 
     /// JobRunner.swift:584 的接點：手動句子另立編號時記下舊編號；永遠回傳 true（放在 if 條件裡）
     static func noteInherit(_ speaker: SpeakerName, new: Int) -> Bool {
-        lock.withLock { if let key = active, key.meetingId == speaker.meetingId { scopes[key]?.manual[new] = speaker.idx } }
+        record(speaker.meetingId) { $0.manual[new] = speaker.idx }
         return true
     }
 
@@ -100,10 +135,13 @@ enum ForkVoiceRebuild {
         let old = try SpeakerName.filter(Column("meeting_id") == meetingId).fetchAll(db)
         let key = Key(database: ObjectIdentifier(app), meetingId: meetingId)
         let scope = lock.withLock { () -> InheritScope? in
-            if active == key { active = nil }
+            committed.removeValue(forKey: Key(database: ObjectIdentifier(db), meetingId: meetingId))   // 新的一次重建開始（同 capture）
             return scopes.removeValue(forKey: key)
         }
-        let valid = scope.flatMap { $0.fingerprint == ForkRetranscribe.fingerprint(old) ? $0 : nil }
+        if held?.key == key { held = nil }
+        // 指紋相同、而且是同一次工作開的（工作失敗後留下的作用域，下一次的回執不同，認不到）
+        let current = try receipt(db, meetingId)
+        let valid = scope.flatMap { $0.fingerprint == ForkRetranscribe.fingerprint(old) && $0.receipt == current ? $0 : nil }
         let byIdx = Dictionary(old.map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })
         var result = Before(oldFlags: flagsByName(old), tagFlags: flagsByName(old.filter { $0.nameSource == "tag" }))
         for (new, item) in inherited {
@@ -189,6 +227,9 @@ enum ForkVoiceRebuild {
             INSERT OR REPLACE INTO ma_voice_rebuild (meeting_id, op_id, kind, fingerprint, tag_learn_json, job_id, job_started, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [meetingId, op, kind, try ForkRetranscribe.fingerprint(db, meetingId), json, receipt?.id, receipt?.started, Clock.now()])
+        let key = Key(database: ObjectIdentifier(db), meetingId: meetingId)
+        db.afterNextTransaction(onCommit: { _ in lock.withLock { committed[key] = op } },
+                                onRollback: { _ in _ = lock.withLock { committed.removeValue(forKey: key) } })
         return op
     }
 
@@ -209,6 +250,15 @@ enum ForkVoiceRebuild {
                 try Row.fetchOne(db, sql: "SELECT op_id, job_id, job_started, tag_learn_json FROM ma_voice_rebuild WHERE meeting_id = ?", arguments: [meetingId])
             }), (row["job_id"] as Int64?) == receipt.id, (row["job_started"] as String?) == receipt.started else { return }   // 沒有回執或對不上：不認領別次
             let op: String = row["op_id"]
+            // 這個程序剛提交、還沒認領的那一代才認（同一個 job id 同一秒重跑、或回滾過的嘗試都認不到）
+            let writer = try app.pool.writeWithoutTransaction { ObjectIdentifier($0) }
+            let attempt = lock.withLock { () -> Bool in
+                let k = Key(database: writer, meetingId: meetingId)
+                guard committed[k] == op else { return false }
+                committed.removeValue(forKey: k)
+                return true
+            }
+            guard attempt else { return }
             if AppSettings.voiceprints, let list = try? JSONDecoder().decode([Candidate].self, from: Data((row["tag_learn_json"] as String).utf8)) {
                 for c in list {
                     do { try ForkVoiceLearn.learn(app, meetingId, idx: c.idx, name: c.name, source: "tag", reason: .tag(op: op)) }
@@ -236,7 +286,8 @@ enum ForkVoiceRebuild {
     }
 
     #if DEBUG
-    /// `malearn pools`：兩個資料庫同一個 meeting id 時，暫存、作用域、DEBUG 回執不互相讀到（REV-F16impl P2-1 的回歸）
+    /// `malearn pools`：兩個資料庫同一個 meeting id 時，重新轉錄的暫存、DEBUG 回執不互相讀到（REV-F16impl P2-1 的回歸；
+    /// 重新辨識的作用域在 ForkVoiceScopeCheck）
     static func debugPoolsCheck(_ a: AppDatabase, _ b: AppDatabase) throws -> [String: Bool] {
         var result: [String: Bool] = [:]
         let old = [SpeakerName(meetingId: 1, idx: 1, name: "Amy")]
@@ -248,11 +299,6 @@ enum ForkVoiceRebuild {
             result["capturedOwn"] = lock.withLock { captured[Key(database: ObjectIdentifier(dbA), meetingId: 1)] } != nil
         }
         result["capturedClearedOnCommit"] = try a.pool.write { dbA in lock.withLock { captured[Key(database: ObjectIdentifier(dbA), meetingId: 1)] } == nil }
-        _ = try openInherit(a, 1)
-        let other = try b.pool.write { dbB in try before(b, dbB, 1, inherited: [:]) }
-        result["scopeIsolated"] = other.flags.isEmpty && lock.withLock { scopes[Key(database: ObjectIdentifier(a), meetingId: 1)] } != nil
-        _ = try a.pool.write { dbA in try before(a, dbA, 1, inherited: [:]) }
-        result["scopeConsumedByOwner"] = lock.withLock { scopes[Key(database: ObjectIdentifier(a), meetingId: 1)] } == nil
         try withDebugReceipt(a, 1) { r in
             result["debugReceiptIsolated"] = try b.pool.write { dbB in try receipt(dbB, 1) } == nil
             result["debugReceiptOwn"] = try a.pool.write { dbA in try receipt(dbA, 1) } == r
@@ -263,13 +309,15 @@ enum ForkVoiceRebuild {
     }
 
     /// 每次呼叫給一個新的負數回執（同一個 token 不會給兩次，前一次留下的列認不到）；鍵是這個資料庫的寫入連線＋場
-    static func withDebugReceipt<T>(_ app: AppDatabase, _ meetingId: Int64, _ body: (Receipt) throws -> T) throws -> T {
-        let writer = try app.pool.writeWithoutTransaction { ObjectIdentifier($0) }
+    /// `fixed`：用指定的回執（模擬同一個 job id、同一秒重跑），只有測試用
+    static func withDebugReceipt<T>(_ app: AppDatabase, _ meetingId: Int64, fixed: Int64? = nil, _ body: (Receipt) throws -> T) throws -> T {
+        let writer = app.pool.writeWithoutTransaction { ObjectIdentifier($0) }
         let key = Key(database: writer, meetingId: meetingId)
         let token = lock.withLock { () -> Int64 in
-            nextDebugToken -= 1
-            debugReceipts[key] = nextDebugToken
-            return nextDebugToken
+            let token: Int64
+            if let fixed { token = fixed } else { nextDebugToken -= 1; token = nextDebugToken }
+            debugReceipts[key] = token
+            return token
         }
         defer { lock.withLock { _ = debugReceipts.removeValue(forKey: key) } }
         return try body(Receipt(id: token, started: nil))

@@ -15,6 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--scratch-path', type=Path, default=Path.home() / 'Library/Caches/ShiyinBuild')
+parser.add_argument('--emit-f16-legacy', type=Path, help='只產生 F16 之前的空資料庫到這個路徑（給 f16-r81-check.py）')
 args = parser.parse_args()
 source = (ROOT / 'Sources/Shiyin/Store/AppDatabase.swift').read_text()
 # 上游 5.3 起 migrator 是 makeMigrator(sidebarKeys:)（v18 改側欄設定的鍵，測試不寫 UserDefaults）；5.2 以前是 private static var
@@ -87,6 +88,14 @@ func require(_ value: Bool, _ message: String) {
 }
 
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+// --emit-f16-legacy <路徑>：只產生 F16 之前（跑到 ma_retranscribe_v2）的空資料庫，給 f16-r81-check.py 比結構用
+if CommandLine.arguments.count > 3, CommandLine.arguments[2] == "--emit-f16-legacy" {
+    var config = Configuration()
+    config.foreignKeysEnabled = true
+    let legacy = try DatabaseQueue(path: CommandLine.arguments[3], configuration: config)
+    try AppMigrations.make().migrate(legacy, upTo: "ma_retranscribe_v2")
+    exit(0)
+}
 for scenario in ["fresh", "v7", "fork-v8", "upstream-v8", "upstream-v9", "upstream-v10", "upstream-v15", "fork-476"] {
     let path = directory.appendingPathComponent(scenario + ".sqlite").path
     var config = Configuration()
@@ -367,4 +376,7 @@ with tempfile.TemporaryDirectory(prefix='ma-fork-regression-') as work:
                         'Sources/Shiyin/Fork/Store/ForkVoiceLearnMigration.swift']],
                     str(model), str(obj), '-lsqlite3',
                     '-o', str(executable)], check=True)
+    if args.emit_f16_legacy:
+        subprocess.run([str(executable), str(work), '--emit-f16-legacy', str(args.emit_f16_legacy.resolve())], check=True)
+        raise SystemExit(0)
     subprocess.run([str(executable), str(work)], check=True)

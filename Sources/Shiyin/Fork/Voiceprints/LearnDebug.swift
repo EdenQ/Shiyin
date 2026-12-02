@@ -64,7 +64,16 @@ extension ForkDebug {
                 defer { try? FileManager.default.removeItem(at: dir) }
                 let a = try AppDatabase(path: dir.appendingPathComponent("a.sqlite").path)
                 let b = try AppDatabase(path: dir.appendingPathComponent("b.sqlite").path)
-                write(try ForkVoiceRebuild.debugPoolsCheck(a, b), to: args[2])
+                var result = try ForkVoiceRebuild.debugPoolsCheck(a, b)
+                let c = try AppDatabase(path: dir.appendingPathComponent("c.sqlite").path)
+                let d = try AppDatabase(path: dir.appendingPathComponent("d.sqlite").path)
+                for (k, v) in try ForkVoiceScopeCheck.run(c, d) { result["scope." + k] = v }
+                let e = try AppDatabase(path: dir.appendingPathComponent("e.sqlite").path)
+                try e.pool.write { db in
+                    try db.execute(sql: "INSERT INTO meetings (id, title, meeting_date, source_filename, audio_file, created_at, updated_at) VALUES (1, 'r', 'x', 'r.wav', 'r.wav', 'x', 'x')")
+                }
+                for (k, v) in try ForkVoiceScopeCheck.receipts(e) { result["receipt." + k] = v }
+                write(result, to: args[2])
             } catch {
                 write(["error": error.logSummary], to: args[2])
             }

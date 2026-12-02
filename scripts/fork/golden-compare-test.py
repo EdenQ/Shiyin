@@ -43,8 +43,8 @@ class Files(unittest.TestCase):
     def run_pair(self, exp, got):
         import tempfile
         d = Path(tempfile.mkdtemp())
-        (d / 'e.json').write_text(exp)
-        (d / 'g.json').write_text(got)
+        (d / 'e.json').write_bytes(exp.encode('utf-8'))
+        (d / 'g.json').write_bytes(got.encode('utf-8'))
         return gc.json_branded_equal(d / 'e.json', d / 'g.json', PATTERNS)
 
     def dump(self, obj):
@@ -62,6 +62,15 @@ class Files(unittest.TestCase):
 
     def test_brand_plus_other_diff_fails(self):
         self.assertFalse(self.run_pair(self.dump({'error': CRASH, 'n': 2}), self.dump({'error': gc._brand.brand(CRASH, 'zh-Hant'), 'n': 3})))
+
+    def test_brand_plus_crlf_fails(self):
+        got = self.dump({'error': gc._brand.brand(CRASH, 'zh-Hant'), 'n': 2})
+        self.assertFalse(self.run_pair(self.dump({'error': CRASH, 'n': 2}), got.replace('\n', '\r\n')))
+
+    def test_crlf_in_both_brand_passes(self):
+        exp = self.dump({'error': CRASH, 'n': 2}).replace('\n', '\r\n')
+        got = self.dump({'error': gc._brand.brand(CRASH, 'zh-Hant'), 'n': 2}).replace('\n', '\r\n')
+        self.assertTrue(self.run_pair(exp, got))
 
     def test_no_brand_diff_fails(self):
         self.assertFalse(self.run_pair(self.dump({'n': 2}), self.dump({'n': 3})))

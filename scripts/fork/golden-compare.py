@@ -73,6 +73,11 @@ def branded_equal(exp, got, patterns, lang=BRAND_LANG):
     return branded_diff(exp, got, patterns, lang) is not None
 
 
+def raw_text(path):
+    """讀原始位元組、嚴格 UTF-8 解碼，換行照原樣（不做通用換行的正規化）"""
+    return Path(path).read_bytes().decode('utf-8')
+
+
 def _no_duplicates(pairs):
     keys = [k for k, _ in pairs]
     if len(keys) != len(set(keys)):
@@ -84,7 +89,8 @@ def json_branded_equal(exp_path, got_path, patterns, lang=BRAND_LANG):
     """位元組不同的兩個 JSON 檔：只有「實際發生了合約的品牌替換、其他逐值相同」才算相符；
     重複 key、格式（空白、順序）不同、沒有任何品牌替換的差異都算不同（REV-F16impl P2-5）"""
     try:
-        exp_text, got_text = Path(exp_path).read_text(), Path(got_path).read_text()
+        # 原始位元組、明確 UTF-8 解碼：read_text 會把 CRLF 正規化成 LF，換行差異會被放過（REV2-F16impl P2-2）
+        exp_text, got_text = raw_text(exp_path), raw_text(got_path)
         exp = json.loads(exp_text, object_pairs_hook=_no_duplicates)
         got = json.loads(got_text, object_pairs_hook=_no_duplicates)
     except (ValueError, UnicodeDecodeError):
@@ -194,8 +200,8 @@ def main() -> int:
 
     # 5、6. schema 按物件
     if SCHEMA in f1 and SCHEMA in fe:
-        got = statements(f1[SCHEMA].read_text())
-        exp = statements(fe[SCHEMA].read_text())
+        got = statements(raw_text(f1[SCHEMA]))
+        exp = statements(raw_text(fe[SCHEMA]))
         def is_fork(stmt):
             kind, name, table = parse(stmt)
             return name in fork_names or (kind in ('INDEX', 'TRIGGER') and table in fork_tables)
@@ -217,7 +223,7 @@ def main() -> int:
         if a.write_fork_schema:
             a.fork_schema.write_text(text)
             print(f'寫入 {a.fork_schema}（{len(fork_got)} 個 fork 物件）')
-        elif not a.fork_schema.exists() or a.fork_schema.read_text() != text:
+        elif not a.fork_schema.exists() or raw_text(a.fork_schema) != text:
             problems.append(f'完整的 fork schema 跟 {a.fork_schema.name} 不同（fork 的 migration 改了就用 --write-fork-schema 更新）')
 
     for p in problems:
