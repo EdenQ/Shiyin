@@ -1398,9 +1398,9 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
      - `tag_learn_json`：這次套上標記、而且旗標是 1 的 `[{idx, name, personId}]`。
      - `ma_retranscribe_pending.op_id` 也寫同一個 UUID（`named` 在同一筆交易寫 pending）。
      - 取代上一列等於讓上一代失效：上一代還沒學的標記不再學（只會少學）。
-  6. **回執：這次操作的 `job_id`**（REV4-F16spec 必改 1）。不用「目前那一格」的交棒（同一個 pool、同一場的兩次操作分不出來）。
+  6. **回執：這次操作的 `job_id`＋工作的 `started_at`**（REV4-F16spec 必改 1；REV-F16impl P2-2 加開始時間：同一個 job id 重啟重跑、舊列沒清掉時也認不到）。不用「目前那一格」的交棒（同一個 pool、同一場的兩次操作分不出來）。
      - 寫 `ma_voice_rebuild` 時同時寫 `job_id`：同一筆交易裡讀 `jobs` 表裡這場**正在執行**（`status = 'running'`）、種類是 transcribe／rediarize 的那一筆的 id。剛好一筆才寫；0 筆（封包、逐字稿匯入）或好幾筆就寫 NULL。
-     - DEBUG 的模擬入口（`mavoice retranscribe`、`applytags`）沒有工作列：用 `ForkVoiceLearn.withDebugReceipt(token) { … }` 包住，`rebuilt` 在沒有工作列時改寫這個 token（`job_id` 寫負數或另一欄 `debug_token`，實作時擇一）。只在 DEBUG，作用域內有效，`defer` 清。
+     - DEBUG 的模擬入口（`mavoice retranscribe`、`applytags`）沒有工作列：用 `ForkVoiceRebuild.withDebugReceipt(app, meetingId) { receipt in … }` 包住，**每次呼叫給一個新的負數 token**（存檔失敗時完成流程也只帶自己的 token，認不到前一次的列；REV-F16impl P2-2）。鍵是那個資料庫的寫入連線＋場，作用域內有效，`defer` 清。
      - 交易提交才有這一列，所以「提交後才成功」由資料庫保證；回滾就沒有這一代的列。
      - 完成流程的兩個既有接點（`JobRunner.swift:511`、`595`，`ForkSpeakerTags.afterTranscription`）改成**顯式帶回自己的回執** `afterTranscription(db, job.meetingId, job: job.id)`。改既有的接點行，不增行。
      - 用回執取代上一版的交棒：
@@ -1408,6 +1408,8 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
        - A、B 都提交後才送 A 的回呼 → 資料庫的列已經是 B 的，A 帶 A 的回執對不上 → 不做事；B 自己的回呼照常。
        - 未配對的匯入（`job_id` NULL）：沒有任何完成流程的回執等於 NULL，不會被認領；下一次重建取代它，或啟動時 `resumeRebuilds` 清掉。
      - 工作當掉後重開：上游把 running 改回 queued 再跑同一個 job id；`resumeRebuilds` 先清掉舊列，重跑時寫新的 UUID 和同一個 job id，完成流程對得上新的那一代。
+
+**暫存的分域**（REV-F16impl P2-1）：`named` 交給 `rebuilt` 的舊說話者用「寫入連線＋場」當鍵，交易提交或回滾時一定清掉；繼承作用域用「AppDatabase＋場」當鍵，記錄只寫進這一次 `openInherit` 開的那一個；DEBUG 回執用「寫入連線＋場」。兩個 pool 的同一個 meeting id 不會互相讀到。繼承候選的旗標一律用 writer 裡當下的列。
 
 **重新辨識**（上游 `reassignSpeakers`，本來就先刪整場的聲紋）：
 - 刪舊說話者**之前**：`let forkRebuild = try ForkVoiceLearn.beforeRebuild(db, meetingId, inherited: inherited)`，讀舊說話者的學／不學。
@@ -1595,7 +1597,8 @@ CREATE TABLE ma_voice_rebuild (
   kind           TEXT NOT NULL,          -- retranscribe / rediarize / debug
   fingerprint    TEXT NOT NULL,          -- 重建後的說話者指紋（同 F12.15）
   tag_learn_json TEXT NOT NULL,          -- [{"idx","name","personId"}]：交易後要學標記聲音的候選
-  job_id         INTEGER,                -- 回執：寫這一代的工作（jobs.id）；匯入是 NULL；DEBUG 用負數 token
+  job_id         INTEGER,                -- 回執：寫這一代的工作（jobs.id）；匯入是 NULL；DEBUG 用每次唯一的負數 token
+  job_started    TEXT,                   -- 回執的另一半：那個工作的 started_at（同一個 job id 重跑時不同，舊列認不到；REV-F16impl P2-2）
   created_at     TEXT NOT NULL
 );
 CREATE TABLE ma_speaker_undo_extra (
