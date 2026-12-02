@@ -67,7 +67,23 @@
       ]
     },
     "upstreamLineBudget": 100,
-    "hookRule": "上游檔加的每一行同一行有 MA-FORK(F#)；改掉、拿掉上游的行要在同一處換成接點（fork design §F0.3）"
+    "hookRule": "上游檔加的每一行同一行有 MA-FORK(F#)；改掉、拿掉上游的行要在同一處換成接點（fork design §F0.3）",
+    "forkSchemaObjects": {
+      "_comment": "golden-compare.py 從 db/schema.sql 排除的 fork 物件（精確名稱，fork design §F16.7）；fork 的 migration 新增表、索引、觸發器時一起登記",
+      "tables": [
+        "speaker_tags",
+        "ma_meeting_edit_tags",
+        "ma_voiceprint_source",
+        "ma_voiceprint_pending",
+        "ma_retranscribe_pending",
+        "ma_retranscribe_suggestion",
+        "ma_meeting_edit_retranscribe"
+      ],
+      "indexes": [
+        "speaker_tags_meeting"
+      ],
+      "triggers": []
+    }
   },
   "features": {
     "F1": {
