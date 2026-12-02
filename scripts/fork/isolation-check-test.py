@@ -225,6 +225,8 @@ VOICE_CASES = [
     ('voice-sql-quoted', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "INSERT OR REPLACE INTO \\"voiceprints\\" (a) VALUES (1)") }', 1),
     ('voice-sql-schema', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: """\n REPLACE INTO "main"."voiceprints" (a) VALUES (1)\n """) }', 1),
     ('voice-sql-bracket', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "INSERT INTO [voiceprints] (a) VALUES (1)") }', 1),
+    ('voice-sql-inline-comment', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "INSERT /* 新樣本 */ INTO voiceprints (a) VALUES (1)") }', 1),
+    ('voice-sql-line-comment', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: """\n INSERT -- 新樣本\n INTO voiceprints (a) VALUES (1)\n """) }', 1),
     ('voice-ok-comment', 'Sources/Shiyin/Fork/X.swift', '// db.learnVoiceprint(…)\nfunc f() { /* storeVoiceprint */ }', 0),
     ('voice-ok-string', 'Sources/Shiyin/Fork/X.swift', 'func f() { let s = "learnVoiceprint" }', 0),
     ('voice-ok-other-table', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "INSERT INTO voiceprints_backup (a) VALUES (1); INSERT INTO ma_voiceprint_source (a) VALUES (1); INSERT INTO \\"main\\".\\"voiceprints_old\\" (a) VALUES (1)") }', 0),

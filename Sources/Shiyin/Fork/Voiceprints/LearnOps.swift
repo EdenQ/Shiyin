@@ -126,8 +126,7 @@ extension ForkVoiceLearn {
 extension ForkVoiceRebuild {
     /// shiyinctl applytags（F2.5）：一筆交易裡標記帶入的名字回到預設、照標記重新套名（同 `applyTagsInRebuild`），再用 DEBUG 回執學
     static func debugReapply(_ app: AppDatabase, _ meetingId: Int64) throws {
-        let token: Int64 = -1
-        try withDebugReceipt(meetingId, token) {
+        let receipt = try withDebugReceipt(app, meetingId) { r -> Receipt in
             try app.pool.write { db in
                 let old = try SpeakerName.filter(Column("meeting_id") == meetingId).fetchAll(db)
                 let language = try Meeting.fetchOne(db, key: meetingId)?.meetingLanguage ?? .zh
@@ -138,8 +137,9 @@ extension ForkVoiceRebuild {
                 let learnable = try applyTagsInRebuild(db, meetingId, oldFlags: flagsByName(old), tagFlags: flagsByName(old.filter { $0.nameSource == "tag" }))
                 _ = try writeOp(db, meetingId, kind: "debug", learnable: learnable)
             }
+            return r
         }
-        complete(app, meetingId, job: token)
+        complete(app, meetingId, receipt: receipt)
     }
 }
 #endif

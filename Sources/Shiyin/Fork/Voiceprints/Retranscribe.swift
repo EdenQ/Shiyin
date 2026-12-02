@@ -105,7 +105,7 @@ enum ForkRetranscribe {
         // 沒有聲紋可比的照編號（上游）；那個編號已經被聲音對應用掉時不沿用
         for old in fallback where result[old.idx] == nil { result[old.idx] = old }
         // F16：這筆交易的舊說話者、舊新對應交給 `ForkVoiceRebuild.rebuilt`（同一筆交易，插完新說話者後）
-        ForkVoiceRebuild.capture(meetingId, old: existing, mapping: result.mapValues(\.idx))
+        ForkVoiceRebuild.capture(db, meetingId, old: existing, mapping: result.mapValues(\.idx))
         // 存檔後的說話者指紋：上游接著照 1…count 重建說話者，聲紋是 voices 的
         let expected = fingerprint(stride(from: 1, through: count, by: 1).map { idx in
             (idx: idx, embedding: voices[idx].map { Voiceprint.data($0.embedding) })
@@ -352,8 +352,10 @@ enum ForkRetranscribe {
             guard let suggested = s.suggestedName, s.suggestionTime == nil,
                   MeetingLanguage.allCases.contains(where: { s.suggestionReason == reason(suggested, language: $0) }) else { continue }
             let hash = voiceHash(s.embedding)
-            if let row = rows[s.idx], (row["name"] as String) == suggested, let old = olds[s.idx],
-               old.name == s.name, voiceHash(old.embedding) == hash,
+            // 來源：分割前的那一位（兩場聯集；全部句子都移到新場時，原場的列已被上游刪掉，聯集裡就是新場這一筆複本；REV-F16impl P2-3）
+            if let row = rows[s.idx], (row["name"] as String) == suggested, let source = union[s.idx],
+               source.name == s.name, voiceHash(source.embedding) == hash,
+               source.suggestedName == suggested, source.suggestionTime == nil, source.suggestionReason == s.suggestionReason,
                // 來源的建議要先有效：有 hash 比 hash；沒有 hash 比分割前的整場指紋（不讓已失效的建議靠新指紋復活）
                (row["speaker_hash"] as String?).map({ $0 == hash }) ?? ((row["fingerprint"] as String) == preSplit) {
                 try db.execute(sql: """
@@ -391,6 +393,11 @@ enum ForkRetranscribe {
     static func reason(_ name: String, language: MeetingLanguage) -> String {
         language.format(zh: "重新轉錄前的名字：%@（聲音對不上，請確認）", en: "Name before re-transcribing: %@ (the voice didn't match; please check)",
                         ja: "再文字起こし前の名前：%@（声が一致しません。確認してください）", name)  // l10n-skip：會議語言的原因
+    }
+
+    /// 原因是任何一種會議語言寫的「重新轉錄前的名字：<name>」
+    static func isRetranscribeReason(_ text: String, name: String) -> Bool {
+        MeetingLanguage.allCases.contains { text == reason(name, language: $0) }
     }
 
     /// 這種建議：時間空的，原因等於任何一種會議語言寫的那一句（改了會議語言也認得）

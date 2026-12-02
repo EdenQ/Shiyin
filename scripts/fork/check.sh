@@ -332,6 +332,14 @@ i_f16() {   # F16 聲紋學習照使用者的選擇（fork design §F16.9）：�
   stop_debug || { NOTE="前一個 DEBUG 版結束不了"; return 1; }
   start_debug zh-Hant || { NOTE="DEBUG 版開不起來（必要條件見 log）"; return 1; }
   run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16"; local c=$?
+  # 重建已提交、還沒完成就結束 app（fork design §F16.3 跨重啟）：真的結束、再開同一個暫存 SHIYIN_HOME
+  stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
+  start_debug zh-Hant || { NOTE="DEBUG 版開不起來"; return 1; }
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase restart-seed || c=1
+  stop_debug || { NOTE="重啟前 DEBUG 版結束不了"; return 1; }
+  KEEP_HOME=1 start_debug zh-Hant || { NOTE="重啟 DEBUG 版開不起來"; return 1; }
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase restart-check || c=1
+  stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
   EVID="logs/17.log、f16/"; return $c
 }
 i_f12() {   # F12 聲紋（fork design §F12.8）：會刪會議、刪人，另外開一次 DEBUG 版（新的暫存 SHIYIN_HOME），排在 S 之後

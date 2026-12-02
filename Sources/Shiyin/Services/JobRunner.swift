@@ -508,7 +508,7 @@ final class JobRunner {
                                       imported: meeting.source == "import", diarized: pipeline.options.diarize && duration > 5)
         // 說話者辨識的碰撞率（design §24.3）：可能把人併在一起時，逐字稿分頁會提示
         try db.setSpeakerCheck(job.meetingId, result.diarizationQuality?.mergeRisk)
-        ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job.id)   // MA-FORK(F2)：錄音中的標記，在聲紋比對之前套用（F2.3）；帶這次工作的回執（F16）
+        ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job)   // MA-FORK(F2)：錄音中的標記，在聲紋比對之前套用（F2.3）；帶這次工作的回執（F16）
         // 聲紋比對（design §21.4）：在整理之前，會議紀錄裡就會是名字
         if AppSettings.voiceprints {
             let matched = try db.matchVoiceprints(job.meetingId)
@@ -592,7 +592,7 @@ final class JobRunner {
             try db.reassignSpeakers(job.meetingId, segmentSpeakers: zip(segments, assigned).compactMap { s, n in s.id.map { ($0, n) } },
                                     voices: voices, inherited: inherited)
             try db.setSpeakerCheck(job.meetingId, output.quality?.mergeRisk)
-            ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job.id)   // MA-FORK(F2)：照新的說話者重新對（F2.10）；帶這次工作的回執（F16）
+            ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job)   // MA-FORK(F2)：照新的說話者重新對（F2.10）；帶這次工作的回執（F16）
             // 沿用使用者取的名字：用新的、比較乾淨的分群重新學聲紋（自動帶入的名字本來就不學）。
             // 使用者說過不要用這個人的聲音（R130.2）：照名字沿用那個選擇，不偷偷學回去（design §104.1）
             try ForkVoiceRebuild.relearnInherited(db, job.meetingId, inherited: inherited)   // MA-FORK(F16)：旗標以重建交易寫好的為準（fork design §F16.3）

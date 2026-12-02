@@ -94,6 +94,7 @@ extension ForkDebug {
         ForkRetranscribe.debugFailLearn.value = spec["failLearn"] as? Bool ?? false
         ForkRetranscribe.debugOptOutBeforeLearn.value = spec["optOutBeforeLearn"] as? Int
         let db = model.db
+        var receipt: ForkVoiceRebuild.Receipt?   // F16：這一次唯一的 DEBUG 回執（存檔失敗時也只帶自己的，認不到前一次的列）
         do {
             let old = try db.speakers(meetingId)
             let segments = try db.segments(meetingId).enumerated().map { i, s -> Segment in
@@ -111,14 +112,21 @@ extension ForkDebug {
             }
             for (n, v) in vectors where voices[n] == nil { voices[n] = SpeakerVoice(embedding: v, seconds: seconds[n] ?? 30, source: "mix") }
             let count = max(segments.compactMap(\.speaker).max() ?? 0, voices.keys.max() ?? 0)
-            try ForkVoiceRebuild.withDebugReceipt(meetingId, -2) {   // F16：DEBUG 的回執（沒有工作列）
+            try ForkVoiceRebuild.withDebugReceipt(db, meetingId) { r in
+                receipt = r
                 try db.saveTranscript(meetingId, segments: segments, duration: model.detail?.meeting.durationSeconds ?? 0, speakerCount: count, voices: voices)
             }
         } catch {
             // failSave：存檔回滾。照樣呼叫 afterTranscription（模擬之後別的流程，例如重新辨識說話者，也會呼叫），應該不做事
             log.error("mavoice retranscribe save failed: \(error.logSummary, privacy: .public)")
         }
-        ForkSpeakerTags.afterTranscription(db, meetingId, job: -2)
+        // skipComplete：存檔後不做完成流程（留下這一代的標記佇列、F12.15 pending；測回執、重啟用，fork design §F16.9）
+        if spec["skipComplete"] as? Bool == true {
+            ForkRetranscribe.debugFailSave.value = false
+            if model.selection == meetingId { model.reloadDetail() }
+            return
+        }
+        ForkSpeakerTags.afterTranscription(db, meetingId, receipt: receipt)
         if AppSettings.voiceprints { _ = try? db.matchVoiceprints(meetingId) }
         ForkRetranscribe.debugFailSave.value = false
         ForkRetranscribe.debugFailLearn.value = false

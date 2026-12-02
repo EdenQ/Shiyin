@@ -94,6 +94,7 @@ enum ForkMigrations {
                   fingerprint    TEXT NOT NULL,
                   tag_learn_json TEXT NOT NULL,
                   job_id         INTEGER,
+                  job_started    TEXT,
                   created_at     TEXT NOT NULL
                 );
                 CREATE TABLE ma_speaker_undo_extra (

@@ -38,5 +38,34 @@ class Brand(unittest.TestCase):
         self.assertTrue(keys, '翻譯表要有這一句')
 
 
+class Files(unittest.TestCase):
+    """json_branded_equal：只放行實際發生的品牌替換（REV-F16impl P2-5）"""
+    def run_pair(self, exp, got):
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        (d / 'e.json').write_text(exp)
+        (d / 'g.json').write_text(got)
+        return gc.json_branded_equal(d / 'e.json', d / 'g.json', PATTERNS)
+
+    def dump(self, obj):
+        import json
+        return json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + '\n'
+
+    def test_brand_only_passes(self):
+        self.assertTrue(self.run_pair(self.dump({'error': CRASH, 'n': 2}), self.dump({'error': gc._brand.brand(CRASH, 'zh-Hant'), 'n': 2})))
+
+    def test_format_only_fails(self):
+        self.assertFalse(self.run_pair(self.dump({'a': 1}), '{"a": 1}\n'))
+
+    def test_duplicate_key_fails(self):
+        self.assertFalse(self.run_pair('{\n  "a": 1\n}\n', '{\n  "a": 0,\n  "a": 1\n}\n'))
+
+    def test_brand_plus_other_diff_fails(self):
+        self.assertFalse(self.run_pair(self.dump({'error': CRASH, 'n': 2}), self.dump({'error': gc._brand.brand(CRASH, 'zh-Hant'), 'n': 3})))
+
+    def test_no_brand_diff_fails(self):
+        self.assertFalse(self.run_pair(self.dump({'n': 2}), self.dump({'n': 3})))
+
+
 if __name__ == '__main__':
     unittest.main()

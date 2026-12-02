@@ -42,23 +42,75 @@ def localized_patterns(xcstrings=ROOT / 'Resources/Localizable.xcstrings'):
     return pats
 
 
-def branded_equal(exp, got, patterns, lang=BRAND_LANG):
-    """expected、輸出兩個 JSON 值：結構相同，字串不同時只允許 app 翻譯表字串的品牌替換"""
+def branded_diff(exp, got, patterns, lang=BRAND_LANG):
+    """expected、輸出兩個 JSON 值：結構相同、字串不同時只允許 app 翻譯表字串的品牌替換。回傳替換了幾個字串；有其他差異回傳 None"""
     if isinstance(exp, dict):
-        return isinstance(got, dict) and exp.keys() == got.keys() and all(branded_equal(exp[k], got[k], patterns, lang) for k in exp)
+        if not isinstance(got, dict) or list(exp.keys()) != list(got.keys()):
+            return None
+        total = 0
+        for k in exp:
+            n = branded_diff(exp[k], got[k], patterns, lang)
+            if n is None:
+                return None
+            total += n
+        return total
     if isinstance(exp, list):
-        return isinstance(got, list) and len(exp) == len(got) and all(branded_equal(a, b, patterns, lang) for a, b in zip(exp, got))
+        if not isinstance(got, list) or len(exp) != len(got):
+            return None
+        total = 0
+        for a, b in zip(exp, got):
+            n = branded_diff(a, b, patterns, lang)
+            if n is None:
+                return None
+            total += n
+        return total
     if isinstance(exp, str) and isinstance(got, str) and exp != got:
-        return any(p.fullmatch(exp) for p in patterns) and _brand.brand(exp, lang) == got
-    return type(exp) is type(got) and exp == got
+        return 1 if any(p.fullmatch(exp) for p in patterns) and _brand.brand(exp, lang) == got else None
+    return 0 if type(exp) is type(got) and exp == got else None
 
 
-def json_branded_equal(exp_path, got_path, patterns):
+def branded_equal(exp, got, patterns, lang=BRAND_LANG):
+    return branded_diff(exp, got, patterns, lang) is not None
+
+
+def _no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f'重複的 JSON key：{keys}')
+    return dict(pairs)
+
+
+def json_branded_equal(exp_path, got_path, patterns, lang=BRAND_LANG):
+    """位元組不同的兩個 JSON 檔：只有「實際發生了合約的品牌替換、其他逐值相同」才算相符；
+    重複 key、格式（空白、順序）不同、沒有任何品牌替換的差異都算不同（REV-F16impl P2-5）"""
     try:
-        exp, got = json.loads(Path(exp_path).read_text()), json.loads(Path(got_path).read_text())
+        exp_text, got_text = Path(exp_path).read_text(), Path(got_path).read_text()
+        exp = json.loads(exp_text, object_pairs_hook=_no_duplicates)
+        got = json.loads(got_text, object_pairs_hook=_no_duplicates)
     except (ValueError, UnicodeDecodeError):
         return False
-    return branded_equal(exp, got, patterns)
+    n = branded_diff(exp, got, patterns, lang)
+    if not n:
+        return False   # 沒有品牌替換卻位元組不同（格式、重複 key 被解析掉…）：不放行
+    # 在 expected 的原文上只換掉「翻譯表字串」那幾個字串字面值（保留原本的跳脫寫法），結果要跟輸出逐位元組相同
+    replaced = 0
+
+    def swap(m):
+        nonlocal replaced
+        token = m.group(0)
+        value = json.loads(token)
+        if not any(p.fullmatch(value) for p in patterns):
+            return token
+        new_value = _brand.brand(value, lang)
+        if new_value == value:
+            return token
+        out = json.dumps(new_value, ensure_ascii='\\u' in token)
+        if '\\/' in token:
+            out = out.replace('/', '\\/')
+        replaced += 1
+        return out
+    rebuilt = re.sub(r'"(?:[^"\\]|\\.)*"', swap, exp_text)
+    return replaced > 0 and rebuilt == got_text
 
 
 def files(root: Path) -> dict:

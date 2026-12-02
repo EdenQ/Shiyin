@@ -12,6 +12,8 @@ enum ForkVoiceLearn {
         var name: String
         /// 本次改名之後預期的 name_source（上游 db.renameSpeaker 對一般名字寫 manual）
         var expectSource: String
+        /// 發票時資料庫現行的建議原因（「重新轉錄前的名字」）：學習交易裡建議欄要還是這一筆（上游在學習之後才清建議欄）
+        var suggestionReason: String
     }
 
     /// F12.15 存檔後重學的核對（§F16.3）
@@ -237,7 +239,9 @@ enum ForkVoiceLearn {
     static func ticketHolds(_ db: Database, meetingId: Int64, row: SpeakerName, ticket: Ticket) throws -> Bool {
         guard let sid = try String.fetchOne(db, sql: "SELECT sid FROM ma_retranscribe_suggestion WHERE meeting_id = ? AND speaker_idx = ?",
                                              arguments: [meetingId, row.idx]), sid == ticket.sid else { return false }
+        // 本次改名（db.renameSpeaker）只改名字和 name_source（manual，預期內）；建議欄要還是本次綁定的那一筆（REV-F16impl P2-4）
         return try voiceKey(db, meetingId: meetingId, row: row) == ticket.voiceKey && row.name == ticket.name && row.nameSource == ticket.expectSource
+            && row.suggestedName == ticket.name && row.suggestionTime == nil && row.suggestionReason == ticket.suggestionReason
     }
 
     static func voiceKey(_ db: Database, meetingId: Int64, row: SpeakerName) throws -> String {

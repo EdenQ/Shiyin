@@ -67,10 +67,16 @@ extension ForkVoiceLearn {
         guard let detail = model.detail, detail.meeting.id == meetingId, let shown = detail.speakerSuggestions[idx] else {
             return sid == nil ? .suggestion(nil) : .suggestionStale
         }
-        let shownSid = sid ?? detail.forkTags.suggestionSids[idx]
-        let isRetranscribe = shownSid != nil || ForkRetranscribe.isRetranscribeSuggestion(shown)
-        guard isRetranscribe else { return .suggestion(nil) }
-        guard let shownSid else { return .suggestionStale }   // 舊列沒有 sid：保守
+        // 畫面這一項的身分：present() 放進畫面時記的 sid（只有 F12.15「重新轉錄前的名字」才有）
+        let displayedSid = detail.forkTags.suggestionSids[idx]
+        if let sid {
+            // 防呆放行：畫面上的那一項要還是原本那一筆（同名的 AI／聲紋建議換上來時 sid 不同或沒有；REV-F16impl P2-4）
+            guard displayedSid == sid else { return .suggestionStale }
+        } else if displayedSid == nil {
+            // 畫面上不是帶身分的 F12.15 建議：原因是「重新轉錄前的名字」卻沒有 sid（升級前的舊列）→ 保守；其他是一般建議
+            return ForkRetranscribe.isRetranscribeSuggestion(shown) ? .suggestionStale : .suggestion(nil)
+        }
+        guard let shownSid = sid ?? displayedSid else { return .suggestionStale }
         do {
             return try model.db.pool.read { db -> Reason in
                 guard let row = try Row.fetchOne(db, sql: """
@@ -78,14 +84,17 @@ extension ForkVoiceLearn {
                         """, arguments: [meetingId, idx]),
                       (row["sid"] as String?) == shownSid, (row["name"] as String) == shown.name,
                       let speaker = try SpeakerName.filter(Column("meeting_id") == meetingId && Column("idx") == idx).fetchOne(db),
-                      speaker.nameSource == "default" || speaker.nameSource == "voiceprint", speaker.suggestedName == shown.name else { return .suggestionStale }
+                      speaker.nameSource == "default" || speaker.nameSource == "voiceprint", speaker.suggestedName == shown.name,
+                      // 資料庫現行的建議也要是這一筆：時間空、原因是「重新轉錄前的名字」（不是同名的 AI／聲紋建議）
+                      speaker.suggestionTime == nil, let currentReason = speaker.suggestionReason,
+                      ForkRetranscribe.isRetranscribeReason(currentReason, name: shown.name) else { return .suggestionStale }
                 let hash: String? = row["speaker_hash"]
                 if let hash { guard ForkRetranscribe.voiceHash(speaker.embedding) == hash else { return .suggestionStale } }
                 else { guard (row["fingerprint"] as String) == (try ForkRetranscribe.fingerprint(db, meetingId)) else { return .suggestionStale } }
                 if (row["declined"] as Int? ?? 0) != 0 { return .suggestionDeclined }
                 let key = try voiceKey(db, meetingId: meetingId, row: speaker)
                 let expect = AppDatabase.isDefaultSpeakerName(shown.name) ? "default" : "manual"
-                return .suggestion(Ticket(sid: shownSid, voiceKey: key, name: shown.name, expectSource: expect))
+                return .suggestion(Ticket(sid: shownSid, voiceKey: key, name: shown.name, expectSource: expect, suggestionReason: currentReason))
             }
         } catch {
             return .suggestionStale

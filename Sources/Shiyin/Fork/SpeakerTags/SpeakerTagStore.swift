@@ -133,7 +133,11 @@ extension ForkSpeakerTags {
 
     /// 上游 JobRunner 轉錄存檔、重新辨識說話者之後的接點（F2.3、F2.10；F16 帶這次工作的回執）：標記已經在重建交易裡套好
     /// （`ForkVoiceRebuild.rebuilt`／`after`），這裡只學標記的聲音（F2.9 用剛寫好的 speaker_check）、再做 F12.15（fork design §F16.3）
-    static func afterTranscription(_ db: AppDatabase, _ meetingId: Int64, job: Int64?) {
-        ForkVoiceRebuild.complete(db, meetingId, job: job)
+    static func afterTranscription(_ db: AppDatabase, _ meetingId: Int64, job: Job) {
+        afterTranscription(db, meetingId, receipt: job.id.map { ForkVoiceRebuild.Receipt(id: $0, started: job.startedAt) })
+    }
+
+    static func afterTranscription(_ db: AppDatabase, _ meetingId: Int64, receipt: ForkVoiceRebuild.Receipt?) {
+        ForkVoiceRebuild.complete(db, meetingId, receipt: receipt)
     }
 }

@@ -246,7 +246,7 @@
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
           "line": 511,
-          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job.id)"
+          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job)"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
@@ -256,7 +256,7 @@
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
           "line": 595,
-          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job.id)"
+          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job)"
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",

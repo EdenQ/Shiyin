@@ -257,6 +257,63 @@ for scenario in ["fresh", "v7", "fork-v8", "upstream-v8", "upstream-v9", "upstre
     }
 }
 
+// F16 升級補值（fork design §F16.6，REV-F16impl 驗收）：5.5.1 的資料庫（跑到 ma_retranscribe_v2）放舊資料，升級後核對補出來的值
+do {
+    let path = directory.appendingPathComponent("f16-backfill.sqlite").path
+    var config = Configuration()
+    config.foreignKeysEnabled = true
+    let queue = try DatabaseQueue(path: path, configuration: config)
+    let migrator = AppMigrations.make()
+    try migrator.migrate(queue, upTo: "ma_retranscribe_v2")
+    let x = Data([1, 2, 3, 4]), y = Data([5, 6, 7, 8])
+    let snapshot = """
+        {"segments":[],"speakers":[{"idx":2,"name":"Amy","embedding":"\(x.base64EncodedString())","speechSeconds":30,"audioSource":"mix","nameSource":"manual"},\
+        {"idx":3,"name":"Bob","embedding":"\(y.base64EncodedString())","speechSeconds":30,"audioSource":"mix","nameSource":"manual"},\
+        {"idx":5,"name":"Gone","speechSeconds":0,"audioSource":"mix","nameSource":"manual"}]}
+        """
+    try queue.write { db in
+        try db.execute(sql: """
+            INSERT INTO meetings (id, title, meeting_date, source_filename, audio_file, created_at, updated_at)
+            VALUES (1, 'F16', '2026-12-02', 'a.wav', 'a.wav', 'x', 'x');
+            """)
+        // Amy（0）、Dup（1）同一個聲音 → 對到兩位、旗標不一致 → 0；Bob（1，有建議 Cid）→ 1、建議保留；Gone 對不上 → 0
+        try db.execute(sql: "INSERT INTO speakers (meeting_id, idx, name, name_source, embedding, learn_voice) VALUES (1, 2, 'Amy', 'manual', ?, 0)", arguments: [x])
+        try db.execute(sql: "INSERT INTO speakers (meeting_id, idx, name, name_source, embedding, learn_voice) VALUES (1, 4, 'Dup', 'manual', ?, 1)", arguments: [x])
+        try db.execute(sql: "INSERT INTO speakers (meeting_id, idx, name, name_source, embedding, learn_voice, suggested_name, suggestion_reason) VALUES (1, 3, 'Bob', 'manual', ?, 1, 'Cid', 'r')", arguments: [y])
+        try db.execute(sql: "INSERT INTO speaker_undo (meeting_id, snapshot, label, created_at) VALUES (1, ?, 'merge', 'x')", arguments: [snapshot])
+        try db.execute(sql: "INSERT INTO meeting_edits (meeting_id, snapshot, audio_file, created_at, edited_at) VALUES (1, '{}', '', 'x', 'x')")
+        try db.execute(sql: "INSERT INTO ma_retranscribe_pending (meeting_id, fingerprint, payload, created_at) VALUES (1, 'fp', '{}', 'x')")
+        try db.execute(sql: "INSERT INTO ma_retranscribe_suggestion (meeting_id, speaker_idx, name, fingerprint, created_at) VALUES (1, 3, 'Old', 'fp', 'x')")
+    }
+    try migrator.migrate(queue)
+    try queue.read { db in
+        let row = try Row.fetchOne(db, sql: "SELECT snapshot_sha, speakers_json FROM ma_speaker_undo_extra WHERE meeting_id = 1")
+        require(row != nil, "F16 backfill: no undo extra")
+        require((row?["snapshot_sha"] as String?) == ForkVoiceLearnMigration.hex(Data(snapshot.utf8)), "F16 backfill: snapshot sha")
+        let saved = try JSONSerialization.jsonObject(with: Data((row?["speakers_json"] as String? ?? "[]").utf8)) as? [[String: Any]] ?? []
+        let byIdx = Dictionary(saved.compactMap { s in (s["idx"] as? Int).map { ($0, s) } }, uniquingKeysWith: { a, _ in a })
+        require(byIdx[2]?["learn"] as? Bool == false, "F16 backfill: conflicting same voice must be 0")
+        require(byIdx[3]?["learn"] as? Bool == true && byIdx[3]?["suggestedName"] as? String == "Cid", "F16 backfill: identified speaker keeps flag and suggestion")
+        require(byIdx[5]?["learn"] as? Bool == false && byIdx[5]?["suggestedName"] == nil, "F16 backfill: unidentified speaker is 0")
+        let rejects = try Row.fetchAll(db, sql: "SELECT idx, name, voice_hash FROM ma_meeting_edit_rejects WHERE meeting_id = 1")
+        require(rejects.count == 1 && (rejects[0]["name"] as String) == "Amy" && (rejects[0]["voice_hash"] as String?) == ForkVoiceLearnMigration.hex(x),
+                "F16 backfill: meeting_edits rejects")
+        require(try String.fetchOne(db, sql: "SELECT op_id FROM ma_retranscribe_pending WHERE meeting_id = 1") != nil, "F16 backfill: pending op_id")
+        require(try String.fetchOne(db, sql: "SELECT sid FROM ma_retranscribe_suggestion WHERE meeting_id = 1") != nil, "F16 backfill: suggestion sid")
+    }
+    // 父列：上游換掉 speaker_undo（INSERT OR REPLACE）或刪 meeting_edits，附表跟著刪
+    try queue.write { db in
+        try db.execute(sql: "INSERT OR REPLACE INTO speaker_undo (meeting_id, snapshot, label, created_at) VALUES (1, '{}', 'x', 'x')")
+        try db.execute(sql: "DELETE FROM meeting_edits WHERE meeting_id = 1")
+    }
+    try queue.read { db in
+        require(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM ma_speaker_undo_extra") == 0, "F16: undo extra not cascaded on REPLACE")
+        require(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM ma_meeting_edit_rejects") == 0, "F16: edit rejects not cascaded")
+        require(try Row.fetchAll(db, sql: "PRAGMA foreign_key_check").isEmpty, "F16: foreign key check")
+    }
+    print("PASS F16 backfill: undo extra (conflict → 0, identified kept, unidentified → 0, sha), edit rejects, op_id/sid; parent REPLACE/DELETE cascade")
+}
+
 struct Span: SpeakerSpan {
     var id: Int64?
     var start: Double

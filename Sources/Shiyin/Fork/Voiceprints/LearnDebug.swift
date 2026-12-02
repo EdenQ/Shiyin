@@ -56,6 +56,18 @@ extension ForkDebug {
             guard let meeting, args.count > 3, let data = FileManager.default.contents(atPath: args[3]),
                   let spec = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
             injectRediarize(model, meeting, spec)
+        case "pools":   // malearn pools <輸出.json>：兩個暫存資料庫、同一個 meeting id 的隔離（不碰這個 app 的資料庫）
+            guard args.count > 2 else { return true }
+            do {
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("malearn-pools-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: dir) }
+                let a = try AppDatabase(path: dir.appendingPathComponent("a.sqlite").path)
+                let b = try AppDatabase(path: dir.appendingPathComponent("b.sqlite").path)
+                write(try ForkVoiceRebuild.debugPoolsCheck(a, b), to: args[2])
+            } catch {
+                write(["error": error.logSummary], to: args[2])
+            }
         default:
             break
         }

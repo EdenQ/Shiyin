@@ -543,7 +543,7 @@ def check_voice_writes(files=None, root=None):
             if kind == 'id' and VOICE_IDS.match(value):
                 if (value, rel, func) not in VOICE_ALLOW:
                     problems.append(f'{rel}:{ln}：{value} 只能在學習入口用（所在：{func or "最外層"}；fork design §F16.7）')
-            elif kind == 'str' and VOICE_SQL.search(value):
+            elif kind == 'str' and VOICE_SQL.search(re.sub(r'--[^\n]*', ' ', re.sub(r'(?s)/\*.*?\*/', ' ', value))):   # SQL 註解先拿掉
                 if ('sql', rel, func) not in VOICE_ALLOW:
                     problems.append(f'{rel}:{ln}：直接寫 voiceprints 的 SQL 只能在上游的存樣本原語（所在：{func or "最外層"}；fork design §F16.7）')
     return problems
