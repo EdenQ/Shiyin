@@ -42,6 +42,11 @@ extension ForkDebug {
             }
         case "cancel":   // malearn cancel <會議> <說話者>：改名視窗按取消（這次打開的記錄丟掉，什麼都不改）
             if let meeting, let idx { openedWindows.removeValue(forKey: "\(meeting)-\(idx)") }
+        case "opened":   // malearn opened <會議> <說話者> <輸出.json>：這次打開的紀錄還在不在、記下的顯示值（測取消有沒有清掉）
+            if let meeting, let idx, args.count > 4 {
+                let record = openedWindows["\(meeting)-\(idx)"]
+                write(["open": record != nil, "shown": record.map { $0.shown as Any } ?? NSNull()], to: args[4])
+            }
         case "submitas":   // malearn submitas <開窗的會議> <開窗的說話者> <會議> <說話者> <名字> <0|1>：用別場／別位打開時記下的資料送出（換場、換人後的舊視窗）
             if let meeting, let idx, args.count > 7, let target = Int64(args[4]), let targetIdx = Int(args[5]) {
                 let opened = openedWindows.removeValue(forKey: "\(meeting)-\(idx)")
