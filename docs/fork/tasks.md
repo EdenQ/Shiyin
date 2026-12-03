@@ -6,37 +6,22 @@
 
 ## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV6-F16spec 修訂）
 
-只做 Mac。
+只做 Mac。分支 `feature/f16-voiceprint-learn`，實作待複審、還沒發布。下面是 REV4-F16impl 判斷可以合併後再補的案例（design §F16.9；要在真的 Swift、GRDB 上驗，加進 `f16-voice-learn-check.py`）；發布前仍要驗完（requirements F16 要求 §F16.9 全過）。
 
-- 在新的分支實作（從 main），先跑 design §F16.9 的案例重現錯誤，再改程式。
-- 測試用另外的 `SHIYIN_HOME`、測試 bundle id 的 DEBUG 版、合成聲紋；正式資料庫和正式網域的設定不動。
-- 新接點標 `MA-FORK(F16)`，manifest 登記 F16（接點、表、測試、依賴的上游符號），F12 的 highRisk 和交互引用一起更新，`isolation-check.py --write`。
-
-程式完成（分支 `feature/f16-voiceprint-learn`，還沒發布）。已經實跑通過、從這裡刪掉的：VP2-0 標準答案的基線（check.sh 第 18 項、`golden-compare.py`）、VP2a～VP2c 的實作，以及 VP2d 的這些驗證：
-- check.sh 第 12、16、17、18 項；
-- `isolation-check`（99/100）、`check-fork-migrations`（含舊資料補值）；
-- `f16-scope-check.py`（兩個 pool、回執、嘗試代號）、`f16-voice-learn-check-test.py`（#17 的自我檢查）；
-- 品牌、翻譯表；
-- Codex 審查 REV-F16impl～REV3-F16impl 的阻擋項。
-commit 訊息有跑了什麼、結果。
-
-- [ ] **VP2 驗收清單裡 #17 還沒自動化的案例**（design §F16.9；要在真的 Swift、GRDB 上驗，加進 `f16-voice-learn-check.py`）：
-  - 合併：× 名字來源（manual、suggestion、tag 含 F2 合併風險、voiceprint、default）× 全域關（案例 2；目前只有四種旗標組合、全域開）；
-  - 品質與 id（案例 9）、合併兩場會議（案例 10）；
-  - 重新轉錄：
-    - F12.15 兩代（同一秒、同一個分群）；
-    - 編輯快照還原後的新 `op_id`；
-    - `supersede`；
-    - 沒有聲音的建議；
-    - 整場指紋變更＋重新載入＋嘗試套用；
-    - 保留對照（撤下後的新 AI／聲紋建議）；
-  - 建議經過防呆：五種情況 × 三個入口（單筆、全部套用、待確認「是」），`default`／`voiceprint` 兩種說話者 × 未攔下、「仍要存」；
-  - 5.5.1 的 `learn_optout` 四項；
-  - 回執的邊界：同一場另有排隊中的工作、工作出錯或取消、首次轉錄；
-  - 重啟順序：清舊列失敗、上游第二次當掉就標失敗；
-  - 改名視窗：勾選框的可見狀態（開窗後改名、取消、換場）；
-  - 防呆取消時名字、undo、樣本、來源都不變；
-  - MCP 唯讀。
+- [ ] **VP2 合併後補的案例**：
+  - 合併說話者：名字來源（suggestion、tag 含 F2 合併風險、voiceprint、default）× 全域開關的完整矩陣；文件寫明 default／voiceprint 沿用既有的「不自動重學」，合併的旗標一樣算；
+  - 品質與 id：8 秒門檻、> 0.95 去重、第 31 份的邊界；`sqlite_sequence` 沒有列時的第一份；
+  - 合併兩場會議：沒有堪用的樣本、新複製的編號；
+  - 還原編輯前開始的舊回呼碰到還原後的 pending（新 `op_id`）；
+  - `supersede`：對 payload 的精確斷言（#16 已有實跑）；
+  - 沒有聲音的建議：其他沒有聲音的原因、來源、語言；
+  - 整場指紋改變：同一位聲音雜湊仍相同時保留、更多編輯方式；保留後來的建議：其他非 F12.15 來源、其他語言、載入時序；
+  - 防呆：五種情況 × 三個入口的完整矩陣（單筆、等待期間撤換、同名換來源已實跑）；
+  - 排隊：其他種類的工作、各種取消時點；
+  - 啟動：清舊列失敗、上游第二次當掉就標失敗（修啟動順序時升回合併門檻）；
+  - 改名視窗：開窗後改名、取消再開、換場（可放場次 9）；
+  - 防呆取消時 undo、來源、pending 逐筆比對（#16 已驗名字、樣本、人物）；
+  - MCP 唯讀：含 F16 的舊庫回覆需升級、已升級庫前後讀回。
 - [~] **VP2 真人錄音與使用者實測**：程式完成。還差：
   - AMI ES2004a/b 真人錄音：用獨立的測試版跑一次真的重新辨識、重新轉錄（沿用的名字、標記重新對上、不學的說話者沒有新聲紋）。這台機器上沒有 `~/Library/Caches/ShiyinSpike/eval32/ami-vp/`，要另外下載（大檔，先問使用者）。
   - `docs/fork/acceptance-mac.md` 場次 9（F16 的版本裝好後，使用者在電腦前）。

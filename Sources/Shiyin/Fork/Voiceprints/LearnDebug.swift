@@ -45,6 +45,15 @@ extension ForkDebug {
                 select(meeting)
                 ForkVoiceLearn.asReviewAnswer(model, idx) { model.renameSpeaker(idx, to: args[4], learnVoice: true) }
             }
+        case "failsource":   // malearn failsource：下一次寫聲紋來源紀錄時失敗（整筆學習回滾）
+            ForkVoiceLearn.debugFailSource.value = true
+        case "reviewyes":   // malearn reviewyes <會議> <說話者,說話者…>：待確認的說話者題目回答「是」（上游 answerSpeakerQuestions）
+            if let meeting, args.count > 3 {
+                select(meeting)
+                let yes = model.detail?.meeting.meetingLanguage.text(zh: "是", en: "Yes", ja: "はい") ?? "是"  // l10n-skip
+                let answers = Dictionary(uniqueKeysWithValues: args[3].split(separator: ",").compactMap { Int($0) }.map { ($0, yes) })
+                model.answerSpeakerQuestions(answers, skipped: [])
+            }
         case "global":   // malearn global on|off：「記住說話者的聲音」（測試版的設定網域）
             UserDefaults.standard.set(args.count > 2 && args[2] == "on", forKey: AppSettings.voiceprintsKey)
         case "deletestop":   // malearn deletestop <聲紋 id> <輸出.json>：人物頁「刪除這份，這場也不再學」

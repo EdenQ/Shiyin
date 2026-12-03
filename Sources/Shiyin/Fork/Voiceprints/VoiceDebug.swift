@@ -128,9 +128,13 @@ extension ForkDebug {
             for (n, v) in vectors where voices[n] == nil { voices[n] = SpeakerVoice(embedding: v, seconds: seconds[n] ?? 30, source: "mix") }
             let count = max(segments.compactMap(\.speaker).max() ?? 0, voices.keys.max() ?? 0)
             // fixedReceipt：同一個回執（模擬同一個 job id、同一秒重跑的兩次嘗試）
-            try ForkVoiceRebuild.withDebugReceipt(db, meetingId, fixed: (spec["fixedReceipt"] as? Int).map(Int64.init)) { r in
-                receipt = r
+            if spec["noReceipt"] as? Bool == true {   // 沒有配對的工作（匯入）：操作紀錄的 job_id 是 NULL、完成流程沒有回執
                 try db.saveTranscript(meetingId, segments: segments, duration: model.detail?.meeting.durationSeconds ?? 0, speakerCount: count, voices: voices)
+            } else {
+                try ForkVoiceRebuild.withDebugReceipt(db, meetingId, fixed: (spec["fixedReceipt"] as? Int).map(Int64.init)) { r in
+                    receipt = r
+                    try db.saveTranscript(meetingId, segments: segments, duration: model.detail?.meeting.durationSeconds ?? 0, speakerCount: count, voices: voices)
+                }
             }
             saved = true
             attempt = ForkVoiceRebuild.peekAttempt()

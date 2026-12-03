@@ -26,6 +26,11 @@ enum ForkVoiceLearn {
     }
 
     /// 這一次寫聲紋的原因（§F16.1）
+    #if DEBUG
+    /// `malearn failsource`：下一次寫來源紀錄時失敗（整筆學習交易要回滾；fork design §F16.9 案例 9）
+    static let debugFailSource = LockedValue(false)
+    #endif
+
     enum Reason: Equatable {
         case explicitOn, explicitOff, reviewAnswer
         case suggestion(Ticket?)          // nil：一般的 AI／聲紋建議
@@ -155,6 +160,9 @@ enum ForkVoiceLearn {
             return .done(inserted: nil)
         }
         guard let id = try store(db, meetingId: meetingId, idx: idx, personId: personId) else { return .done(inserted: nil) }
+        #if DEBUG
+        if debugFailSource.value { debugFailSource.value = false; throw DatabaseError(message: "debug: source write failed") }   // malearn failsource
+        #endif
         try db.execute(sql: "INSERT INTO ma_voiceprint_source (voiceprint_id, source, warned, recorded_at) VALUES (?, ?, ?, ?)",
                        arguments: [id, label(reason, source: source), warned ? 1 : 0, Clock.now()])
         if reason == .merge { try ForkSpeakerUndo.noteMergeSample(db, meetingId: meetingId, idx: idx, voiceprintId: id) }

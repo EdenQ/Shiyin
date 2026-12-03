@@ -75,8 +75,8 @@ final class AppDatabase: @unchecked Sendable {
                 CREATE TABLE meetings (id INTEGER PRIMARY KEY, title TEXT, meeting_date TEXT, source_filename TEXT, audio_file TEXT, created_at TEXT, updated_at TEXT);
                 CREATE TABLE speakers (meeting_id INTEGER, idx INTEGER, name TEXT, name_source TEXT DEFAULT 'default', person_id INTEGER,
                                        embedding BLOB, learn_voice INTEGER DEFAULT 1, PRIMARY KEY (meeting_id, idx));
-                CREATE TABLE speaker_tags (id INTEGER PRIMARY KEY, meeting_id INTEGER, start REAL, end REAL, name TEXT);
-                CREATE TABLE segments (id INTEGER PRIMARY KEY, meeting_id INTEGER, start REAL, end REAL, speaker INTEGER, kind TEXT);
+                CREATE TABLE speaker_tags (id INTEGER PRIMARY KEY, meeting_id INTEGER, start REAL, end REAL, name TEXT, kind TEXT, created_at TEXT);
+                CREATE TABLE segments (id INTEGER PRIMARY KEY, meeting_id INTEGER, seq INTEGER, start REAL, end REAL, text TEXT, speaker INTEGER, kind TEXT);
                 CREATE TABLE jobs (id INTEGER PRIMARY KEY, meeting_id INTEGER, kind TEXT, status TEXT, created_at TEXT NOT NULL, started_at TEXT);
                 CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
                 CREATE TABLE voiceprints (id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL, embedding BLOB NOT NULL, audio_source TEXT NOT NULL,

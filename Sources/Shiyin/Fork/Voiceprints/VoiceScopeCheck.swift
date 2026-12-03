@@ -215,6 +215,84 @@ enum ForkVoiceScopeCheck {
         wait(again, "再送一次", errors)  // l10n-skip
         let r3 = try row()
         result["sameAttemptClaimedOnce"] = latest != nil && claimedOnce && r3 != nil
+        // 4. 同一個執行緒、同一個 job id、同一秒，兩次都提交，先送 A 再送 B（REV4-F16impl P2-1，正式的完成入口、不帶代號）
+        func rebuildHere(job: Int64, started: String, _ kind: Kind, jobs: [(Int64, String)]? = nil) throws {
+            try app.pool.write { db in
+                try db.execute(sql: "DELETE FROM jobs")
+                for (id, status) in jobs ?? [(job, "running")] {
+                    try db.execute(sql: "INSERT INTO jobs (id, meeting_id, kind, status, created_at, started_at) VALUES (?, ?, 'rediarize', ?, 'x', ?)",
+                                   arguments: [id, m, status, started])
+                }
+            }
+            do {
+                try app.pool.write { db in
+                    if kind == .failBeforeOp {
+                        ForkVoiceRebuild.beginAttempt(db, m)   // 開始了、還沒寫操作紀錄就失敗
+                        throw Rollback()
+                    }
+                    let before = try ForkVoiceRebuild.before(app, db, m, inherited: [:])
+                    try ForkVoiceRebuild.after(db, m, before)
+                    try db.execute(sql: "INSERT OR REPLACE INTO ma_retranscribe_pending (meeting_id, fingerprint, payload, created_at, op_id) VALUES (?, '', '{}', 'x', ?)",
+                                   arguments: [m, "p\(job)-\(UUID().uuidString)"])
+                    if kind == .rollbackAfterOp { throw Rollback() }
+                }
+            } catch is Rollback {}
+        }
+        try rebuildHere(job: 14, started: same, .ok)
+        try rebuildHere(job: 14, started: same, .ok)
+        let beforeSame = try snap()
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 14, started: same))   // A 的回呼（較舊）
+        let afterSameA = try snap()
+        result["sameThreadOlderCallbackLeavesNewer"] = beforeSame.row.count == 1 && afterSameA == beforeSame
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 14, started: same))   // B 的回呼
+        let r4 = try row()
+        result["sameThreadNewerClaims"] = afterSameA.row.count == 1 && r4 == nil
+        // 5. 開始了、在寫操作紀錄前回滾（上游丟錯，不會送回呼）：代號跟著拿掉，同一個回執的下一次照常由自己的回呼認領
+        try rebuildHere(job: 15, started: same, .failBeforeOp)
+        try rebuildHere(job: 15, started: same, .ok)
+        let r5 = try row()
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 15, started: same))   // 成功那一次的回呼
+        let r5a = try row()
+        result["rollbackBeforeOpClearsAttempt"] = r5 != nil && r5a == nil
+        // 6. 排隊中的工作不算回執：同一場一筆 running、一筆 queued → 操作紀錄是 running 那一筆；只有 queued → 沒有回執
+        try rebuildHere(job: 16, started: same, .ok, jobs: [(16, "running"), (17, "queued")])
+        let r6 = try row()
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 16, started: same))
+        try rebuildHere(job: 18, started: same, .ok, jobs: [(18, "queued")])
+        let r6b = try row()
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 18, started: same))
+        let r6c = try row()
+        result["queuedJobNotReceipt"] = r6?.job == 16 && r6b != nil && r6b?.job == nil && r6c != nil
+        try app.pool.write { db in try db.execute(sql: "DELETE FROM ma_voice_rebuild") }
+        // 7. 配發前就結束的呼叫端（別的執行緒、沒有開始過）：回執相同也認不到；提交的那一次自己照常
+        a = start(job: 19, started: same, .ok)
+        let stray = DispatchSemaphore(value: 0)
+        Thread {
+            defer { stray.signal() }
+            ForkVoiceRebuild.complete(app, m, receipt: .init(id: 19, started: same))
+        }.start()
+        wait(stray, "沒有開始過的回呼", errors)  // l10n-skip
+        let r7 = try row()
+        finish(a)
+        let r7b = try row()
+        result["callbackWithoutAttemptNotClaimed"] = r7 != nil && r7?.job == 19 && r7b == nil
+        // 8. 首次轉錄（沒有舊說話者、不經過 capture）：rebuilt 自己配發代號，正常的回呼認領得到（REV4-F16impl P2-2）
+        try app.pool.write { db in
+            try db.execute(sql: "DELETE FROM jobs")
+            try db.execute(sql: "INSERT INTO jobs (id, meeting_id, kind, status, created_at, started_at) VALUES (20, ?, 'transcribe', 'running', 'x', ?)",
+                           arguments: [m, same])
+            try db.execute(sql: "DELETE FROM speakers WHERE meeting_id = ?", arguments: [m])
+            try db.execute(sql: "DELETE FROM segments WHERE meeting_id = ?", arguments: [m])
+            try db.execute(sql: "INSERT INTO segments (meeting_id, seq, start, end, text, speaker, kind) VALUES (?, 0, 0, 10, 'x', 1, 'final')", arguments: [m])
+            try db.execute(sql: "INSERT INTO speaker_tags (meeting_id, start, end, name, kind, created_at) VALUES (?, 2, 4, 'Tia', 'now', 'x')", arguments: [m])
+            try db.execute(sql: "INSERT INTO speakers (meeting_id, idx, name, name_source) VALUES (?, 1, 'S1', 'default')", arguments: [m])
+            try ForkVoiceRebuild.rebuilt(db, m)
+        }
+        let firstRow = try app.pool.read { db in try String.fetchOne(db, sql: "SELECT tag_learn_json FROM ma_voice_rebuild WHERE meeting_id = ?", arguments: [m]) }
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 20, started: same))
+        let r8 = try row()
+        result["firstTranscriptionClaims"] = (firstRow ?? "").contains("Tia") && r8 == nil
+        try app.pool.write { db in try db.execute(sql: "DELETE FROM speaker_tags WHERE meeting_id = ?", arguments: [m]) }
         if let e = errors.first { throw e }
         return result
     }
