@@ -40,6 +40,14 @@ extension ForkDebug {
                 let opened = openedWindows.removeValue(forKey: "\(meeting)-\(idx)")
                 ForkVoiceLearn.rename(model, idx, to: args[4], learnVoice: learn, opened: opened)
             }
+        case "cancel":   // malearn cancel <會議> <說話者>：改名視窗按取消（這次打開的記錄丟掉，什麼都不改）
+            if let meeting, let idx { openedWindows.removeValue(forKey: "\(meeting)-\(idx)") }
+        case "submitas":   // malearn submitas <開窗的會議> <開窗的說話者> <會議> <說話者> <名字> <0|1>：用別場／別位打開時記下的資料送出（換場、換人後的舊視窗）
+            if let meeting, let idx, args.count > 7, let target = Int64(args[4]), let targetIdx = Int(args[5]) {
+                let opened = openedWindows.removeValue(forKey: "\(meeting)-\(idx)")
+                select(target)
+                ForkVoiceLearn.rename(model, targetIdx, to: args[6], learnVoice: args[7] == "1", opened: opened)
+            }
         case "review":   // malearn review <會議> <說話者> <名字>：待確認回答「不是，是某某」
             if let meeting, let idx, args.count > 4 {
                 select(meeting)

@@ -808,6 +808,8 @@ def nameonly_pending(meeting, lib, lib_idx, name_a, name_b, other, va, vb, label
     path.write_text(json.dumps({'map': {'1': 2, '2': 1}, 'failLearn': True}))
     ctl('mavoice', 'retranscribe', meeting, path); settle(); time.sleep(1)
     check(f'{label}：學到一半失敗，pending 還在', bool(q('SELECT 1 FROM ma_retranscribe_pending WHERE meeting_id = ?', (meeting,))))
+    pend = lambda: q('SELECT op_id, fingerprint, payload FROM ma_retranscribe_pending WHERE meeting_id = ?', (meeting,))
+    before = pend()
     # 另一個人的聲音跟 name_a 一模一樣，同名再存時會跳提醒
     setvoice(lib, lib_idx, unit(va)); ctl('mavoice', 'rename', lib, lib_idx, other); settle()
     ctl('mavoice', 'rename', meeting, 2, name_a); settle()
@@ -816,6 +818,16 @@ def nameonly_pending(meeting, lib, lib_idx, name_a, name_b, other, va, vb, label
     ctl('mavoice', 'choose', 'nameonly'); settle()
     r = speaker_row(meeting, 2)
     check(f'{label}：只改名後名字是 {name_a}、這場沒有它的聲紋', r[0] == name_a and not q('SELECT 1 FROM voiceprints WHERE meeting_id = ? AND speaker_idx = 2', (meeting,)), str(r))
+    # supersede 的精確斷言（F16 合併後補）：payload 只拿掉說話者 2 的沿用項目；其他沿用項目、對不上的名字、op_id、指紋逐字不變。
+    # 先確認拿掉之前真的有說話者 2 的項目（關鍵動作沒發生時這一條一定 FAIL）
+    after = pend()
+    pb = json.loads(before[0][2]) if before else {}
+    pa = json.loads(after[0][2]) if after else {}
+    had = [m for m in pb.get('mapped', []) if m['idx'] == 2]
+    check(f'{label}：pending 的 payload 只拿掉說話者 2（{name_a}）的沿用項目，其他沿用、unmatched、op_id、指紋逐字不變',
+          had and had[0]['name'] == name_a and after and after[0][:2] == before[0][:2]
+          and pa.get('mapped') == [m for m in pb.get('mapped', []) if m['idx'] != 2] and pa.get('unmatched') == pb.get('unmatched'),
+          f'前 {pb} 後 {pa}')
 
 
 def segments_of(meeting):

@@ -335,6 +335,10 @@ enum ForkVoiceRebuild {
     static func resume(_ app: AppDatabase) {
         do {
             let n = try app.pool.write { db -> Int in
+                #if DEBUG
+                // 啟動參數 -maDebugFailResume YES：清舊列失敗（fork design §F16.9 案例 4「啟動」）
+                if UserDefaults.standard.bool(forKey: "maDebugFailResume") { throw DatabaseError(message: "debug: resume failed") }
+                #endif
                 try db.execute(sql: "DELETE FROM ma_voice_rebuild")
                 return db.changesCount
             }

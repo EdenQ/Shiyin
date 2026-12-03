@@ -151,8 +151,37 @@ CASES = [
 ]
 
 
+def must_fail_semantics():
+    """must_fail 本身（REV5-F16impl P3）：指定的斷言失敗才算負對照成功；只有別的斷言失敗、或案例丟例外（環境錯誤）都算失效對照 FAIL"""
+    out = []
+    for label, body, want in (
+        ('指定的斷言失敗', lambda m: m.check('關鍵：結果', m.state['hit']), True),
+        ('只有別的斷言失敗', lambda m: (m.check('關鍵：結果', True), m.check('旁支：別的', m.state['hit'])), False),
+        ('案例丟例外', lambda m: (_ for _ in ()).throw(RuntimeError('環境錯誤')), False),
+    ):
+        m = load()
+        m.results.clear()
+        m.state = {'hit': False}
+        m._ctl_real = lambda *a: m.state.__setitem__('hit', True)
+        m.cleanup_after_trial = noop
+
+        def case(M, m=m, body=body):
+            m.ctl('key')
+            body(m)
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.must_fail(case, 1, [('key',)], label, ['關鍵：'])
+        got = bool(m.results) and m.results[-1]['ok']
+        ok = got == want
+        print(('ok   ' if ok else 'FAIL ') + f'must_fail {label}：失效對照 {"通過" if got else "FAIL"}（應該 {"通過" if want else "FAIL"}）')
+        if not ok:
+            out.append(f'must_fail {label}')
+    return out
+
+
 def main():
-    bad = []
+    bad = must_fail_semantics()
     for case, world, mutations in CASES:
         for mutate in mutations:
             m = load()

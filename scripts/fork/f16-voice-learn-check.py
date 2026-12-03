@@ -20,7 +20,9 @@ ap.add_argument('home', type=Path)
 ap.add_argument('ctl', type=Path)
 ap.add_argument('--out', type=Path, required=True)
 ap.add_argument('--fixtures', type=Path, default=ROOT / 'shared/golden/fixtures.json')
-ap.add_argument('--phase', choices=('all', 'restart-seed', 'restart-check', 'r81-seed', 'r81-downgrade', 'r81-check'), default='all')
+ap.add_argument('--phase', choices=('all', 'restart-seed', 'restart-check', 'restart2-seed', 'restart2-check', 'restart2-control',
+                                    'r81-seed', 'r81-downgrade', 'r81-check', 'mcp'), default='all')
+ap.add_argument('--exe', type=Path, help='mcp：測試 bundle id 的 DEBUG 版執行檔（Shiyin --mcp）')
 ap.add_argument('--scratch-path', type=Path, default=Path.home() / 'Library/Caches/ShiyinBuild', help='r81-downgrade 編 migration 工具用的建置暫存')
 args = ap.parse_args()
 HOME, CTL, OUT = args.home.resolve(), args.ctl, args.out.resolve()
@@ -512,7 +514,9 @@ def case_pools(M):
             'receipt.olderCallbackAfterTwoCommits', 'receipt.ownCallbackClaims', 'receipt.sameSecondOlderCallbackLeavesNewer',
             'receipt.sameSecondNewerClaims', 'receipt.sameAttemptClaimedOnce', 'receipt.sameThreadOlderCallbackLeavesNewer',
             'receipt.sameThreadNewerClaims', 'receipt.rollbackBeforeOpClearsAttempt', 'receipt.queuedJobNotReceipt',
-            'receipt.callbackWithoutAttemptNotClaimed', 'receipt.firstTranscriptionClaims')
+            'receipt.callbackWithoutAttemptNotClaimed', 'receipt.firstTranscriptionClaims', 'receipt.otherKindNotReceipt',
+            'receipt.twoRunningNotReceipt', 'receipt.cancelledJobNotReceipt', 'receipt.failedJobNotReceipt',
+            'receipt.cancelledAfterCommitLeavesNext', 'receipt.rollbackAfterOpLeavesCommitted')
     check('兩個資料庫：暫存、交錯的繼承作用域、DEBUG 回執、嘗試代號（在 app 裡用真的 AppDatabase）', ok and all(res.get(k) is True for k in keys),
           str({k: res.get(k) for k in keys if res.get(k) is not True} or 'all'))
 
@@ -664,8 +668,9 @@ def restart_check():
 _ctl_real = ctl
 
 
-def must_fail(case, M, skip, label):
-    """把 skip 裡的指令（開頭相符）變成沒有作用，再跑一次案例：那一次一定要有 FAIL，否則案例在關鍵動作沒發生時也會通過"""
+def must_fail(case, M, skip, label, expect):
+    """把 skip 裡的指令（開頭相符）變成沒有作用，再跑一次案例：expect 指定的斷言（名稱包含其中一段）至少一條要 FAIL，
+    否則案例在關鍵動作沒發生時也會通過。案例丟出例外是環境錯誤，不算負對照成功（REV5-F16impl P3）"""
     global ctl
     start = len(results)
 
@@ -674,17 +679,36 @@ def must_fail(case, M, skip, label):
             return
         _ctl_real(*a)
     ctl = filtered
+    error = None
     try:
         case(M)
-    except Exception:  # noqa: BLE001
-        results.append({'check': 'exception', 'ok': False, 'detail': ''})
+    except Exception as e:  # noqa: BLE001
+        error = e
     finally:
         ctl = _ctl_real
+        cleanup_after_trial()
     trial = results[start:]
     del results[start:]
     fails = [r['check'] for r in trial if not r['ok']]
-    print(f'  （失效對照 {label}：{len(trial)} 項，失敗 {len(fails)}）', flush=True)
-    check(f'失效對照：{label} 沒作用時案例一定 FAIL', bool(fails), '、'.join(fails[:2]))
+    hit = [f for f in fails if any(e in f for e in expect)]
+    print(f'  （失效對照 {label}：{len(trial)} 項，失敗 {len(fails)}，指定的失敗 {len(hit)}）', flush=True)
+    if error is not None:
+        check(f'失效對照：{label} 沒作用時案例跑完（沒有丟例外）', False, repr(error))
+        return
+    check(f'失效對照：{label} 沒作用時指定的斷言一定 FAIL', bool(hit), '、'.join(hit[:2]) or f'失敗的是 {fails[:2]}')
+
+
+def cleanup_after_trial():
+    """失效對照跑完：收掉留下的防呆、編輯中的會議（下一個案例從乾淨的狀態開始）"""
+    try:
+        _ctl_real('mavoice', 'choose', 'cancel')
+        for (mid,) in q('SELECT DISTINCT meeting_id FROM meeting_edits'):
+            _ctl_real('select', mid); settle(0.5)
+            _ctl_real('restoreedit', mid)
+            wait_until(lambda: not q('SELECT 1 FROM meeting_edits WHERE meeting_id = ?', (mid,)), timeout=30)
+        _ctl_real('malearn', 'global', 'on'); settle(0.3)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def fingerprint_now(M):
@@ -937,15 +961,639 @@ def case_meeting_merge(M):
     invariant('合併兩場')
 
 
-MUST = [
-    (case_merge_global_off, [('mergespeaker',)], 'mergespeaker'),
-    (case_quality, [('malearn', 'failsource')], 'malearn failsource'),
-    (case_first_transcription, [('tagspeaker',)], 'tagspeaker（沒有標記）'),
-    (case_no_voice, [('mavoice', 'apply')], 'mavoice apply'),
-    (case_fingerprint_reload, [('select',)], 'select（沒有重讀）'),
-    (case_guard_entries, [('mavoice', 'applyall'), ('malearn', 'reviewyes')], 'applyall／reviewyes'),
-    (case_meeting_merge, [('editmeeting',)], 'editmeeting merge'),
+MUST = [   # (案例, 讓它沒作用的指令, 標籤, 一定要 FAIL 的斷言名稱片段)
+    (case_merge_global_off, [('mergespeaker',)], 'mergespeaker', ['全域關：合併兩位都允許', '來源不學、目標原本有樣本']),
+    (case_quality, [('malearn', 'failsource')], 'malearn failsource', ['來源紀錄寫入失敗']),
+    (case_first_transcription, [('tagspeaker',)], 'tagspeaker（沒有標記）', ['首次轉錄、有標記、可學']),
+    (case_no_voice, [('mavoice', 'apply')], 'mavoice apply', ['套用 declined、沒有聲音的建議']),
+    (case_fingerprint_reload, [('select',)], 'select（沒有重讀）', ['指紋改變後重讀', '後來同名的 AI 建議']),
+    (case_guard_entries, [('mavoice', 'applyall'), ('malearn', 'reviewyes')], 'applyall／reviewyes', ['全部套用（同一批兩筆有效）', '待確認「是」']),
+    (case_meeting_merge, [('editmeeting',)], 'editmeeting merge', ['合併兩場、另一場不學的 Amy', '合併兩場、另一場的 Amy 句子全部裁掉']),
 ]
+
+
+# ---------- 合併後補（tasks.md「VP2 合併後補的案例」、REV4-F16impl 表的右欄）：每個案例另有失效對照（POST） ----------
+
+def emb(v):
+    import struct
+    return struct.pack(f'<{DIM}f', *v)
+
+
+def other_meeting(M, n=2, skip=()):
+    return next((m for (m,) in q('SELECT id FROM meetings WHERE deleted_at IS NULL AND id <> ? ORDER BY id', (M,))
+                 if m not in skip and q('SELECT count(*) FROM speakers WHERE meeting_id = ?', (m,))[0][0] >= n), None)
+
+
+def cleanup_meeting(M):
+    write_db('DELETE FROM speaker_tags WHERE meeting_id = ?', (M,))
+    write_db('UPDATE meetings SET speaker_check = NULL WHERE id = ?', (M,))
+    write_db('DELETE FROM ma_voice_rebuild WHERE meeting_id = ?', (M,))
+
+
+MERGE_SOURCES = ('manual', 'suggestion', 'tag', 'tag-risk', 'voiceprint', 'default')
+
+
+def name_target(M, src, O):
+    """說話者 1 用 src 的方式取名（旗標 1）；回傳名字、預期的 name_source"""
+    if src == 'manual':
+        win(M, 1, 'Amy', 1)
+        return 'Amy', 'manual'
+    if src == 'suggestion':   # AI 建議（上游的建議欄，不是 F12.15）→ 套用
+        ctl('mavoice', 'suggest', M, 1, 'Amy', '00:01', '依內容猜'); settle()
+        ctl('mavoice', 'apply', M, 1)
+        applied(M, 1, 'Amy')
+        return 'Amy', 'suggestion'
+    if src in ('tag', 'tag-risk'):   # F2 標記 → applytags（同代學到 tag 樣本）；合併風險在套用之後才設
+        add_tag(M, 1, 'Amy')
+        ctl('applytags', M)
+        wait_until(lambda: row(M, 1)[1] == 'tag', timeout=5); settle(1)
+        if src == 'tag-risk':
+            write_db('UPDATE meetings SET speaker_check = 0.99 WHERE id = ?', (M,))
+        return 'Amy', 'tag'
+    if src == 'voiceprint':   # 另一場的 Vic 有同一個聲音 → 上游聲紋比對自動帶入
+        setvoice(M, 1, unit(150)); setvoice(O, 1, unit(150))
+        win(O, 1, 'Vic', 1)
+        ctl('mavoice', 'match', M)
+        wait_until(lambda: row(M, 1)[0] == 'Vic', timeout=5); settle(0.5)
+        return 'Vic', 'voiceprint'
+    return row(M, 1)[0], 'default'
+
+
+def case_merge_matrix(M, srcs=MERGE_SOURCES, globs=('on', 'off'), flags=(1, 0)):
+    """合併說話者（案例 2）：名字來源 × 全域 × 來源的旗標。旗標一律 AND、0 就清目標樣本；
+    只有全域開、兩人都 1、來源是 manual／suggestion／tag（沒有 F2 合併風險）才用合併後的聲音重學（來源 merge），
+    default／voiceprint 照上游「自動帶入的名字不學」（fork design §F16.4）"""
+    O = other_meeting(M)
+    if not check('前置：另一場有至少 2 位說話者（自動帶入用）', O is not None):
+        return
+    for src in srcs:
+        for glob in globs:
+            for b in flags:
+                reset(M, 3)
+                cleanup_meeting(M)
+                name, want_src = name_target(M, src, O)
+                win(M, 2, 'Bob', b)
+                tag = f'{src}、全域{glob}、來源旗標 {b}'
+                r1 = row(M, 1)
+                if not check(f'前置（{tag}）：目標 {name}（{want_src}、1）、來源 Bob（{b}）', r1[0] == name and r1[1] == want_src and r1[3] == 1
+                             and row(M, 2)[0] == 'Bob' and row(M, 2)[3] == b, f'{r1} {row(M, 2)}'):
+                    continue
+                had = prints(M, 1)
+                if glob == 'off':
+                    ctl('malearn', 'global', 'off'); settle()
+                before = max_print_id()
+                ctl('mergespeaker', M, 2, 1)
+                merged = wait_until(lambda: row(M, 2) is None, timeout=5)
+                settle(0.5)
+                r = row(M, 1)
+                new = q('SELECT v.id, v.meeting_id, v.speaker_idx, s.source FROM voiceprints v LEFT JOIN ma_voiceprint_source s '
+                        'ON s.voiceprint_id = v.id WHERE v.id > ?', (before,))
+                learn = glob == 'on' and b == 1 and src in ('manual', 'suggestion', 'tag')
+                ok = merged and r[3] == b and (b == 1 or not prints(M, 1))
+                ok = ok and (bool(new) and all(n[1] == M and n[2] == 1 and n[3] == 'merge' for n in new) if learn else not new)
+                check(f'合併矩陣：{tag} → 旗標 {b}、' + ('合併後的聲音重學（merge）' if learn else '沒有新 id') + ('' if b else '、目標樣本清掉'),
+                      ok, f'merged={merged} {r} had={had} new={new}')
+                ctl('malearn', 'global', 'on'); settle(0.3)
+                ctl('undospeaker', M); wait_until(lambda: row(M, 2) is not None, timeout=5)
+    cleanup_meeting(M)
+    ctl('malearn', 'resetflags', O); settle()
+    invariant('合併矩陣')
+
+
+def case_quality_bounds(M):
+    """品質與 id（案例 9）：整個資料庫第一份（sqlite_sequence 沒有這一列）、8 秒門檻、> 0.95 去重、第 31 份"""
+    reset(M, 3)
+    seq = lambda: q("SELECT seq FROM sqlite_sequence WHERE name = 'voiceprints'")
+    con = sqlite3.connect(DB, timeout=10)
+    try:   # 外鍵打開：來源紀錄、復原附表跟著刪（id 會從 1 開始重用）
+        con.executescript('PRAGMA foreign_keys = ON; DELETE FROM speaker_undo; DELETE FROM voiceprints; '
+                          "DELETE FROM sqlite_sequence WHERE name = 'voiceprints';")
+    finally:
+        con.close()
+    check('前置：沒有任何聲紋、sqlite_sequence 沒有 voiceprints 這一列', not q('SELECT 1 FROM voiceprints') and not seq())
+    setvoice(M, 1, unit(160))
+    win(M, 1, 'Fir', 1)
+    p = prints(M, 1)
+    check('品質：整個資料庫第一份 → id 1、來源 manual、sqlite_sequence 從無到 1', row(M, 1)[0] == 'Fir' and p == [1]
+          and source_of(1) == 'manual' and seq() == [(1,)], f'{row(M, 1)} {p} seq={seq()}')
+    # 8 秒門檻：7.9 秒不存（名字、旗標照寫）、8 秒存
+    setvoice(M, 1, unit(160), seconds=7.9)
+    before = max_print_id()
+    win(M, 1, 'Qa', 1)
+    check('品質：7.9 秒 → 名字改好、旗標 1、沒有新 id', row(M, 1)[0] == 'Qa' and row(M, 1)[3] == 1 and max_print_id() == before
+          and not prints(M, 1), str(row(M, 1)))
+    setvoice(M, 1, unit(160), seconds=8)
+    win(M, 1, 'Qa', 1)
+    p = prints(M, 1)
+    check('品質：8 秒 → 新 id、來源 manual', row(M, 1)[0] == 'Qa' and len(p) == 1 and p[0] > before and source_of(p[0]) == 'manual', str(p))
+    # > 0.95 去重：說話者 2 跟 Qa 已有的那份 0.97 → 不存；0.93 → 存
+    setvoice(M, 2, mix(160, 161, 0.97))
+    before = max_print_id()
+    win(M, 2, 'Qa', 1)
+    check('品質：跟同一人既有的 0.97（> 0.95）→ 名字改好、旗標 1、沒有新 id', row(M, 2)[0] == 'Qa' and row(M, 2)[3] == 1
+          and max_print_id() == before, str(row(M, 2)))
+    setvoice(M, 2, mix(160, 161, 0.93))
+    win(M, 2, 'Qa', 1)
+    p2 = prints(M, 2)
+    check('品質：0.93（≤ 0.95）→ 新 id、來源 manual', row(M, 2)[0] == 'Qa' and len(p2) == 1 and p2[0] > before and source_of(p2[0]) == 'manual', str(p2))
+    # 第 31 份：Qa 補到 30 份，再學一份 → 新 id 和來源在、最舊的那份被淘汰、仍是 30 份
+    pid = person('Qa')
+    if not check('前置：Qa 這個人在（上面的學習有做）', pid is not None):
+        return
+    have = q('SELECT count(*) FROM voiceprints WHERE person_id = ?', (pid,))[0][0]
+    for k in range(30 - have):
+        write_db("INSERT INTO voiceprints (person_id, embedding, audio_source, meeting_id, speaker_idx, created_at) VALUES (?, ?, 'mix', NULL, NULL, 'x')",
+                 (pid, emb(unit(100 + k))))
+    ids = [r[0] for r in q('SELECT id FROM voiceprints WHERE person_id = ? ORDER BY id', (pid,))]
+    if not check('前置：Qa 有 30 份', len(ids) == 30, str(len(ids))):
+        return
+    setvoice(M, 3, unit(162))
+    before = max_print_id()
+    win(M, 3, 'Qa', 1)
+    p3 = prints(M, 3)
+    after = [r[0] for r in q('SELECT id FROM voiceprints WHERE person_id = ? ORDER BY id', (pid,))]
+    check('品質：第 31 份 → 新 id、來源 manual，最舊的那份被淘汰，仍是 30 份', len(p3) == 1 and p3[0] > before and source_of(p3[0]) == 'manual'
+          and ids[0] not in after and len(after) == 30 and after[-1] == p3[0], f'{p3} 最舊 {ids[0]} 還在={ids[0] in after} 共 {len(after)}')
+    write_db('DELETE FROM voiceprints WHERE person_id = ? AND meeting_id IS NULL', (pid,))
+    invariant('品質與 id')
+
+
+def case_meeting_merge_more(M):
+    """合併兩場會議（案例 10）：沒有堪用的樣本（沒有聲音）的那位照樣決定 AND；新複製的說話者旗標跟著那一位、不學"""
+    cands = [m for (m,) in q('SELECT id FROM meetings WHERE deleted_at IS NULL AND id <> ? ORDER BY id', (M,))
+             if q('SELECT count(*) FROM speakers WHERE meeting_id = ?', (m,))[0][0] >= 2]
+    if not check('前置（合併兩場補）：另外兩場至少各 2 位說話者', len(cands) >= 2, str(cands)):
+        return
+    T, O = cands[0], cands[1]
+    for flag in (0, 1):
+        reset(T, 2)
+        reset(O, 2)
+        win(T, 1, 'Amy', 1)
+        win(T, 2, 'Bob', 1)
+        new_name = 'Dan' if flag == 0 else 'Eve'
+        win(O, 1, 'Amy', flag)
+        win(O, 2, new_name, flag)
+        write_db('UPDATE speakers SET embedding = NULL, speech_seconds = 0 WHERE meeting_id = ? AND idx = 1', (O,))   # 沒有堪用的樣本
+        segs = q("SELECT id, start, \"end\" FROM segments WHERE meeting_id = ? AND kind = 'final' ORDER BY seq", (O,))
+        write_db("UPDATE segments SET speaker = 2 WHERE meeting_id = ? AND kind = 'final'", (O,))
+        write_db('UPDATE segments SET speaker = 1 WHERE id = ?', (segs[-1][0],))
+        had, bob = prints(T, 1), prints(T, 2)
+        before = max_print_id()
+        ctl('editmeeting', T, f'merge={O}:0-{segs[-1][2] + 1}')
+        moved = wait_until(lambda: q('SELECT deleted_at FROM meetings WHERE id = ?', (O,))[0][0] is not None, timeout=30)
+        settle(0.5)
+        amy = q("SELECT idx, learn_voice FROM speakers WHERE meeting_id = ? AND name = 'Amy'", (T,))
+        copied = q('SELECT idx, learn_voice, name_source FROM speakers WHERE meeting_id = ? AND name = ?', (T, new_name))
+        if flag == 0:
+            check('合併兩場（補）：另一場不學、沒有聲音的 Amy 句子留下 → 目標 Amy 0、原本的樣本刪掉', moved and bool(had)
+                  and amy and all(a[1] == 0 for a in amy) and not any(prints(T, a[0]) for a in amy), f'moved={moved} had={had} {amy}')
+        else:
+            check('合併兩場（補）：另一場可學、沒有聲音的 Amy → 目標 Amy 仍 1、樣本原樣', moved and bool(had) and amy and amy[0][1] == 1
+                  and prints(T, amy[0][0]) == had, f'moved={moved} had={had} {amy}')
+        check(f'合併兩場（補）：新複製的 {new_name} 是新的編號、旗標 {flag}、沒有樣本；目標的 Bob 不變、沒有新 id', moved and len(copied) == 1
+              and copied[0][0] > 2 and copied[0][1] == flag and not prints(T, copied[0][0]) and prints(T, 2) == bob
+              and max_print_id() == before, f'{copied} bob={prints(T, 2)}')
+        ctl('select', T); settle(0.5)
+        ctl('restoreedit', T)
+        wait_until(lambda: q('SELECT deleted_at FROM meetings WHERE id = ?', (O,))[0][0] is None, timeout=30)
+    invariant('合併兩場（補）')
+
+
+def pending_row(M):
+    r = q('SELECT op_id, fingerprint, payload FROM ma_retranscribe_pending WHERE meeting_id = ?', (M,))
+    return r[0] if r else None
+
+
+def case_restore_old_callback(M):
+    """還原編輯前（案例 5）：重新轉錄 A 存檔後還沒完成 → 編輯會議（pending 失效）→ 還原（放回 pending、新的 op_id）
+    → 才送 A 的完成：A 只認領自己的標記佇列，不消耗還原後的 pending；之後復原入口照常認領"""
+    reset(M, 3)
+    win(M, 1, 'Amy', 1)
+    win(M, 2, 'Bob', 1)
+    v = {i: unit((M * 10 + i) % DIM) for i in (1, 2, 3)}
+    a = run_retranscribe(M, {'map': {'1': 2, '2': 1}, 'vectors': {'1': v[2], '2': v[1], '3': v[3]}, 'skipComplete': True}, 'restore-A')
+    pa, ra = pending_row(M), rebuild_row(M)
+    if not check('前置（還原）：A 存檔提交、沒走完成，pending 有 A 的 op_id、操作紀錄在', a.get('saved') is True and a.get('completed') is False
+                 and pa and pa[0] and ra is not None and ra[0] == pa[0], f'{a} {pa} {ra}'):
+        return
+    end = q('SELECT max("end") FROM segments WHERE meeting_id = ?', (M,))[0][0]
+    ctl('editmeeting', M, f'keep=0-{end}')
+    edited = wait_until(lambda: q('SELECT 1 FROM meeting_edits WHERE meeting_id = ?', (M,)) and pending_row(M) is None, timeout=30)
+    ctl('select', M); settle(0.5)
+    ctl('restoreedit', M)
+    restored = wait_until(lambda: not q('SELECT 1 FROM meeting_edits WHERE meeting_id = ?', (M,)) and pending_row(M) is not None, timeout=30)
+    pr = pending_row(M)
+    check('還原後：pending 放回、內容相同、op_id 是新的', edited and restored and pr and pr[0] and pr[0] != pa[0] and pr[1:] == pa[1:],
+          f'edited={edited} restored={restored} {pa and pa[0]} → {pr and pr[0]}')
+    if not pr:
+        return
+    before, src = max_print_id(), sources()
+    ctl('mavoice', 'complete', M, a['receipt'], a['attempt'])
+    ran = wait_until(lambda: rebuild_row(M) is None, timeout=5)
+    settle(0.5)
+    check('還原前開始的 A 的回呼：有跑（認領了自己的標記佇列），還原後的 pending 逐字不變、沒有新 id、來源不變',
+          ran and pending_row(M) == pr and max_print_id() == before and sources() == src, f'ran={ran} {pending_row(M)}')
+    ctl('mavoice', 'retranscribe-retry', M)
+    done = wait_until(lambda: pending_row(M) is None, timeout=10)
+    relearned = q("SELECT v.id FROM voiceprints v JOIN ma_voiceprint_source s ON s.voiceprint_id = v.id WHERE v.meeting_id = ? AND v.id > ? "
+                  "AND s.source = 'retranscribe'", (M, before))
+    check('復原入口認領還原後的 pending：消耗、Amy、Bob 照新聲音重學（來源 retranscribe）', done and len(relearned) == 2, f'{relearned}')
+    invariant('還原後的舊回呼')
+
+
+NO_VOICE = [('apply', 'zh', 'null'), ('applyall', 'en', 'short'), ('reviewyes', 'ja', 'zero')]
+
+
+def case_no_voice_more(M, variants=NO_VOICE):
+    """沒有聲音的建議（案例 5）：沒有聲紋（NULL）、太短（< 8 秒）、無效的向量（全 0）× 三個入口 × 會議語言：declined 的套用一律不學"""
+    lang0 = q('SELECT language FROM meetings WHERE id = ?', (M,))[0][0]
+    for entry, lang, why in variants:
+        reset(M, 3)
+        ctl('select', M); settle(0.5)
+        if lang != lang0:
+            ctl('language', M, lang)
+            wait_until(lambda: q('SELECT language FROM meetings WHERE id = ?', (M,))[0][0] == lang, timeout=5)
+        s = declined_suggestion(M, 3, 'Ned')
+        tag = f'{why}、{entry}、{lang}'
+        if not check(f'前置（沒有聲音補：{tag}）：Ned 是 declined 的建議、會議語言 {lang}', s and s[0] == 'Ned' and s[2] == 1
+                     and q('SELECT language FROM meetings WHERE id = ?', (M,))[0][0] == lang, str(s)):
+            continue
+        if why == 'null':
+            write_db('UPDATE speakers SET embedding = NULL WHERE meeting_id = ? AND idx = 3', (M,))
+            write_db('UPDATE ma_retranscribe_suggestion SET speaker_hash = NULL, fingerprint = ? WHERE meeting_id = ? AND speaker_idx = 3', (fingerprint_now(M), M))
+        elif why == 'short':
+            write_db('UPDATE speakers SET speech_seconds = 3 WHERE meeting_id = ? AND idx = 3', (M,))
+        else:
+            import hashlib
+            zero = emb([0.0] * DIM)
+            write_db('UPDATE speakers SET embedding = ? WHERE meeting_id = ? AND idx = 3', (zero, M))
+            write_db('UPDATE ma_retranscribe_suggestion SET speaker_hash = ? WHERE meeting_id = ? AND speaker_idx = 3', (hashlib.sha256(zero).hexdigest(), M))
+        reload_detail(M)
+        st = vstate()
+        if not check(f'前置（沒有聲音補：{tag}）：畫面上仍有這一項', shown(st, 3).get('suggestion', {}).get('sid') == suggestion_of(M, 3)[1],
+                     f'{suggestion_of(M, 3)} {shown(st, 3)}'):
+            continue
+        before, src = max_print_id(), sources()
+        if entry == 'apply':
+            ctl('mavoice', 'apply', M, 3)
+        elif entry == 'applyall':
+            ctl('mavoice', 'applyall', M)
+        else:
+            ctl('malearn', 'reviewyes', M, '3')
+        done = applied(M, 3, 'Ned')
+        check(f'沒有聲音補（{tag}）：名字照套、旗標 0、沒有新 id、來源不變', done and row(M, 3)[3] == 0 and max_print_id() == before
+              and sources() == src and not prints(M, 3), str(row(M, 3)))
+    ctl('select', M); settle(0.5)
+    ctl('language', M, lang0)
+    wait_until(lambda: q('SELECT language FROM meetings WHERE id = ?', (M,))[0][0] == lang0, timeout=5)
+    invariant('沒有聲音的建議（補）')
+
+
+def two_declined(M, extra=None):
+    """說話者 2（Ann）、3（Cat）都取名、不學，重新轉錄換掉兩位的聲音 → 兩筆 declined 的建議"""
+    win(M, 2, 'Ann', 0)
+    win(M, 3, 'Cat', 0)
+    retranscribe(M, {'vectors': {'1': unit((M * 10 + 1) % DIM), '2': unit(202), '3': unit(203)}, **(extra or {})})
+    return suggestion_of(M, 2), suggestion_of(M, 3)
+
+
+def sug_cols(M, idx):
+    return q('SELECT suggested_name, suggestion_reason, suggestion_time FROM speakers WHERE meeting_id = ? AND idx = ?', (M, idx))[0]
+
+
+def case_fingerprint_more(M):
+    """整場指紋改變（案例 5）：有記那一位聲音雜湊的建議，別人換了聲音仍保留；更多編輯方式（合併說話者）；
+    保留後來的建議：同名的聲紋建議（時間空、原因不同）、別的會議語言；載入時序（還沒打開這場就換了指紋）"""
+    lang0 = q('SELECT language FROM meetings WHERE id = ?', (M,))[0][0]
+    # 1. 雜湊仍相同 → 保留；同一次重讀裡沒有雜湊的那一筆照整場指紋撤下（證明真的重讀了）
+    reset(M, 3)
+    s2, s3 = two_declined(M)
+    if check('前置（指紋補 1）：Ann、Cat 都是 declined 的建議、都有雜湊', s2 and s3 and s2[3] and s3[3], f'{s2} {s3}'):
+        write_db('UPDATE ma_retranscribe_suggestion SET speaker_hash = NULL, fingerprint = ? WHERE meeting_id = ? AND speaker_idx = 2', (fingerprint_now(M), M))
+        write_db('UPDATE speakers SET embedding = ? WHERE meeting_id = ? AND idx = 1', (emb(unit(207)), M))
+        reload_detail(M)
+        st = vstate()
+        check('指紋補 1：別人換了聲音、重讀 → Cat（有雜湊、雜湊相同）的建議和畫面都保留；Ann（沒有雜湊）撤下',
+              suggestion_of(M, 3) == s3 and sug_cols(M, 3)[0] == 'Cat' and shown(st, 3).get('suggestion', {}).get('sid') == s3[1]
+              and suggestion_of(M, 2) is None and sug_cols(M, 2)[0] is None and not shown(st, 2).get('suggestion'),
+              f'{suggestion_of(M, 3)} {sug_cols(M, 3)} {suggestion_of(M, 2)} {sug_cols(M, 2)}')
+    # 2. 更多編輯方式：合併說話者 1 到 2（說話者 2 的聲音、整場指紋都變）→ 沒有雜湊的 Cat 撤下
+    reset(M, 3)
+    s2, s3 = two_declined(M)
+    if check('前置（指紋補 2）：Cat 是 declined 的建議', s3 and s3[0] == 'Cat', str(s3)):
+        write_db('UPDATE ma_retranscribe_suggestion SET speaker_hash = NULL, fingerprint = ? WHERE meeting_id = ? AND speaker_idx = 3', (fingerprint_now(M), M))
+        ctl('mergespeaker', M, 1, 2)
+        merged = wait_until(lambda: row(M, 1) is None, timeout=5)
+        reload_detail(M)
+        check('指紋補 2：合併說話者讓整場指紋改變 → Cat 的建議、建議欄、畫面都撤下', merged and suggestion_of(M, 3) is None
+              and sug_cols(M, 3)[0] is None and not shown(vstate(), 3).get('suggestion'), f'merged={merged} {suggestion_of(M, 3)} {sug_cols(M, 3)}')
+        ctl('undospeaker', M); wait_until(lambda: row(M, 1) is not None, timeout=5)
+    # 3. 別的會議語言：中文寫的原因，會議改成英文後撤下照樣清建議欄；同名的聲紋建議（原因不同、時間空）保留
+    reset(M, 3)
+    s2, s3 = two_declined(M)
+    if check('前置（指紋補 3）：Ann、Cat 是 declined 的建議', s2 and s3, f'{s2} {s3}'):
+        for i in (2, 3):
+            write_db('UPDATE ma_retranscribe_suggestion SET speaker_hash = NULL, fingerprint = ? WHERE meeting_id = ? AND speaker_idx = ?', (fingerprint_now(M), M, i))
+        write_db("UPDATE speakers SET suggestion_reason = '聲音像 Cat（82%）' WHERE meeting_id = ? AND idx = 3", (M,))   # 後來的聲紋建議
+        ctl('select', M); settle(0.5)
+        ctl('language', M, 'en' if lang0 != 'en' else 'ja')
+        wait_until(lambda: q('SELECT language FROM meetings WHERE id = ?', (M,))[0][0] != lang0, timeout=5)
+        write_db('UPDATE speakers SET embedding = ? WHERE meeting_id = ? AND idx = 1', (emb(unit(208)), M))
+        reload_detail(M)
+        st = vstate()
+        check('指紋補 3：會議語言換了 → 原本語言寫的 Ann 建議欄照樣清；Cat 換成同名的聲紋建議 → 建議欄保留、附表那一筆撤下',
+              suggestion_of(M, 2) is None and sug_cols(M, 2)[0] is None and suggestion_of(M, 3) is None
+              and sug_cols(M, 3)[:2] == ('Cat', '聲音像 Cat（82%）') and shown(st, 3).get('suggestion', {}).get('name') == 'Cat',
+              f'{sug_cols(M, 2)} {sug_cols(M, 3)} {shown(st, 3).get("suggestion")}')
+        ctl('select', M); settle(0.5)
+        ctl('language', M, lang0)
+        wait_until(lambda: q('SELECT language FROM meetings WHERE id = ?', (M,))[0][0] == lang0, timeout=5)
+    # 4. 載入時序：轉錄完還沒打開這場（noselect）就換了指紋 → 第一次打開時撤下，從來沒顯示過
+    reset(M, 3)
+    O = other_meeting(M)
+    win(M, 2, 'Ann', 0)
+    win(M, 3, 'Cat', 0)
+    ctl('select', O); settle(0.5)
+    retranscribe(M, {'vectors': {'1': unit((M * 10 + 1) % DIM), '2': unit(202), '3': unit(203)}, 'noselect': True})
+    s3 = suggestion_of(M, 3)
+    if check('前置（指紋補 4）：建議存好、這場還沒打開', s3 and vstate().get('meeting') == O, f'{s3} {vstate().get("meeting")}'):
+        write_db('UPDATE ma_retranscribe_suggestion SET speaker_hash = NULL WHERE meeting_id = ? AND speaker_idx = 3', (M,))
+        write_db('UPDATE speakers SET embedding = ? WHERE meeting_id = ? AND idx = 1', (emb(unit(209)), M))
+        ctl('select', M); settle(0.8)
+        check('指紋補 4：第一次打開這場 → Cat 的建議、建議欄撤下、畫面上沒有', suggestion_of(M, 3) is None and sug_cols(M, 3)[0] is None
+              and vstate().get('meeting') == M and not shown(vstate(), 3).get('suggestion'), f'{suggestion_of(M, 3)} {sug_cols(M, 3)}')
+    invariant('指紋改變（補）')
+
+
+GUARD_VARIANTS = ('valid', 'withdrawn', 'voice-changed', 'declined-replaced', 'declined-then-learnable')
+
+
+def case_guard_matrix(M, entries=('apply', 'applyall', 'reviewyes'), variants=GUARD_VARIANTS, extra=True):
+    """F12.15 建議經過防呆（案例 5，REV5-F16spec）：五種情況 × 三個入口。Zoe 的新聲音像 Ben（0.95）→ 擋下 → 等待期間的變化 → 仍要存"""
+    kb = (M * 10 + 1) % DIM
+    runs = [(e, v) for e in entries for v in variants] + ([('apply', 'voiceprint-source')] if extra else [])
+    for entry, variant in runs:
+        reset(M, 3)
+        win(M, 1, 'Ben', 1)
+        declined = variant == 'declined-then-learnable'
+        win(M, 2, 'Zoe', 0 if declined else 1)
+        retranscribe(M, {'vectors': {'1': unit(kb), '2': mix(kb, 233), '3': unit(230)}})
+        s2 = suggestion_of(M, 2)
+        tag = f'{entry}、{variant}'
+        if not check(f'前置（防呆矩陣 {tag}）：Zoe 的建議、declined {int(declined)}', s2 and s2[0] == 'Zoe' and s2[2] == int(declined), str(s2)):
+            continue
+        if variant == 'voiceprint-source':   # 原本是聲紋自動帶入的說話者（name_source voiceprint）
+            write_db("UPDATE speakers SET name = 'Ben', name_source = 'voiceprint', person_id = ? WHERE meeting_id = ? AND idx = 2", (person('Ben'), M))
+            reload_detail(M)
+        flag0 = row(M, 2)[3]
+        if entry == 'apply':
+            ctl('mavoice', 'apply', M, 2)
+        elif entry == 'applyall':
+            ctl('mavoice', 'applyall', M)
+        else:
+            ctl('malearn', 'reviewyes', M, '2')
+        held = wait_until(lambda: any(g['idx'] == 2 and g['meetingId'] == M for g in vstate().get('guard', [])), timeout=5)
+        if not check(f'防呆矩陣（{tag}）：擋下、名字沒改', held and row(M, 2)[0] != 'Zoe', str(row(M, 2))):
+            ctl('mavoice', 'choose', 'cancel')
+            continue
+        n = 1
+        if variant == 'withdrawn':
+            n = write_db_count('DELETE FROM ma_retranscribe_suggestion WHERE meeting_id = ? AND speaker_idx = 2', (M,))
+        elif variant == 'voice-changed':   # 等待期間外部重建換了聲音
+            n = write_db_count('UPDATE speakers SET embedding = ? WHERE meeting_id = ? AND idx = 2', (emb(unit(234)), M))
+        elif variant == 'declined-replaced':   # 等待期間重新轉錄：同編號同名、declined 的 B 取代 A
+            n = write_db_count("UPDATE ma_retranscribe_suggestion SET declined = 1, sid = 'B-' || sid WHERE meeting_id = ? AND speaker_idx = 2", (M,))
+        elif variant == 'declined-then-learnable':   # 原本 declined，之後換成可學的列
+            n = write_db_count("UPDATE ma_retranscribe_suggestion SET declined = 0, sid = 'L-' || sid WHERE meeting_id = ? AND speaker_idx = 2", (M,))
+        before, src = max_print_id(), sources()
+        ctl('mavoice', 'choose', 'keep')
+        done = applied(M, 2, 'Zoe')
+        r = row(M, 2)
+        p = prints(M, 2)
+        if variant in ('valid', 'voiceprint-source'):
+            ok = done and r[3] == 1 and len(p) == 1 and p[0] > before and source_of(p[0]) == 'suggestion' \
+                and q('SELECT warned FROM ma_voiceprint_source WHERE voiceprint_id = ?', (p[0],))[0][0] == 1
+            what = '學（來源 suggestion、記「提醒過」）'
+        else:
+            want_flag = 0 if declined else flag0
+            ok = n == 1 and done and r[3] == want_flag and max_print_id() == before and sources() == src and not p
+            what = f'不學、旗標 {want_flag}、沒有新 id'
+        check(f'防呆矩陣（{tag}）：仍要存 → 名字套上、{what}', ok, f'改 {n} done={done} {r} {p}')
+    invariant('防呆矩陣')
+
+
+case_guard_matrix.trial = lambda M: case_guard_matrix(M, entries=('applyall',), extra=False)
+
+
+def case_rename_window(M):
+    """改名視窗（案例 1；看得到的勾選狀態留給場次 9）：取消後再開記新的顯示值；換場、換人之後的舊視窗不當成明確的選擇"""
+    reset(M, 3)
+    win(M, 1, 'Amy', 1)
+    ctl('malearn', 'open', M, 1)       # 這次顯示 1
+    ctl('malearn', 'cancel', M, 1)
+    ctl('meetingvoice', row(M, 1)[2], M, 'off')
+    wait_until(lambda: row(M, 1)[3] == 0, timeout=5)
+    reload_detail(M)
+    ctl('malearn', 'open', M, 1)       # 再開：顯示 0
+    before = max_print_id()
+    ctl('malearn', 'submit', M, 1, 'Amy', 1)   # 從 0 勾成 1：明確打開
+    learned = wait_until(lambda: row(M, 1)[3] == 1 and prints(M, 1), timeout=5)
+    p = prints(M, 1)
+    check('改名視窗：取消後資料庫改成 0、再開（顯示 0）勾上 → 明確打開、學到新 id', learned and p and p[0] > before and source_of(p[0]) == 'manual',
+          f'{row(M, 1)} {p}')
+    # 換場：在 M 的說話者 1 打開（顯示 1），換到 N 的說話者 1 送出「不學」→ 不是這一場的視窗，不當成明確關掉
+    N = other_meeting(M)
+    reset(N, 2)
+    win(N, 1, 'Wil', 1)
+    ctl('malearn', 'open', M, 1)
+    ctl('malearn', 'submitas', M, 1, N, 1, 'Wil', 0)
+    settle(1)
+    check('改名視窗：換場後的舊視窗送出 0 → 不當成明確關掉（Wil 仍 1、樣本還在）', row(N, 1)[0] == 'Wil' and row(N, 1)[3] == 1 and prints(N, 1),
+          f'{row(N, 1)} {prints(N, 1)}')
+    ctl('malearn', 'open', N, 1)
+    ctl('malearn', 'submitas', N, 1, N, 1, 'Wil', 0)
+    off = wait_until(lambda: row(N, 1)[3] == 0, timeout=5)
+    check('改名視窗：同一場、同一位的視窗送出 0 → 明確關掉（對照）', off and not prints(N, 1), str(row(N, 1)))
+    # 換人：在 M 的說話者 1 打開，送到說話者 2 → 不當成明確的選擇
+    win(M, 2, 'Bob', 1)
+    ctl('malearn', 'open', M, 1)
+    ctl('malearn', 'submitas', M, 1, M, 2, 'Bob', 0)
+    settle(1)
+    check('改名視窗：別位的視窗送出 0 → 不當成明確關掉（Bob 仍 1）', row(M, 2)[0] == 'Bob' and row(M, 2)[3] == 1 and prints(M, 2), str(row(M, 2)))
+    ctl('malearn', 'resetflags', N); settle()
+    invariant('改名視窗')
+
+
+def guard_snapshot(M):
+    return (q('SELECT idx, name, name_source, person_id, learn_voice, suggested_name, embedding FROM speakers WHERE meeting_id = ? ORDER BY idx', (M,)),
+            q('SELECT id, person_id, meeting_id, speaker_idx FROM voiceprints ORDER BY id'), sources(),
+            q('SELECT * FROM ma_retranscribe_pending WHERE meeting_id = ?', (M,)), q('SELECT * FROM ma_voice_rebuild WHERE meeting_id = ?', (M,)),
+            q('SELECT * FROM speaker_undo WHERE meeting_id = ? ORDER BY rowid', (M,)), q('SELECT * FROM ma_speaker_undo_extra WHERE meeting_id = ?', (M,)),
+            q('SELECT id, name FROM people ORDER BY id'), q('SELECT * FROM ma_retranscribe_suggestion WHERE meeting_id = ?', (M,)))
+
+
+def case_guard_cancel(M):
+    """防呆的取消（案例 1）：擋下後按取消 → 說話者、聲紋、來源、F12.15 pending、標記佇列、復原（含附表）、人物、建議逐筆不變"""
+    reset(M, 3)
+    win(M, 1, 'Amy', 1)
+    setvoice(M, 3, unit(200)); win(M, 3, 'Ben', 1)
+    v = {i: unit((M * 10 + i) % DIM) for i in (1, 2)}
+    a = run_retranscribe(M, {'vectors': {'1': v[1], '2': v[2]}, 'skipComplete': True}, 'guard-cancel')   # 留下 pending、標記佇列
+    seg = q("SELECT id FROM segments WHERE meeting_id = ? AND kind = 'final' AND speaker IS NOT NULL ORDER BY seq DESC LIMIT 1", (M,))
+    if seg:   # 復原紀錄（「這句是誰說的」→ 新的說話者）：留下 speaker_undo 和附表；最後復原回去
+        ctl('reassign', M, 'new', seg[0][0])
+        wait_until(lambda: q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (M,)), timeout=5)
+    write_db('UPDATE speakers SET embedding = ?, speech_seconds = 30 WHERE meeting_id = ? AND idx = 2', (emb(v[1]), M))   # 說話者 2 的聲音跟 Amy 一樣
+    if not check('前置（防呆取消）：有 pending、復原紀錄', a.get('saved') and pending_row(M) and q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (M,)),
+                 f'{a} {pending_row(M)}'):
+        return
+    for label, start in (('名字選單', lambda: ctl('mavoice', 'rename', M, 2, 'Ben')),
+                         ('改名視窗勾上', lambda: (ctl('malearn', 'open', M, 2), ctl('malearn', 'submit', M, 2, 'Ben', 1)))):
+        snap = guard_snapshot(M)
+        start()
+        held = wait_until(lambda: any(g['idx'] == 2 and g['meetingId'] == M for g in vstate().get('guard', [])), timeout=5)
+        ctl('mavoice', 'choose', 'cancel')
+        cleared = wait_until(lambda: not vstate().get('guard'), timeout=5)
+        settle(0.5)
+        after = guard_snapshot(M)
+        diff = [i for i, (x, y) in enumerate(zip(snap, after)) if x != y]
+        check(f'防呆取消（{label}）：擋下 → 取消 → 防呆清單清空，說話者、聲紋、來源、pending、標記佇列、復原、人物、建議逐筆不變',
+              held and cleared and not diff, f'held={held} cleared={cleared} 不同的表 {diff}')
+    ctl('mavoice', 'retranscribe-retry', M); settle()
+    if seg:
+        _ctl_real('undospeaker', M); settle(1)   # 「這句是誰說的」復原回去（失效對照時也要做，不留新的說話者給後面的案例）
+    cleanup_meeting(M)
+    invariant('防呆取消')
+
+
+POST = [   # (案例, 讓它沒作用的指令, 標籤, 一定要 FAIL 的斷言名稱片段)；case.trial 是失效對照跑的縮小版
+    (case_merge_matrix, [('mergespeaker',)], 'mergespeaker（合併矩陣）', ['合併矩陣：']),
+    (case_quality_bounds, [('malearn', 'submit')], 'malearn submit（品質與 id）', ['品質：整個資料庫第一份', '品質：8 秒', '品質：7.9 秒']),
+    (case_meeting_merge_more, [('editmeeting',)], 'editmeeting merge（補）', ['合併兩場（補）：']),
+    (case_restore_old_callback, [('restoreedit',)], 'restoreedit（還原後的 pending）', ['還原後：pending 放回']),
+    (case_restore_old_callback, [('mavoice', 'complete')], 'mavoice complete（A 的回呼）', ['還原前開始的 A 的回呼']),
+    (case_no_voice_more, [('mavoice', 'apply'), ('mavoice', 'applyall'), ('malearn', 'reviewyes')], '套用入口（沒有聲音補）', ['沒有聲音補（']),
+    (case_fingerprint_more, [('select',), ('mergespeaker',)], 'select／mergespeaker（指紋補）', ['指紋補 1', '指紋補 2', '指紋補 4']),
+    (case_guard_matrix, [('mavoice', 'choose')], 'mavoice choose（防呆矩陣）', ['防呆矩陣（applyall']),
+    (case_rename_window, [('malearn', 'open')], 'malearn open（改名視窗）', ['取消後資料庫改成 0、再開']),
+    (case_guard_cancel, [('mavoice', 'choose')], 'mavoice choose cancel（防呆取消）', ['防呆取消（']),
+]
+case_merge_matrix.trial = lambda M: case_merge_matrix(M, srcs=('manual', 'tag', 'default'), globs=('on',), flags=(1,))
+case_no_voice_more.trial = lambda M: case_no_voice_more(M, variants=NO_VOICE[:1])
+
+
+# ---------- 啟動：清舊列失敗、上游第二次當掉（check.sh：restart2-seed → 帶 -maDebugFailResume YES 重開 → restart2-check
+# → 不帶重開 → restart2-control：同一組斷言在沒有注入時一定 FAIL） ----------
+
+def restart2_seed(M):
+    """重建已提交、還沒完成；這場有一筆執行中、已經當過一次的轉錄工作（crashes 1），操作紀錄的回執是它"""
+    reset(M, 3)
+    win(M, 1, 'Amy', 1)
+    if not check('重啟 2 前：說話者 3 加標記 Tia', add_tag(M, 3, 'Tia')):
+        return
+    v = {i: unit((M * 10 + i) % DIM) for i in (1, 2, 3)}
+    rep = run_retranscribe(M, {'map': {'1': 2, '2': 1}, 'vectors': {'1': v[2], '2': v[1], '3': v[3]}, 'seconds': {'3': 60},
+                               'skipComplete': True}, 'restart2')
+    write_db("INSERT INTO jobs (meeting_id, kind, status, created_at, started_at, crashes) VALUES (?, 'transcribe', 'running', ?, ?, 1)",
+             (M, '2026-12-03T00:00:00Z', '2026-12-03T00:00:01Z'))
+    job = q("SELECT id, started_at FROM jobs WHERE meeting_id = ? AND status = 'running' ORDER BY id DESC LIMIT 1", (M,))[0]
+    write_db('UPDATE ma_voice_rebuild SET job_id = ?, job_started = ? WHERE meeting_id = ?', (job[0], job[1], M))
+    r = rebuild_row(M)
+    state = {'meeting': M, 'before': max_print_id(), 'job': job[0], 'jobStarted': job[1], 'rebuild': r[0] if r else None}
+    (OUT / 'restart2-state.json').write_text(json.dumps(state))
+    check('重啟 2 前：重建已提交、沒走完成；標記候選有 Tia、操作紀錄的回執是那筆執行中（當過一次）的工作；F12.15 pending 在',
+          rep.get('saved') is True and rep.get('completed') is False and r is not None and r[1] == job[0] and 'Tia' in (r[2] or '')
+          and pending_row(M) is not None, f'{rep} {r} {job}')
+
+
+def restart2_check(control=False):
+    state = json.loads((OUT / 'restart2-state.json').read_text())
+    M, job = state['meeting'], state['job']
+    label = '重開 2（沒有注入的對照）' if control else '重開 2（清舊列失敗）'
+    wait_until(lambda: pending_row(M) is None, timeout=20)
+    st = q('SELECT status, crashes FROM jobs WHERE id = ?', (job,))
+    check(f'{label}：上游第二次當掉 → 工作標失敗（crashes 2）、沒有重排', st and st[0][0] == 'failed' and st[0][1] == 2, str(st))
+    r = rebuild_row(M)
+    check(f'{label}：清舊列失敗 → 操作紀錄還在（注入真的發生）', r is not None and r[0] == state['rebuild'], str(r))
+    ctl('mavoice', 'complete', M, job); settle(1)   # 舊工作的回執（重開後的程序沒有它的嘗試代號）
+    tia = q("SELECT idx FROM speakers WHERE meeting_id = ? AND name = 'Tia'", (M,))
+    tag_new = [s for s in sources() if s[1] == 'tag' and s[0] > state['before']]
+    check(f'{label}：留下的列、舊工作的回呼都不授權學習（Tia 沒有樣本、沒有新的 tag 來源）', tia and not prints(M, tia[0][0]) and not tag_new,
+          f'{tia} {tag_new}')
+    amy = q("SELECT idx FROM speakers WHERE meeting_id = ? AND name = 'Amy'", (M,))
+    amy_new = [s for s in sources() if s[1] == 'retranscribe' and s[0] > state['before']]
+    check(f'{label}：F12.15 照樣由復原入口處理（pending 消耗、Amy 重學）', pending_row(M) is None and amy and amy_new, f'{amy} {amy_new}')
+    invariant(label)
+
+
+def restart2_control():
+    """第三次啟動（沒有 -maDebugFailResume）：同一組斷言，「操作紀錄還在」一定 FAIL（列被清掉）"""
+    start = len(results)
+    restart2_check(control=True)
+    trial = results[start:]
+    del results[start:]
+    fails = [r['check'] for r in trial if not r['ok']]
+    print(f'  （失效對照 清舊列沒有失敗：{len(trial)} 項，失敗 {fails}）', flush=True)
+    check('失效對照：沒有注入清舊列失敗時，「操作紀錄還在」一定 FAIL', any('操作紀錄還在' in f for f in fails), '、'.join(fails))
+    check('對照：沒有注入時這次啟動把留下的列清掉', rebuild_row(json.loads((OUT / 'restart2-state.json').read_text())['meeting']) is None)
+
+
+# ---------- MCP 唯讀（案例：舊庫回覆需升級、已升級庫前後讀回；不開 app，用測試 bundle id 的 Shiyin --mcp） ----------
+
+def mcp_call(home, calls):
+    lines = [{'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}}]
+    lines += [{'jsonrpc': '2.0', 'id': i + 1, 'method': 'tools/call', 'params': {'name': n, 'arguments': a}} for i, (n, a) in enumerate(calls)]
+    env = {'HOME': str(Path.home()), 'PATH': '/usr/bin:/bin', 'SHIYIN_HOME': str(home)}
+    run = subprocess.run([str(args.exe), '--mcp', '-mcpEnabled', 'YES'], input='\n'.join(json.dumps(x) for x in lines) + '\n',
+                         capture_output=True, text=True, env=env, timeout=60)
+    out = {}
+    for line in run.stdout.splitlines():
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        out[m.get('id')] = m
+    return [out.get(i + 1, {}).get('result', {}) for i in range(len(calls))]
+
+
+def db_dump(path):
+    con = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    try:
+        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+        # 有的表沒有 rowid（WITHOUT ROWID、FTS）：整張讀出來再排序比對
+        return {t: sorted(con.execute(f'SELECT * FROM "{t}"').fetchall(), key=repr) for t in tables if t != 'sqlite_stat1'}
+    finally:
+        con.close()
+
+
+def mcp_phase():
+    if not check('MCP：有測試版的執行檔', args.exe and args.exe.exists(), str(args.exe)):
+        return
+    old_home, new_home = OUT / 'mcp-old', OUT / 'mcp-new'
+    # 已升級庫：app 結束後備份這次的資料庫（含 F16 的表和資料）
+    new_home.mkdir(exist_ok=True)
+    src, dst = sqlite3.connect(f'file:{DB}?mode=ro', uri=True), sqlite3.connect(new_home / 'shiyin.sqlite')
+    try:
+        src.backup(dst)
+    finally:
+        src.close(); dst.close()
+    for home, label in ((old_home, '舊庫（F16 之前，r81-downgrade 存的）'), (new_home, '已升級庫')):
+        path = home / 'shiyin.sqlite'
+        if not check(f'MCP 前置：{label}在', path.exists(), str(path)):
+            continue
+        before = db_dump(path)
+        res = mcp_call(home, [('list_meetings', {}), ('get_transcript', {'meeting_id': 1}), ('search_meetings', {'query': 'a'})])
+        after = db_dump(path)
+        texts = [r.get('content', [{}])[0].get('text', '') for r in res]
+        if home == old_home:
+            ok = all(r.get('isError') is True and 'needs a one-time upgrade' in t for r, t in zip(res, texts))
+            ok = ok and 'ma_voice_learn_v1' not in {x[0] for x in after.get('grdb_migrations', [])} and 'ma_voice_rebuild' not in after
+            check(f'MCP：{label} → 三個工具都回「需要升級」，沒有跑 migration（沒有 ma_voice_learn_v1、沒有 F16 的表）', ok, str(texts)[:300])
+        else:
+            ok = res and all(r.get('isError') is False for r in res) and 'meeting' in texts[0]
+            check(f'MCP：{label} → 讀得到會議（list、逐字稿、搜尋都不是錯誤）', ok, str(texts)[:300])
+        changed = sorted(t for t in set(before) | set(after) if before.get(t) != after.get(t))
+        check(f'MCP：{label}讀完前後每張表逐列相同（含 F16 的表、grdb_migrations）', not changed and before, f'不同 {changed}')
 
 
 # ---------- 舊資料＋R81 端到端（REV2-F16impl「舊資料與 R81」） ----------
@@ -1009,6 +1657,13 @@ def r81_downgrade():
         con.commit()
     finally:
         con.close()
+    mcp_old = OUT / 'mcp-old'   # MCP 唯讀用：F16 之前的舊庫（含資料）存一份
+    mcp_old.mkdir(exist_ok=True)
+    src, dst = sqlite3.connect(DB), sqlite3.connect(mcp_old / 'shiyin.sqlite')
+    try:
+        src.backup(dst)
+    finally:
+        src.close(); dst.close()
     got, want = schema(DB), schema(legacy)
     check('R81：退回後的結構跟 migrator 跑到 ma_retranscribe_v2 的舊庫相同（表、索引、欄、migration）', got == want,
           f'多 {sorted(got[0] - want[0])} 少 {sorted(want[0] - got[0])} 欄不同 {[n for n in want[1] if got[1].get(n) != want[1][n]]} '
@@ -1053,7 +1708,8 @@ def r81_check():
 
 
 def main():
-    phase = {'r81-seed': r81_seed, 'r81-downgrade': r81_downgrade, 'r81-check': r81_check}.get(args.phase)
+    phase = {'r81-seed': r81_seed, 'r81-downgrade': r81_downgrade, 'r81-check': r81_check, 'mcp': mcp_phase,
+             'restart2-check': restart2_check, 'restart2-control': restart2_control}.get(args.phase)
     if phase:
         phase()
         return
@@ -1074,16 +1730,19 @@ def main():
     if args.phase == 'restart-seed':
         restart_seed(M)
         return
+    if args.phase == 'restart2-seed':
+        restart2_seed(M)
+        return
     for case in (case_rename, case_guard, case_merge, case_undo, case_people_and_delete, case_global_off_rename,
                  case_retranscribe_declined, case_tag_rebuild, case_tickets, case_receipt, case_pools, case_rediarize,
-                 *[c for c, _, _ in MUST]):
+                 *[c for c, _, _, _ in MUST], *dict.fromkeys(c for c, _, _, _ in POST)):
         try:
             case(M)
         except Exception as e:  # noqa: BLE001
             check(f'{case.__name__} 跑完', False, repr(e))
-    for case, skip, label in MUST:   # 失效對照：關鍵動作沒作用時一定 FAIL（REV4-F16impl）
+    for case, skip, label, expect in MUST + POST:   # 失效對照：關鍵動作沒作用時指定的斷言一定 FAIL（REV4、REV5-F16impl）
         try:
-            must_fail(case, M, skip, label)
+            must_fail(getattr(case, 'trial', case), M, skip, label, expect)
         except Exception as e:  # noqa: BLE001
             check(f'失效對照 {label} 跑完', False, repr(e))
     try:

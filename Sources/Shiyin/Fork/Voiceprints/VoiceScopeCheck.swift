@@ -216,12 +216,12 @@ enum ForkVoiceScopeCheck {
         let r3 = try row()
         result["sameAttemptClaimedOnce"] = latest != nil && claimedOnce && r3 != nil
         // 4. 同一個執行緒、同一個 job id、同一秒，兩次都提交，先送 A 再送 B（REV4-F16impl P2-1，正式的完成入口、不帶代號）
-        func rebuildHere(job: Int64, started: String, _ kind: Kind, jobs: [(Int64, String)]? = nil) throws {
+        func rebuildHere(job: Int64, started: String, _ kind: Kind, jobs: [(Int64, String)]? = nil, kinds: [Int64: String] = [:]) throws {
             try app.pool.write { db in
                 try db.execute(sql: "DELETE FROM jobs")
                 for (id, status) in jobs ?? [(job, "running")] {
-                    try db.execute(sql: "INSERT INTO jobs (id, meeting_id, kind, status, created_at, started_at) VALUES (?, ?, 'rediarize', ?, 'x', ?)",
-                                   arguments: [id, m, status, started])
+                    try db.execute(sql: "INSERT INTO jobs (id, meeting_id, kind, status, created_at, started_at) VALUES (?, ?, ?, ?, 'x', ?)",
+                                   arguments: [id, m, kinds[id] ?? "rediarize", status, started])
                 }
             }
             do {
@@ -293,6 +293,42 @@ enum ForkVoiceScopeCheck {
         let r8 = try row()
         result["firstTranscriptionClaims"] = (firstRow ?? "").contains("Tia") && r8 == nil
         try app.pool.write { db in try db.execute(sql: "DELETE FROM speaker_tags WHERE meeting_id = ?", arguments: [m]) }
+        // 9. 排隊的其他種類、取消時點（fork design §F16.9 合併後補）：只有轉錄、重新辨識的那一筆 running 工作算回執
+        func noReceipt(_ jobs: [(Int64, String)], kinds: [Int64: String]) throws -> Bool {
+            try rebuildHere(job: jobs[0].0, started: same, .ok, jobs: jobs, kinds: kinds)
+            let r = try row(), s = try snap()
+            for (id, _) in jobs { ForkVoiceRebuild.complete(app, m, receipt: .init(id: id, started: same)) }
+            let after = try snap()
+            let ok = r != nil && r?.job == nil && after == s   // 操作紀錄沒有回執，誰的回呼都認不到
+            try app.pool.write { db in try db.execute(sql: "DELETE FROM ma_voice_rebuild") }
+            return ok
+        }
+        //   9a. 同一場 running 的是別種工作（壓縮）
+        result["otherKindNotReceipt"] = try noReceipt([(30, "running")], kinds: [30: "compress"])
+        //   9b. 同一場同時有 running 的轉錄和重新辨識（不止一筆，不知道是哪一筆）
+        result["twoRunningNotReceipt"] = try noReceipt([(31, "running"), (32, "running")], kinds: [31: "transcribe", 32: "rediarize"])
+        //   9c. 已取消、已失敗的工作
+        result["cancelledJobNotReceipt"] = try noReceipt([(33, "cancelled")], kinds: [33: "transcribe"])
+        result["failedJobNotReceipt"] = try noReceipt([(34, "failed")], kinds: [34: "rediarize"])
+        //   9d. A 提交後被取消、沒送回呼；B（新的 job id）提交 → A 遲到的回呼不動 B 的列，B 自己的回呼認領
+        try rebuildHere(job: 35, started: same, .ok)
+        try rebuildHere(job: 36, started: same, .ok, jobs: [(35, "cancelled"), (36, "running")])
+        let r9d = try row(), s9d = try snap()
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 35, started: same))
+        let s9d2 = try snap()
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 36, started: same))
+        let r9d3 = try row()
+        result["cancelledAfterCommitLeavesNext"] = r9d?.job == 36 && s9d2 == s9d && r9d3 == nil
+        //   9e. C 提交、還沒送回呼，同一個 job 又開始一次而在寫操作紀錄之後回滾（交易裡被取消）→ C 的列、pending 原樣；
+        //       C 的回呼認不到（新的一次開始時就作廢，§F16.3），列留給啟動清掉
+        try rebuildHere(job: 37, started: same, .ok)
+        let s9e = try snap()
+        try rebuildHere(job: 37, started: same, .rollbackAfterOp)
+        let s9e2 = try snap()
+        ForkVoiceRebuild.complete(app, m, receipt: .init(id: 37, started: same))
+        let s9e3 = try snap()
+        result["rollbackAfterOpLeavesCommitted"] = s9e.row.count == 1 && s9e2 == s9e && s9e3 == s9e
+        try app.pool.write { db in try db.execute(sql: "DELETE FROM ma_voice_rebuild"); try db.execute(sql: "DELETE FROM jobs") }
         if let e = errors.first { throw e }
         return result
     }
