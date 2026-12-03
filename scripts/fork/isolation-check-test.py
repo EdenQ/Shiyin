@@ -214,6 +214,46 @@ CASES = [
 ]
 
 
+# ---------- F16 的靜態檢查（fork design §F16.7）：不經過 git，直接呼叫 check_voice_writes ----------
+VOICE_CASES = [
+    # (名稱, 檔, 內容, 預期抓到幾個)
+    ('voice-call', 'Sources/Shiyin/Store/AppModel.swift', 'func f() { try db.learnVoiceprint(id, idx: 1, name: "A") }', 1),
+    ('voice-multiline', 'Sources/Shiyin/Store/AppModel.swift', 'func f() { try db\n    .learnVoiceprint(id, idx: 1, name: "A") }', 1),
+    ('voice-method-ref', 'Sources/Shiyin/Store/AppModel.swift', 'func f() { let g = db.learnVoiceprint }', 1),
+    ('voice-store', 'Sources/Shiyin/Fork/X.swift', 'func f() { try AppDatabase.forkStoreVoiceprint(db, meetingId: 1, idx: 1, personId: 1) }', 1),
+    ('voice-sql-lower', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "insert into voiceprints (a) values (1)") }', 1),
+    ('voice-sql-quoted', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "INSERT OR REPLACE INTO \\"voiceprints\\" (a) VALUES (1)") }', 1),
+    ('voice-sql-schema', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: """\n REPLACE INTO "main"."voiceprints" (a) VALUES (1)\n """) }', 1),
+    ('voice-sql-bracket', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "INSERT INTO [voiceprints] (a) VALUES (1)") }', 1),
+    ('voice-sql-inline-comment', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "INSERT /* 新樣本 */ INTO voiceprints (a) VALUES (1)") }', 1),
+    ('voice-sql-line-comment', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: """\n INSERT -- 新樣本\n INTO voiceprints (a) VALUES (1)\n """) }', 1),
+    ('voice-ok-comment', 'Sources/Shiyin/Fork/X.swift', '// db.learnVoiceprint(…)\nfunc f() { /* storeVoiceprint */ }', 0),
+    ('voice-ok-string', 'Sources/Shiyin/Fork/X.swift', 'func f() { let s = "learnVoiceprint" }', 0),
+    ('voice-ok-other-table', 'Sources/Shiyin/Fork/X.swift', 'func f() { try db.execute(sql: "INSERT INTO voiceprints_backup (a) VALUES (1); INSERT INTO ma_voiceprint_source (a) VALUES (1); INSERT INTO \\"main\\".\\"voiceprints_old\\" (a) VALUES (1)") }', 0),
+    ('voice-ok-allowed', 'Sources/Shiyin/Fork/Voiceprints/LearnGate.swift', 'enum E { static func store() { try AppDatabase.forkStoreVoiceprint(db, meetingId: 1, idx: 1, personId: 1) } }', 0),
+    ('voice-wrong-func', 'Sources/Shiyin/Fork/Voiceprints/LearnGate.swift', 'enum E { static func other() { try AppDatabase.forkStoreVoiceprint(db, meetingId: 1, idx: 1, personId: 1) } }', 1),
+]
+
+
+def voice_cases(root):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('isolation_check', CHECK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    failures = 0
+    for name, rel, text, expected in VOICE_CASES:
+        d = os.path.join(root, 'voice-' + name)
+        write(d, rel, text.replace('\\n', '\n'))
+        got = mod.check_voice_writes([rel], root=d)
+        ok = len(got) == expected
+        failures += not ok
+        print(f'{"ok  " if ok else "FAIL"} {name:<22} 抓到 {len(got)}（預期 {expected}）')
+        if VERBOSE or not ok:
+            for line in got:
+                print('       ' + line)
+    return failures
+
+
 def main():
     failures = 0
     with tempfile.TemporaryDirectory(prefix='isolation-check-test-') as root:
@@ -241,7 +281,8 @@ def main():
                 problems = [l for l in out.splitlines() if l.startswith('  - ')]
                 for line in problems or out.splitlines()[-3:]:
                     print('       ' + line)
-    total = len(CASES) + len(DEBUG_CASES)
+        failures += voice_cases(root)
+    total = len(CASES) + len(DEBUG_CASES) + len(VOICE_CASES)
     print(f'\n{total - failures}/{total} 通過')
     sys.exit(1 if failures else 0)
 

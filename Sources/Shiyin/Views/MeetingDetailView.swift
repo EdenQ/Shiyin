@@ -71,6 +71,7 @@ struct MeetingHeader: View {
     @State private var speakerName = ""
     /// 要不要用這段聲音認他（R130.1）
     @State private var speakerLearn = true
+    @State private var forkOpened: ForkVoiceLearn.Opened?   // MA-FORK(F16)：這次打開時顯示的勾選（fork design §F16.1）
 
     var body: some View {
         let meeting = detail.meeting
@@ -221,7 +222,7 @@ struct MeetingHeader: View {
 
     private func startRenaming(_ idx: Int) {
         speakerName = detail.speakers[idx] ?? ""
-        speakerLearn = detail.speakerVoice[idx]?.learn ?? true
+        speakerLearn = ForkVoiceLearn.open(&forkOpened, detail, idx)   // MA-FORK(F16)
         renamingSpeaker = idx
     }
 
@@ -232,7 +233,7 @@ struct MeetingHeader: View {
         let learn = voice?.learnable == true ? speakerLearn : nil
         // 名字沒改、只改了「用這段聲音認得他」也要存（R130.2）
         guard !name.isEmpty, name != detail.speakers[idx] || (learn != nil && learn != voice?.learn) else { return }
-        model.renameSpeaker(idx, to: name, learnVoice: learn)
+        ForkVoiceLearn.rename(model, idx, to: name, learnVoice: learn, opened: forkOpened)   // MA-FORK(F16)
     }
 
     /// 「會議設定」：範本、會議語言、大約幾個人放在一起（design §59、R84.2）；文件選單照舊

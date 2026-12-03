@@ -9,6 +9,8 @@ extension ForkSpeakerTags {
         /// F12：每位說話者跟認識的人比的結果（`ForkVoiceScores.annotate`，上游 `loadSpeakers` 的接點）；
         /// `MeetingDetail` 不能另外加存起來的屬性，放在既有的 fork 狀態裡（fork design §F12.2）
         var voice: [Int: ForkVoiceScores.Basis] = [:]
+        /// F16：畫面上 F12.15「重新轉錄前的名字」建議的身分（`ma_retranscribe_suggestion.sid`），套用時跟資料庫那一筆配對（fork design §F16.1）
+        var suggestionSids: [Int: String] = [:]
 
         /// 上游 `MeetingDetail.buildIndexes` 的接點：段落、標記變了重算
         mutating func rebuild(_ segments: [Segment]) {
@@ -142,8 +144,7 @@ extension AppModel {
     /// shiyinctl applytags：等於重新轉錄存檔後那幾步：標記帶入的名字回到預設、套用標記、聲紋比對（fork design §F2.5）
     func debugApplyTags(_ id: Int64) {
         perform(.detail([.speakers, .meeting])) {
-            try db.resetTaggedSpeakers(id)
-            try ForkSpeakerTags.applyTags(db, id)
+            try ForkVoiceRebuild.debugReapply(db, id)   // F16：共用安全套標（fork design §F16.3）
             if AppSettings.voiceprints { try db.matchVoiceprints(id) }
         }
     }

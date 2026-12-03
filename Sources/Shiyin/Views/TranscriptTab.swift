@@ -28,6 +28,7 @@ struct TranscriptTab: View {
     @State private var renameText = ""
     /// 改名時要不要用這段聲音認他（R130.1）
     @State private var renameLearn = true
+    @State private var forkOpened: ForkVoiceLearn.Opened?   // MA-FORK(F16)：這次打開時顯示的勾選（fork design §F16.1）
     /// 拆成兩句（design §46.2）：正在拆的那一句、游標的位置（UTF-16）、後半句的說話者（nil 是新的說話者）
     @State private var splittingId: Int64?
     @State private var splitOffset: Int?
@@ -541,7 +542,7 @@ struct TranscriptTab: View {
             if let idx = segment.speaker {
                 Button {
                     renameText = detail.speakerName(idx) ?? ""
-                    renameLearn = detail.speakerVoice[idx]?.learn ?? true
+                    renameLearn = ForkVoiceLearn.open(&forkOpened, detail, idx)   // MA-FORK(F16)
                     if let id = segment.id { renaming = (idx, id) }
                 } label: {
                     // 頭像加名字（design §58.2、R83.2）
@@ -570,7 +571,7 @@ struct TranscriptTab: View {
                                       },
                                       undoLabel: detail.speakerUndoLabel,
                                       onUndo: { renaming = nil; model.undoSpeakerEdit() }) {
-                        model.renameSpeaker(idx, to: renameText, learnVoice: detail.speakerVoice[idx]?.learnable == true ? renameLearn : nil)
+                        ForkVoiceLearn.rename(model, idx, to: renameText, learnVoice: detail.speakerVoice[idx]?.learnable == true ? renameLearn : nil, opened: forkOpened)   // MA-FORK(F16)
                         renaming = nil
                     }
                 }

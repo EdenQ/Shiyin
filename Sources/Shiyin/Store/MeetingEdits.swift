@@ -199,7 +199,7 @@ extension AppDatabase {
                     var copy = Bookmark(meetingId: id, time: t, label: bookmark.label)
                     try copy.insert(db)
                 }
-                try ForkSpeakerTags.copyForMerge(db, into: id, from: other, plan: plan)   // MA-FORK(F2)
+                try ForkSpeakerTags.copyForMerge(db, into: id, from: other, plan: plan, speakers: speakerMap)   // MA-FORK(F2)；F16 多傳說話者對應
                 for document in try MeetingDocument.filter(Column("meeting_id") == other).order(Column("id")).fetchAll(db) {
                     var copy = document
                     copy.id = nil

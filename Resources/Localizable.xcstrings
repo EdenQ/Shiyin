@@ -7875,6 +7875,23 @@
         }
       }
     },
+    "刪除這份，這場也不再學": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除这份，这场也不再学"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete and Stop Learning from This Meeting"
+          }
+        }
+      }
+    },
     "刪除這個人的重點": {
       "extractionState": "manual",
       "localizations": {
@@ -11726,6 +11743,23 @@
         }
       }
     },
+    "已刪除這份；這場的說話者已經變了，沒有改「不學」": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除这份；这场的说话者已经变了，没有改“不学”"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted this one. The speaker in that meeting has changed, so \"don't learn\" was not set."
+          }
+        }
+      }
+    },
     "已刪除這句。要復原的話，在逐字稿按右鍵選「復原」。": {
       "extractionState": "manual",
       "localizations": {
@@ -11739,6 +11773,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Line deleted. To undo, right-click in the transcript and choose Undo."
+          }
+        }
+      }
+    },
+    "已刪除，之後不再用這場的聲音認他": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除，之后不再用这场的声音认他"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted. This meeting's voice won't be used to recognize them anymore."
           }
         }
       }
@@ -27462,6 +27513,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "要开始录音吗？"
+          }
+        }
+      }
+    },
+    "記住說話者的聲音已關閉": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "记住说话者的声音已关闭"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remembering speakers' voices is turned off"
           }
         }
       }

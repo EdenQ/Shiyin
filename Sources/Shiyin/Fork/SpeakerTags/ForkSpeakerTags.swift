@@ -42,8 +42,9 @@ enum ForkSpeakerTags {
     }
 
     /// 合併：另一場的標記複製過來（那場移到垃圾桶，它自己的標記留著，還原時用得到）
-    static func copyForMerge(_ db: Database, into id: Int64, from other: Int64, plan: EditPlan) throws {
+    static func copyForMerge(_ db: Database, into id: Int64, from other: Int64, plan: EditPlan, speakers: [Int: Int]) throws {
         try ForkRetranscribe.invalidatePending(db, meetingId: id)   // F12.15：說話者合併、重新編號，pending 失效；另一場的建議不帶過來（§F12.9）
+        try ForkVoiceLearn.mergedMeeting(db, into: id, from: other, plan: plan, speakers: speakers)   // F16：任一方不學就不學（Q6）
         for tag in try SpeakerTag.filter(Column("meeting_id") == other).order(Column("id")).fetchAll(db) {
             guard let kept = plan.mapSentence(other, start: tag.start, end: tag.end) else { continue }
             var copy = SpeakerTag(meetingId: id, start: kept.start, end: kept.end, name: tag.name, kind: tag.kind, createdAt: tag.createdAt)
@@ -69,6 +70,7 @@ enum ForkSpeakerTags {
     /// 還原編輯前：照快照放回這場的標記（合併進來、搬過的都換回原本的）
     static func restore(_ db: Database, meetingId: Int64) throws {
         try ForkRetranscribe.restore(db, meetingId: meetingId)   // F12.15：建議、pending 回到編輯前（§F12.9）
+        try ForkVoiceLearn.restoredEdit(db, meetingId: meetingId)   // F16：編輯後的拒絕不被蓋掉、0 的編號清樣本（§F16.4）
         guard let json = try String.fetchOne(db, sql: "SELECT tags_json FROM ma_meeting_edit_tags WHERE meeting_id = ?", arguments: [meetingId]),
               let saved = try? JSONDecoder().decode([Saved].self, from: Data(json.utf8)) else { return }
         try db.execute(sql: "DELETE FROM speaker_tags WHERE meeting_id = ?", arguments: [meetingId])

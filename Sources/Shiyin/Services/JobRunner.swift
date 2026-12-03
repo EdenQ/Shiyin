@@ -508,7 +508,7 @@ final class JobRunner {
                                       imported: meeting.source == "import", diarized: pipeline.options.diarize && duration > 5)
         // 說話者辨識的碰撞率（design §24.3）：可能把人併在一起時，逐字稿分頁會提示
         try db.setSpeakerCheck(job.meetingId, result.diarizationQuality?.mergeRisk)
-        ForkSpeakerTags.afterTranscription(db, job.meetingId)   // MA-FORK(F2)：錄音中的標記，在聲紋比對之前套用（F2.3）
+        ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job)   // MA-FORK(F2)：錄音中的標記，在聲紋比對之前套用（F2.3）；帶這次工作的回執（F16）
         // 聲紋比對（design §21.4）：在整理之前，會議紀錄裡就會是名字
         if AppSettings.voiceprints {
             let matched = try db.matchVoiceprints(job.meetingId)
@@ -547,7 +547,7 @@ final class JobRunner {
             guard isStillRunning(job) else { return }
             let report: @Sendable (Double) -> Void = { [weak self] value in Task { @MainActor in self?.running[lane]?.progress = value } }
             let minSpeakers = meeting.minSpeakers
-            let task = Task { try await Diarizer.diarize(samples: samples, minSpeakers: minSpeakers, onProgress: report) }
+            let task = Task { try await ForkVoiceDebug.diarize(meetingId: job.meetingId, samples: samples, minSpeakers: minSpeakers, onProgress: report) }   // MA-FORK(F16)：DEBUG 注入合成分群
             running[lane]?.cancelAction = { task.cancel() }
             let output = try await task.value
             guard isStillRunning(job) else { return }
@@ -565,7 +565,7 @@ final class JobRunner {
                     voices[number] = SpeakerVoice(embedding: embedding, seconds: output.speechSeconds[raw] ?? 0, source: source)
                 }
             }
-            let old = try db.speakers(job.meetingId)
+            let old = try ForkVoiceRebuild.openInherit(db, job.meetingId)   // MA-FORK(F16)：開啟這次的繼承作用域（fork design §F16.3）
             // 使用者改過說話者的句子（design §24.2）不照新的結果，跟著原本那位說話者對應到的新說話者
             var assigned = speakers
             var inherited = Self.inheritNames(old: old, segments: segments.filter { !$0.speakerManual },
@@ -581,7 +581,7 @@ final class JobRunner {
                     if extra[o] == nil {
                         extra[o] = next
                         // 預設名稱不沿用（編號變了，用新編號的預設名稱）
-                        if let speaker = old.first(where: { $0.idx == o }), speaker.nameSource != "default", speaker.nameSource != "tag" {   // MA-FORK(F2)：標記帶入的名字不沿用（F2.10）
+                        if let speaker = old.first(where: { $0.idx == o }), speaker.nameSource != "default", speaker.nameSource != "tag", ForkVoiceRebuild.noteInherit(speaker, new: next) {   // MA-FORK(F2)：標記帶入的名字不沿用（F2.10）；F16 記下舊編號
                             inherited[next] = (speaker.name, speaker.nameSource, speaker.personId)
                         }
                         next += 1
@@ -592,14 +592,10 @@ final class JobRunner {
             try db.reassignSpeakers(job.meetingId, segmentSpeakers: zip(segments, assigned).compactMap { s, n in s.id.map { ($0, n) } },
                                     voices: voices, inherited: inherited)
             try db.setSpeakerCheck(job.meetingId, output.quality?.mergeRisk)
-            ForkSpeakerTags.afterTranscription(db, job.meetingId)   // MA-FORK(F2)：照新的說話者重新對（F2.10）
+            ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job)   // MA-FORK(F2)：照新的說話者重新對（F2.10）；帶這次工作的回執（F16）
             // 沿用使用者取的名字：用新的、比較乾淨的分群重新學聲紋（自動帶入的名字本來就不學）。
             // 使用者說過不要用這個人的聲音（R130.2）：照名字沿用那個選擇，不偷偷學回去（design §104.1）
-            let declined = Set(old.filter { !$0.learnVoice }.map { $0.name.lowercased() })
-            for (idx, item) in inherited where item.source != "voiceprint" {
-                try db.learnVoiceprint(job.meetingId, idx: idx, name: item.name, source: item.source,
-                                       learn: !declined.contains(item.name.lowercased()))
-            }
+            try ForkVoiceRebuild.relearnInherited(db, job.meetingId, inherited: inherited)   // MA-FORK(F16)：旗標以重建交易寫好的為準（fork design §F16.3）
             if AppSettings.voiceprints { try db.matchVoiceprints(job.meetingId) }
             if AppSettings.summarizerReady, try db.speakers(job.meetingId).contains(where: { $0.nameSource == "default" }) {
                 try db.enqueue(job.meetingId, kind: .nameSpeakers)
@@ -628,7 +624,7 @@ final class JobRunner {
     /// 而且 o 原本的段落分到 n 最多，n 就沿用 o 的名字、名字來源、連到的人
     nonisolated static func inheritNames(old: [SpeakerName], segments: [Segment], newSpeakers: [Int?])
         -> [Int: (name: String, source: String, personId: Int64?)] {
-        let named = Dictionary(old.filter { $0.nameSource != "default" && $0.nameSource != "tag" }.map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })   // MA-FORK(F2)
+        let named = ForkVoiceRebuild.inheritCandidates(old)   // MA-FORK(F2)：不沿用標記的名字；F16 在作用域裡記下候選
         var byNew: [Int: [Int: Double]] = [:]   // 新 → 舊 → 秒數
         var byOld: [Int: [Int: Double]] = [:]   // 舊 → 新 → 秒數
         for (segment, new) in zip(segments, newSpeakers) {
