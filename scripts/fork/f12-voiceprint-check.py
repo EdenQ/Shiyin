@@ -804,10 +804,16 @@ def nameonly_pending(meeting, lib, lib_idx, name_a, name_b, other, va, vb, label
     """對調說話者、學到一半失敗留下 pending，接著使用者把說話者 2（name_a）同名再存、選「只改名，不記住聲音」"""
     setvoice(meeting, 1, unit(va)); ctl('mavoice', 'rename', meeting, 1, name_a); settle()
     setvoice(meeting, 2, unit(vb)); ctl('mavoice', 'rename', meeting, 2, name_b); settle()
+    # 第三位 {name_a}C：取了名、重新轉錄後換成別的聲音 → payload 有非空的「對不上的名字」（unmatched），用來證明 supersede 不動它
+    name_c = f'{name_a}C'
+    write_sql("INSERT OR REPLACE INTO speakers (meeting_id, idx, name, name_source, embedding, speech_seconds) VALUES (?, 3, ?, 'manual', ?, 30)",
+              (meeting, name_c, struct.pack(f'<{DIM}f', *unit(va + 100))))
     path = OUT / f'retranscribe-{label}.json'
-    path.write_text(json.dumps({'map': {'1': 2, '2': 1}, 'failLearn': True}))
+    path.write_text(json.dumps({'map': {'1': 2, '2': 1}, 'vectors': {'3': unit(va + 110)}, 'failLearn': True}))
     ctl('mavoice', 'retranscribe', meeting, path); settle(); time.sleep(1)
     check(f'{label}：學到一半失敗，pending 還在', bool(q('SELECT 1 FROM ma_retranscribe_pending WHERE meeting_id = ?', (meeting,))))
+    pend = lambda: q('SELECT op_id, fingerprint, payload FROM ma_retranscribe_pending WHERE meeting_id = ?', (meeting,))
+    before = pend()
     # 另一個人的聲音跟 name_a 一模一樣，同名再存時會跳提醒
     setvoice(lib, lib_idx, unit(va)); ctl('mavoice', 'rename', lib, lib_idx, other); settle()
     ctl('mavoice', 'rename', meeting, 2, name_a); settle()
@@ -816,6 +822,18 @@ def nameonly_pending(meeting, lib, lib_idx, name_a, name_b, other, va, vb, label
     ctl('mavoice', 'choose', 'nameonly'); settle()
     r = speaker_row(meeting, 2)
     check(f'{label}：只改名後名字是 {name_a}、這場沒有它的聲紋', r[0] == name_a and not q('SELECT 1 FROM voiceprints WHERE meeting_id = ? AND speaker_idx = 2', (meeting,)), str(r))
+    # supersede 的精確斷言（F16 合併後補）：payload 只拿掉說話者 2 的沿用項目；其他沿用項目、對不上的名字、op_id、指紋逐字不變。
+    # 先確認拿掉之前真的有說話者 2 的項目（關鍵動作沒發生時這一條一定 FAIL）
+    after = pend()
+    pb = json.loads(before[0][2]) if before else {}
+    pa = json.loads(after[0][2]) if after else {}
+    had = [m for m in pb.get('mapped', []) if m['idx'] == 2]
+    check(f'{label}：前置：拿掉之前 payload 有說話者 2（{name_a}）的沿用項目，unmatched 非空（有 {name_c}）',
+          bool(had) and had[0]['name'] == name_a and any(u.get('name') == name_c for u in pb.get('unmatched', [])), str(pb))
+    check(f'{label}：pending 的 payload 只拿掉說話者 2（{name_a}）的沿用項目，其他沿用、unmatched 整項、op_id、指紋逐字不變',
+          had and after and after[0][:2] == before[0][:2] and pb.get('unmatched')
+          and pa.get('mapped') == [m for m in pb.get('mapped', []) if m['idx'] != 2] and pa.get('unmatched') == pb.get('unmatched'),
+          f'前 {pb} 後 {pa}')
 
 
 def segments_of(meeting):

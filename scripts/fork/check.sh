@@ -239,7 +239,7 @@ start_debug() {   # start_debug <AppleLanguages 的語言：zh-Hant、en>（只�
   [ "${KEEP_HOME:-0}" = 1 ] && [ -d "$home" ] || { rm -rf "$home"; mkdir -p "$home"; }
   open -g -n --env SHIYIN_HOME="$home" "$TEST_APP" --args -ApplePersistenceIgnoreState YES -llmProvider none \
     -autoSummarize NO -correctTranscript NO -debugQuietPrompts YES -recordingIsland "$island" $behind -mcpEnabled NO \
-    -autoCheckUpdates NO -AppleLanguages "($lang)" || return 1
+    -autoCheckUpdates NO -AppleLanguages "($lang)" ${DBG_EXTRA:-} || return 1
   for _ in $(seq 1 60); do pid="$(pgrep -f "$exe" | head -1)"; [ -n "$pid" ] && [ -f "$home/shiyin.sqlite" ] && break; sleep 0.5; done
   [ -n "$pid" ] || { echo "DEBUG 版沒有啟動"; return 1; }
   DBG_PID="$pid"; HOME_DIR="$home"
@@ -339,6 +339,16 @@ i_f16() {   # F16 聲紋學習照使用者的選擇（fork design §F16.9）：�
   stop_debug || { NOTE="重啟前 DEBUG 版結束不了"; return 1; }
   KEEP_HOME=1 start_debug zh-Hant || { NOTE="重啟 DEBUG 版開不起來"; return 1; }
   run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase restart-check || c=1
+  # 啟動：清舊列失敗（-maDebugFailResume）、上游第二次當掉；第三次不注入的對照（fork design §F16.9 合併後補）
+  stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
+  start_debug zh-Hant || { NOTE="重啟 2 的 DEBUG 版開不起來"; return 1; }
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase restart2-seed || c=1
+  stop_debug || { NOTE="重啟 2 前 DEBUG 版結束不了"; return 1; }
+  KEEP_HOME=1 DBG_EXTRA="-maDebugFailResume YES" start_debug zh-Hant || { NOTE="清舊列失敗的 DEBUG 版開不起來"; return 1; }
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase restart2-check || c=1
+  stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
+  KEEP_HOME=1 start_debug zh-Hant || { NOTE="對照的 DEBUG 版開不起來"; return 1; }
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase restart2-control || c=1
   # 舊資料＋R81（REV2-F16impl）：新的暫存 SHIYIN_HOME 放資料、存編輯快照 → 結束 → 退回 F16 之前的結構 → 重開（升級補值）→ 還原、重新辨識
   stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
   start_debug zh-Hant || { NOTE="R81 的 DEBUG 版開不起來"; return 1; }
@@ -348,6 +358,8 @@ i_f16() {   # F16 聲紋學習照使用者的選擇（fork design §F16.9）：�
   KEEP_HOME=1 start_debug zh-Hant || { NOTE="R81 升級的 DEBUG 版開不起來"; return 1; }
   run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase r81-check || c=1
   stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
+  # MCP 唯讀：app 結束後，用測試 bundle id 的 Shiyin --mcp 讀舊庫（F16 之前）、已升級庫
+  run python3 "$ROOT/scripts/fork/f16-voice-learn-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f16" --phase mcp --exe "$TEST_APP/Contents/MacOS/Shiyin" || c=1
   EVID="logs/17.log、f16/"; return $c
 }
 i_f12() {   # F12 聲紋（fork design §F12.8）：會刪會議、刪人，另外開一次 DEBUG 版（新的暫存 SHIYIN_HOME），排在 S 之後

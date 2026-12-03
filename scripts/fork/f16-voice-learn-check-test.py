@@ -151,8 +151,112 @@ CASES = [
 ]
 
 
+def must_fail_semantics():
+    """must_fail 本身（REV5-F16impl P3）：指定的斷言失敗才算負對照成功；只有別的斷言失敗、或案例丟例外（環境錯誤）都算失效對照 FAIL"""
+    out = []
+    for label, body, want in (
+        ('指定的斷言失敗', lambda m: m.check('關鍵：結果', m.state['hit']), True),
+        ('只有別的斷言失敗', lambda m: (m.check('關鍵：結果', True), m.check('旁支：別的', m.state['hit'])), False),
+        ('案例丟例外', lambda m: (_ for _ in ()).throw(RuntimeError('環境錯誤')), False),
+    ):
+        m = load()
+        m.results.clear()
+        m.state = {'hit': False}
+        m._ctl_real = lambda *a: m.state.__setitem__('hit', True)
+        m.cleanup_after_trial = noop
+
+        def case(M, m=m, body=body):
+            m.ctl('key')
+            body(m)
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.must_fail(case, 1, [('key',)], label, ['關鍵：'])
+        got = bool(m.results) and m.results[-1]['ok']
+        ok = got == want
+        print(('ok   ' if ok else 'FAIL ') + f'must_fail {label}：失效對照 {"通過" if got else "FAIL"}（應該 {"通過" if want else "FAIL"}）')
+        if not ok:
+            out.append(f'must_fail {label}')
+    return out
+
+
+def review_probes():
+    """REV-VP2post 的反例：原本會漏的情況現在一定被抓到"""
+    import contextlib
+    import io
+    import sqlite3
+    out = []
+
+    def report(name, ok):
+        print(('ok   ' if ok else 'FAIL ') + name)
+        if not ok:
+            out.append(name)
+
+    # P2-1：防呆矩陣只有「擋下」前置失敗、沒跑到任何「仍要存」的結果 → 失效對照不能算成功
+    m = load()
+    common(m)
+    m.retranscribe = noop
+    m.suggestion_of = lambda M, idx: ('Zoe', 'sid', 0, 'h')
+    m.row = lambda M, idx: ('說話者 2', 'default', None, 1, None)
+    m.vstate = lambda: {'guard': []}
+    m.person = lambda name: None
+    m._ctl_real = noop
+    m.cleanup_after_trial = noop
+    with contextlib.redirect_stdout(io.StringIO()):
+        m.must_fail(m.case_guard_matrix.trial, 1, [('mavoice', 'choose')], 'probe', ['防呆矩陣結果（applyall'])
+    report('P2-1 防呆矩陣：只有擋下的前置失敗時，失效對照 FAIL', m.results and m.results[-1]['ok'] is False)
+
+    # P2-2：沒有聲音的建議是 L9（任兩個條件的組合都出現），每個入口各自一組只跑那個入口的失效對照
+    m = load()
+    rows = m.NO_VOICE
+    pairs_ok = all(len({(r[a], r[b]) for r in rows}) == 9 for a in range(4) for b in range(a + 1, 4))
+    report('P2-2 沒有聲音：9 組、任兩個條件的 9 種組合都出現', len(rows) == 9 and pairs_ok)
+    calls = {}
+    for entry in ('apply', 'applyall', 'reviewyes'):
+        ctl = next((c for c, skip, _, _ in m.POST if getattr(c, 'entry', None) == entry), None)
+        seen = []
+        m.case_no_voice_more = lambda M, variants=None, seen=seen: seen.extend(variants)
+        if ctl:
+            ctl(1)
+        calls[entry] = seen
+    report('P2-2 沒有聲音：三個入口各自有失效對照、只跑自己入口的 3 組',
+           all(len(v) == 3 and all(r[1] == e for r in v) for e, v in calls.items()))
+
+    # P2-4：防呆取消的快照抓得到 voiceprints.embedding、ma_voiceprint_source.warned 的改變
+    m = load()
+    con = sqlite3.connect(m.DB)
+    for t, mine in m.GUARD_TABLES:
+        con.execute(f'CREATE TABLE "{t}" (meeting_id INTEGER, a, b)' if mine else f'CREATE TABLE "{t}" (id INTEGER, embedding, warned)')
+    con.execute("INSERT INTO voiceprints VALUES (1, x'01', 0)")
+    con.execute("INSERT INTO ma_voiceprint_source VALUES (1, NULL, 0)")
+    con.commit()
+    snap = m.guard_snapshot(1)
+    caught = []
+    for sql in ("UPDATE voiceprints SET embedding = x'02'", "UPDATE ma_voiceprint_source SET warned = 1"):
+        con.execute(sql); con.commit()
+        caught.append(m.guard_snapshot(1) != snap)
+        snap = m.guard_snapshot(1)
+    con.close()
+    report('P2-4 防呆取消：快照抓得到聲紋向量、來源的 warned 被改', all(caught))
+
+    # P2-5：已升級庫三個「成功但沒有資料」的回覆、子程序異常結束都不能通過；有對應資料才通過
+    m = load()
+    known = {'meeting': 7, 'sentence': 'hello there', 'word': 'budget', 'wordMeeting': 8}
+    empty = [{'content': [{'text': t}], 'isError': False} for t in ('No meetings found.', 'No transcript.', 'No matching meetings.')]
+    good = [{'content': [{'text': t}], 'isError': False} for t in
+            ('- id 7 · 2026 · x', '[00:01] A: hello there', '"budget" found in 1 meeting.\n\n## id 8 · 2026 · y\n- transcript 00:03 A: the [budget] plan · shiyin://open')]
+    title_only = good[:2] + [{'content': [{'text': '"budget" found in 1 meeting.\n\n## id 8 · 2026 · y\n- title: weekly sync'}], 'isError': False}]
+    other_block = good[:2] + [{'content': [{'text': '"budget" found in 2 meetings.\n\n## id 8 · 2026 · y\n- title: x\n\n## id 9 · 2026 · z\n- transcript 00:01 B: budget'}], 'isError': False}]
+    report('P3 MCP：搜尋只有標題的 id、沒有含那個詞的命中片段不通過', m.mcp_new_ok(title_only, 0, known)[0] is False)
+    report('P3 MCP：命中片段在別場的區塊不算', m.mcp_new_ok(other_block, 0, known)[0] is False)
+    report('P2-5 MCP：空的成功回覆不通過', m.mcp_new_ok(empty, 0, known)[0] is False)
+    report('P2-5 MCP：子程序異常結束不通過', m.mcp_new_ok(good, 1, known)[0] is False)
+    report('P2-5 MCP：三個回覆各有對應資料才通過', m.mcp_new_ok(good, 0, known)[0] is True)
+    return out
+
+
 def main():
-    bad = []
+    bad = must_fail_semantics() + review_probes()
     for case, world, mutations in CASES:
         for mutate in mutations:
             m = load()

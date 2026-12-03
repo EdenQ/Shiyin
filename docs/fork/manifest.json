@@ -1314,7 +1314,7 @@
       ],
       "checks": [
         "python3 scripts/fork/f16-voice-learn-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾>",
-        "scripts/fork/check.sh --only 17,18",
+        "scripts/fork/check.sh --only 12,16,17,18",
         "python3 scripts/fork/f16-scope-check.py [--rev <修正前的版本>]",
         "python3 scripts/fork/f16-voice-learn-check-test.py"
       ]
