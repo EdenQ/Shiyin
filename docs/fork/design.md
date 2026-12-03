@@ -1410,6 +1410,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
        - A、B 都提交後才送 A 的回呼 → 資料庫的列已經是 B 的，A 帶 A 的回執對不上 → 不做事；B 自己的回呼照常。
        - 未配對的匯入（`job_id` NULL）：沒有任何完成流程的回執等於 NULL，不會被認領；下一次重建取代它，或啟動時 `resumeRebuilds` 清掉。
      - 工作當掉後重開：上游把 running 改回 queued 再跑同一個 job id；`resumeRebuilds` 先清掉舊列，重跑時寫新的 UUID 和同一個 job id，完成流程對得上新的那一代。
+     - 清舊列失敗（DEBUG 啟動參數 `-maDebugFailResume YES` 注入）：列留著，但重開後的程序沒有那一代的嘗試代號，任何回呼（含舊工作的回執）都認不到，標記不學；F12.15 照樣由 `retryAll` 處理；下一次啟動再清。上游第二次當掉把工作標成失敗、不再重排（D26），同樣不學。
 
 **暫存的分域**（REV-F16impl P2-1、REV2-F16impl P2-1）：
 - `named` 交給 `rebuilt` 的舊說話者用「寫入連線＋場」當鍵，交易提交或回滾時一定清掉。
@@ -1525,6 +1526,7 @@ CREATE TABLE ma_retranscribe_suggestion (   -- 對不上的舊名字建議，等
   - 目標旗標 = `a.learnVoice && b.learnVoice`；結果是 0 就刪目標這場的聲紋；
   - 在**這次合併的復原附表**（剛在同一筆交易寫的）記 `merge_from`、`merge_into`、合併後的聲音雜湊（兩邊都沒有聲紋時是 NULL）。
 - 之後 `AppModel.swift:1517` 的重學改呼叫 `learn(… reason: .merge)`。旗標是 1 才存；`name_source` 是 `tag` 時照 F2.9。
+- 目標的名字來源是 `default`（預設名）或 `voiceprint`（聲紋自動帶入）時，沿用上游既有的「自動帶入的名字不學」（design §21.4）：不呼叫 `learn`、沒有新樣本；**旗標照樣算 AND**，結果是 0 一樣刪目標這場的聲紋。全域關閉時任何來源都不新增（`learn` 的 `mayInsert`），旗標照算。
 - 存進去的 id 記進附表的 `merge_samples_json`，條件是附表的 `snapshot_sha` 等於現在 `speaker_undo.snapshot` 的 SHA，而且 `merge_into` 是這位。
 
 **明確拒絕的紀錄**（`ForkVoiceLearn.noteRejection`）：
@@ -1856,6 +1858,21 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id、合成聲紋，跑**真的
    - 防呆與入口：「全部套用」同一批兩筆有效都學；待確認「是」（DEBUG `malearn reviewyes`）同一批 declined 的不學、可學的照學；換代（同名、可學、新 sid，畫面還是舊 sid）不學；
    - 合併兩場會議：另一場不學的那位句子留下、對到目標的同一位 → 目標 0、樣本刪；句子全部裁掉 → 目標不動；目標的第三人、來源場都不變；
    - 回執的邊界（`f16-scope-check.py`）：同一個執行緒的同秒兩代、在寫操作紀錄前回滾、排隊中的工作不算回執、沒有開始過的回呼、首次轉錄的認領。
+
+15. **合併後補**（REV4-F16impl 表的右欄；每一項另外有「關鍵動作沒作用」的對照，**指定的斷言**至少一條要 FAIL，案例丟例外算環境錯誤、不算對照成功，REV5-F16impl P3）：
+   - 合併說話者：名字來源（manual、AI 建議、tag、tag 加 F2 合併風險、voiceprint、default）× 全域開、關 × 來源旗標 1、0 的矩陣（#17）；
+   - 品質與 id：整個資料庫第一份（`sqlite_sequence` 沒有列）、7.9／8 秒、0.97／0.93 去重、第 31 份淘汰最舊的（#17）；
+   - 合併兩場會議：沒有聲音（沒有堪用的樣本）的那位照樣決定 AND；新複製的說話者用新編號、旗標跟著那一位、不學（#17）；
+   - 還原編輯前：還原前開始的 A 的回呼只認領自己的標記佇列，還原後的 pending（新 `op_id`）逐字不變，之後由復原入口認領（#17）；
+   - `supersede`：pending 的 payload 只拿掉那一位的沿用項目，其他沿用、對不上的名字、`op_id`、指紋逐字不變（#16）；
+   - 沒有聲音的建議：沒有聲紋、太短、無效向量 × 單筆、全部套用、待確認「是」× 中、英、日（#17）；
+   - 整場指紋：那一位的雜湊相同時保留；合併說話者改變指紋；別的會議語言寫的原因照樣清；同名的聲紋建議（原因不同）保留；還沒打開這場就換了指紋（#17）；
+   - 防呆：有效、等待期間撤下、等待期間換了聲音、換成 declined 的 B、原本 declined 之後換成可學 × 三個入口，加原本是 voiceprint 的正對照（#17）；
+   - 排隊：別種工作、兩筆 running、已取消、已失敗不算回執；提交後被取消的 A 遲到的回呼不動 B；寫操作紀錄之後回滾的那一次讓之前提交的作廢（`f16-scope-check.py`；失效對照是把 `receipt()`、`complete` 的條件拿掉重編）；
+   - 啟動：清舊列失敗（`-maDebugFailResume YES`）＋上游第二次當掉（crashes 1 的 running 工作）→ 工作標失敗、列留著、舊回執不認領、F12.15 照常；第三次不注入重開，同一組斷言「列還在」一定 FAIL（check.sh 的 restart2）；
+   - 改名視窗（DEBUG `malearn cancel`、`malearn submitas`）：取消後再開記新的顯示值；換場、換人之後的舊視窗不當成明確的選擇；**看得到的勾選狀態**留給場次 9；
+   - 防呆取消：名字選單、改名視窗兩個入口，說話者、聲紋、來源、pending、標記佇列、復原（含附表）、人物、建議逐筆不變（#17）；
+   - MCP 唯讀：F16 之前的舊庫（含資料）三個工具都回「需要升級」、不跑 migration；已升級庫讀得到，前後每張表逐列相同（#17 的 mcp，用測試 bundle id 的 `Shiyin --mcp`）。
 
 **另外**：
 - `golden-compare.py`（§F16.7 合約，含根回執另驗；VP2-0 先量基線）。
