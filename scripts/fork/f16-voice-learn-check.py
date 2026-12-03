@@ -1659,8 +1659,10 @@ def mcp_new_ok(results, rc, known):
     texts = [(r.get('content') or [{}])[0].get('text', '') for r in results]
     if rc != 0 or len(results) != 3 or any(r.get('isError') is not False for r in results) or not known.get('word'):
         return False, texts
-    return (f"id {known['meeting']} ·" in texts[0] and known['sentence'] in texts[1]
-            and f"id {known['wordMeeting']} ·" in texts[2]), texts
+    # 搜尋：那個詞所在會議的區塊（「## id M · …」到下一個區塊）裡，要有一行命中片段含那個詞（只看標題的 id 不算，REV2-VP2post P3）
+    block = next((b for b in texts[2].split('\n## ')[1:] if b.startswith(f"id {known['wordMeeting']} ·")), '')
+    hit = any(line.startswith('- ') and known['word'].lower() in line.lower() for line in block.splitlines()[1:])
+    return (f"id {known['meeting']} ·" in texts[0] and known['sentence'] in texts[1] and hit), texts
 
 
 def mcp_phase():
@@ -1694,7 +1696,7 @@ def mcp_phase():
                   f'exit {rc} ' + str([t[:80] for t in texts]))
         else:
             ok, _ = mcp_new_ok(res, rc, known)
-            check(f'MCP：{label} → 子程序正常結束；列表有會議 {known["meeting"]}、它的逐字稿有已知的那一句、搜尋那個詞找到會議 {known["wordMeeting"]}',
+            check(f'MCP：{label} → 子程序正常結束；列表有會議 {known["meeting"]}、它的逐字稿有已知的那一句、搜尋那個詞找到會議 {known["wordMeeting"]}、區塊裡有含那個詞的命中片段',
                   ok, f'exit {rc}、各回覆字數 {[len(t) for t in texts]}、錯誤 {[r.get("isError") for r in res]}')
         changed = sorted(t for t in set(before) | set(after) if before.get(t) != after.get(t))
         check(f'MCP：{label}讀完前後 sqlite_master 和每張表逐列相同（含 F16 的表、grdb_migrations）', not changed and before, f'不同 {changed}')

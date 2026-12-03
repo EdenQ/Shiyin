@@ -243,7 +243,12 @@ def review_probes():
     m = load()
     known = {'meeting': 7, 'sentence': 'hello there', 'word': 'budget', 'wordMeeting': 8}
     empty = [{'content': [{'text': t}], 'isError': False} for t in ('No meetings found.', 'No transcript.', 'No matching meetings.')]
-    good = [{'content': [{'text': t}], 'isError': False} for t in ('- id 7 · 2026 · x', '[00:01] A: hello there', '## id 8 · 2026 · y')]
+    good = [{'content': [{'text': t}], 'isError': False} for t in
+            ('- id 7 · 2026 · x', '[00:01] A: hello there', '"budget" found in 1 meeting.\n\n## id 8 · 2026 · y\n- transcript 00:03 A: the [budget] plan · shiyin://open')]
+    title_only = good[:2] + [{'content': [{'text': '"budget" found in 1 meeting.\n\n## id 8 · 2026 · y\n- title: weekly sync'}], 'isError': False}]
+    other_block = good[:2] + [{'content': [{'text': '"budget" found in 2 meetings.\n\n## id 8 · 2026 · y\n- title: x\n\n## id 9 · 2026 · z\n- transcript 00:01 B: budget'}], 'isError': False}]
+    report('P3 MCP：搜尋只有標題的 id、沒有含那個詞的命中片段不通過', m.mcp_new_ok(title_only, 0, known)[0] is False)
+    report('P3 MCP：命中片段在別場的區塊不算', m.mcp_new_ok(other_block, 0, known)[0] is False)
     report('P2-5 MCP：空的成功回覆不通過', m.mcp_new_ok(empty, 0, known)[0] is False)
     report('P2-5 MCP：子程序異常結束不通過', m.mcp_new_ok(good, 1, known)[0] is False)
     report('P2-5 MCP：三個回覆各有對應資料才通過', m.mcp_new_ok(good, 0, known)[0] is True)
