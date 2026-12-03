@@ -6,7 +6,9 @@
 
 ## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV6-F16spec 修訂）
 
-只做 Mac。實作待複審、還沒發布。REV4-F16impl 判斷可以合併後再補的案例已補進 #16、#17、`f16-scope-check.py`（design §F16.9 第 15 項）；發布前仍要驗完下面的（requirements F16 要求 §F16.9 全過）。
+只做 Mac。實作待複審、還沒發布。發布前要驗完 §F16.9（requirements F16 要求全過）。
+
+- [ ] **VP2 合併後補的案例**（design §F16.9 第 15 項）：#16、#17、`f16-scope-check.py` 已補，REV-VP2post 的 5 項 P2（防呆負對照、沒有聲音的組合、supersede 的 unmatched、防呆取消的完整快照、MCP 讀回）修正中；修完、`check.sh --only 12,16,17,18` 實跑通過、複審通過後刪掉這一項。
 
 - [~] **VP2 真人錄音與使用者實測**：程式完成。還差：
   - AMI ES2004a/b 真人錄音：用獨立的測試版跑一次真的重新辨識、重新轉錄（沿用的名字、標記重新對上、不學的說話者沒有新聲紋）。這台機器上沒有 `~/Library/Caches/ShiyinSpike/eval32/ami-vp/`，要另外下載（大檔，先問使用者）。
