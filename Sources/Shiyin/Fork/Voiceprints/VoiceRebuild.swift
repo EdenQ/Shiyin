@@ -117,9 +117,9 @@ enum ForkVoiceRebuild {
     static func openInherit(_ app: AppDatabase, _ meetingId: Int64) throws -> [SpeakerName] {
         dropHeld()   // 這個執行緒前一次開了、中途出錯沒走到 before：先清掉
         let old = try app.speakers(meetingId)
-        let receipt = try app.pool.read { db in try receipt(db, meetingId) }
+        let currentReceipt: Receipt? = try app.pool.read { db -> Receipt? in try Self.receipt(db, meetingId) }
         let key = Key(database: ObjectIdentifier(app), meetingId: meetingId), generation = UUID()
-        lock.withLock { scopes[key] = InheritScope(generation: generation, fingerprint: ForkRetranscribe.fingerprint(old), receipt: receipt) }
+        lock.withLock { scopes[key] = InheritScope(generation: generation, fingerprint: ForkRetranscribe.fingerprint(old), receipt: currentReceipt) }
         held = Held(key, generation)
         return old
     }
@@ -251,14 +251,14 @@ enum ForkVoiceRebuild {
 
     static func writeOp(_ db: Database, _ meetingId: Int64, kind: String, learnable: [(idx: Int, name: String)]) throws -> String {
         let op = UUID().uuidString
-        let receipt = try receipt(db, meetingId)
+        let jobReceipt: Receipt? = try Self.receipt(db, meetingId)
         let personIds = Dictionary(try Row.fetchAll(db, sql: "SELECT idx, person_id FROM speakers WHERE meeting_id = ?", arguments: [meetingId])
             .map { ($0["idx"] as Int, $0["person_id"] as Int64?) }, uniquingKeysWith: { a, _ in a })
         let json = String(decoding: try JSONEncoder().encode(learnable.map { Candidate(idx: $0.idx, name: $0.name, personId: personIds[$0.idx] ?? nil) }), as: UTF8.self)
         try db.execute(sql: """
             INSERT OR REPLACE INTO ma_voice_rebuild (meeting_id, op_id, kind, fingerprint, tag_learn_json, job_id, job_started, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, arguments: [meetingId, op, kind, try ForkRetranscribe.fingerprint(db, meetingId), json, receipt?.id, receipt?.started, Clock.now()])
+            """, arguments: [meetingId, op, kind, try ForkRetranscribe.fingerprint(db, meetingId), json, jobReceipt?.id, jobReceipt?.started, Clock.now()])
         let key = Key(database: ObjectIdentifier(db), meetingId: meetingId)
         let attempt = lock.withLock { attempts.removeValue(forKey: key) }   // 這一次開始時配發的；沒有開始過就是 nil，永遠認領不到
         db.afterNextTransaction(onCommit: { _ in lock.withLock { if let attempt { committed[key] = (op, attempt) } } },
