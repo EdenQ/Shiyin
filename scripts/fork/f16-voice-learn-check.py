@@ -1131,9 +1131,16 @@ def case_meeting_merge_more(M):
         win(T, 1, 'Amy', 1)
         win(T, 2, 'Bob', 1)
         new_name = 'Dan' if flag == 0 else 'Eve'
+        # 另一場的兩位用沒人用過的聲音（不然可能被防呆擋下、名字沒改）
+        setvoice(O, 1, unit(170)); setvoice(O, 2, unit(171))
         win(O, 1, 'Amy', flag)
         win(O, 2, new_name, flag)
         write_db('UPDATE speakers SET embedding = NULL, speech_seconds = 0 WHERE meeting_id = ? AND idx = 1', (O,))   # 沒有堪用的樣本
+        o_rows = q('SELECT idx, name, learn_voice, embedding IS NULL FROM speakers WHERE meeting_id = ? ORDER BY idx', (O,))
+        if not check(f'前置（合併兩場補，旗標 {flag}）：另一場是 Amy（{flag}、沒有聲音）、{new_name}（{flag}）；目標 Amy、Bob 都 1',
+                     o_rows[:2] == [(1, 'Amy', flag, 1), (2, new_name, flag, 0)] and row(T, 1)[0] == 'Amy' and row(T, 1)[3] == 1
+                     and row(T, 2)[0] == 'Bob', f'{o_rows} {row(T, 1)} {row(T, 2)}'):
+            continue
         segs = q("SELECT id, start, \"end\" FROM segments WHERE meeting_id = ? AND kind = 'final' ORDER BY seq", (O,))
         write_db("UPDATE segments SET speaker = 2 WHERE meeting_id = ? AND kind = 'final'", (O,))
         write_db('UPDATE segments SET speaker = 1 WHERE id = ?', (segs[-1][0],))
