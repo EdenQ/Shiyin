@@ -1668,13 +1668,17 @@ def case_keep0_retranscribe(M):
     K = keep0_meeting(M)
     for sim, want in ((0.9, 0), (0.7, 1)):
         keep0_setup(K)
-        v = {i: unit(170 + i) for i in (1, 2, 3)}
+        # 這個案例專用、別的案例沒用過的聲音（170 段在合併兩場（補）已經學給 Eve，Amy 會被防呆擋下、名字沒改）
+        v = {i: unit(195 + i) for i in (1, 2, 3)}
         for i in (1, 2, 3):
             setvoice(K, i, v[i])
         win(K, 1, 'Amy', 1)
         win(K, 2, 'Dan', 0)
+        a, d = row(K, 1), row(K, 2)
+        if not check(f'前置（KEEP0 重新轉錄 {sim}）：Amy 1、Dan 0', a and a[0] == 'Amy' and a[3] == 1 and d and d[0] == 'Dan' and d[3] == 0, f'{a} {d}'):
+            continue
         before = max_print_id()
-        rep = run_retranscribe(K, {'vectors': {'1': v[1], '2': v[2], '3': v[3], '4': mix(172, 181, sim)}, 'seconds': {'4': 30}}, f'keep0-{sim}')
+        rep = run_retranscribe(K, {'vectors': {'1': v[1], '2': v[2], '3': v[3], '4': mix(197, 199, sim)}, 'seconds': {'4': 30}}, f'keep0-{sim}')
         wait_until(lambda: not q('SELECT 1 FROM ma_retranscribe_pending WHERE meeting_id = ?', (K,)), timeout=10)
         r4, r2 = row(K, 4), row(K, 2)
         amy_new = [s for s in sources() if s[0] > before and s[1] == 'retranscribe']
