@@ -333,6 +333,42 @@ enum ForkVoiceScopeCheck {
         return result
     }
 
+    /// KEEP0 的純函式（fork design §F16.3、§F16.9 第 16 項）：時間版、聲音版。`f16-scope-check.py --rev` 換成沒有 KEEP0 的舊版時
+    /// 用 `-D MA_NO_KEEP0` 編，這一組回傳空的
+    static func keep0() -> [String: Bool] {
+        #if MA_NO_KEEP0
+        return [:]
+        #else
+        typealias R = ForkVoiceRebuild
+        var result: [String: Bool] = [:]
+        let dan: Set<Int> = [2]   // 舊說話者 2 不學
+        // 時間版：新編號 → [舊編號: 秒數]
+        result["timeSplitBoth"] = R.keepDeclinedByTime([2: [2: 45], 4: [2: 40]], declined: dan, candidates: [4]) == [4]
+        result["timeMergeOverHalf"] = R.keepDeclinedByTime([2: [2: 55, 3: 40]], declined: dan, candidates: [2]) == [2]
+        result["timeShortNotTriggered"] = R.keepDeclinedByTime([4: [2: 5]], declined: dan, candidates: [4]).isEmpty
+        result["timeEightTriggered"] = R.keepDeclinedByTime([4: [2: 8]], declined: dan, candidates: [4]) == [4]
+        result["timeHalfNotTriggered"] = R.keepDeclinedByTime([2: [2: 40, 3: 40]], declined: dan, candidates: [2]).isEmpty
+        result["timeSeveralDeclinedSummed"] = R.keepDeclinedByTime([2: [2: 30, 5: 30, 3: 40]], declined: [2, 5], candidates: [2]) == [2]
+        result["timeUnassignedCountsInTotal"] = R.keepDeclinedByTime([2: [2: 40, nil: 40]], declined: dan, candidates: [2]).isEmpty
+        result["timeNotCandidateUnchanged"] = R.keepDeclinedByTime([1: [2: 90]], declined: dan, candidates: [4]).isEmpty
+        result["timeNoDeclinedNothing"] = R.keepDeclinedByTime([2: [3: 90]], declined: dan, candidates: [2]).isEmpty
+        // 聲音版
+        func unit(_ k: Int, _ a: Float = 1, _ k2: Int = 0) -> [Float] {
+            var v = [Float](repeating: 0, count: 8)
+            v[k] = a
+            if a < 1 { v[k2] = (1 - a * a).squareRoot() }
+            return v
+        }
+        let olds = [R.VoiceItem(idx: 1, vector: unit(1), seconds: 30, learn: true), R.VoiceItem(idx: 2, vector: unit(2), seconds: 30, learn: false)]
+        result["voiceSameDeclined"] = R.keepDeclinedByVoice(new: [.init(idx: 4, vector: unit(2, 0.9, 5), seconds: 30, learn: true)], old: olds, candidates: [4]) == [4]
+        result["voiceUnlikeNotTriggered"] = R.keepDeclinedByVoice(new: [.init(idx: 4, vector: unit(2, 0.7, 5), seconds: 30, learn: true)], old: olds, candidates: [4]).isEmpty
+        result["voiceBestIsLearnable"] = R.keepDeclinedByVoice(new: [.init(idx: 4, vector: unit(1, 0.9, 5), seconds: 30, learn: true)], old: olds, candidates: [4]).isEmpty
+        result["voiceShortNotTriggered"] = R.keepDeclinedByVoice(new: [.init(idx: 4, vector: unit(2), seconds: 5, learn: true)], old: olds, candidates: [4]).isEmpty
+        result["voiceMappedNotCandidate"] = R.keepDeclinedByVoice(new: [.init(idx: 2, vector: unit(2), seconds: 30, learn: true)], old: olds, candidates: [4]).isEmpty
+        return result
+        #endif
+    }
+
     final class Errors: @unchecked Sendable {
         private let lock = NSLock()
         private var list: [Error] = []

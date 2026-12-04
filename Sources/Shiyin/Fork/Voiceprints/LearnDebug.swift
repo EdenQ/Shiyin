@@ -95,6 +95,7 @@ extension ForkDebug {
                     try db.execute(sql: "INSERT INTO meetings (id, title, meeting_date, source_filename, audio_file, created_at, updated_at) VALUES (1, 'r', 'x', 'r.wav', 'r.wav', 'x', 'x')")
                 }
                 for (k, v) in try ForkVoiceScopeCheck.receipts(e) { result["receipt." + k] = v }
+                for (k, v) in ForkVoiceScopeCheck.keep0() { result["keep0." + k] = v }
                 write(result, to: args[2])
             } catch {
                 write(["error": error.logSummary], to: args[2])
