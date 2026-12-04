@@ -133,8 +133,12 @@ MUTATIONS = [
     ('KEEP0 不看候選（名字沿用的也改）', [('for (new, byOld) in shares where candidates.contains(new) {', 'for (new, byOld) in shares {'),
                                     ('for n in new where candidates.contains(n.idx) && ', 'for n in new where ')],
      ['keep0.timeNotCandidateUnchanged', 'keep0.voiceMappedNotCandidate']),
-    ('KEEP0 聲音不看門檻', [('if !best.item.learn && best.score >= ForkRetranscribe.voiceThreshold', 'if !best.item.learn')],
+    ('KEEP0 聲音不看門檻', [('if declinedAtTop && top >= ForkRetranscribe.voiceThreshold', 'if declinedAtTop')],
      ['keep0.voiceUnlikeNotTriggered']),
+    # FIX-KEEP0（REV-KEEP0 P3-1）：改回只看 max(by:) 的那一位（同分時取第一個）→ 可學的在前面時漏掉
+    ('KEEP0 同分照輸入順序', [('let declinedAtTop = scored.contains { !$0.item.learn && $0.score == top }',
+                            'let declinedAtTop = scored.max(by: { $0.score < $1.score }).map { !$0.item.learn } ?? false')],
+     ['keep0.voiceTieLearnableFirst']),
 ]
 
 

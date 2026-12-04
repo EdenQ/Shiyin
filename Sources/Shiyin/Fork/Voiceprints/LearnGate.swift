@@ -29,6 +29,8 @@ enum ForkVoiceLearn {
     #if DEBUG
     /// `malearn failsource`：下一次寫來源紀錄時失敗（整筆學習交易要回滾；fork design §F16.9 案例 9）
     static let debugFailSource = LockedValue(false)
+    /// `malearn legacyreopen on|off`：失效對照用，回到 DF22 之前的規則（套用建議、待確認回答、沒有勾選框的「仍要存」會把 0 打開）
+    static let debugLegacyReopen = LockedValue(false)
     #endif
 
     enum Reason: Equatable {
@@ -42,7 +44,7 @@ enum ForkVoiceLearn {
 
         /// 明確的拒絕（記拒絕紀錄）
         var rejects: Bool { self == .explicitOff || self == .suggestionDeclined }
-        /// 寫 1 的明確動作
+        /// 明確打開或回答名字：寫入後的旗標是 1 才清拒絕紀錄（只有 explicitOn 會把 0 改成 1，DF22）
         var opens: Bool {
             switch self {
             case .explicitOn, .reviewAnswer: return true
@@ -112,13 +114,21 @@ enum ForkVoiceLearn {
             break
         }
         let global = AppSettings.voiceprints
-        // 3. 決定：旗標
+        // 3. 決定：旗標。只有改名視窗明確勾上能把 0 打開；套用建議、待確認回答只接受名字、照目前的旗標（DF22）
         var flag = row.learnVoice
         switch reason {
-        case .explicitOn, .reviewAnswer, .suggestion: flag = true
+        case .explicitOn: flag = true
         case .explicitOff, .suggestionDeclined: flag = false
         default: break
         }
+        #if DEBUG
+        if debugLegacyReopen.value {
+            switch reason {
+            case .reviewAnswer, .suggestion: flag = true
+            default: break
+            }
+        }
+        #endif
         let mayInsert: Bool = {
             guard global, flag else { return false }
             switch reason {
@@ -153,7 +163,7 @@ enum ForkVoiceLearn {
         // 5. F12.15 pending 裡這位失效（重學自己除外）
         if case .retranscribeRetry = reason {} else { try ForkRetranscribe.supersede(db, meetingId: meetingId, idx: idx) }
         // 6. 拒絕紀錄：明確拒絕記、明確打開拿掉；沿用不動
-        if reason.rejects { try noteRejection(db, meetingId: meetingId, idx: idx) } else if reason.opens { try clearRejection(db, meetingId: meetingId, idx: idx) }
+        if reason.rejects { try noteRejection(db, meetingId: meetingId, idx: idx) } else if reason.opens && flag { try clearRejection(db, meetingId: meetingId, idx: idx) }
         // 7. 新增：F2.9 → 上游共用的 storeVoiceprint（8 秒、重複、30 份）→ 實際的 id → 同一筆交易記來源
         guard mayInsert, let personId else { return .done(inserted: nil) }
         if row.nameSource == "tag" || source == "tag", try Meeting.fetchOne(db, key: meetingId)?.mayHaveMergedSpeakers ?? false {

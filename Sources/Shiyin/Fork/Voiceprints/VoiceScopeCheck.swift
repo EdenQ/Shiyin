@@ -365,6 +365,11 @@ enum ForkVoiceScopeCheck {
         result["voiceBestIsLearnable"] = R.keepDeclinedByVoice(new: [.init(idx: 4, vector: unit(1, 0.9, 5), seconds: 30, learn: true)], old: olds, candidates: [4]).isEmpty
         result["voiceShortNotTriggered"] = R.keepDeclinedByVoice(new: [.init(idx: 4, vector: unit(2), seconds: 5, learn: true)], old: olds, candidates: [4]).isEmpty
         result["voiceMappedNotCandidate"] = R.keepDeclinedByVoice(new: [.init(idx: 2, vector: unit(2), seconds: 30, learn: true)], old: olds, candidates: [4]).isEmpty
+        // 同分（兩位舊說話者同一個聲音，一位學、一位不學）：兩種輸入順序都記 0（REV-KEEP0 P3-1）
+        let tieLearn = R.VoiceItem(idx: 1, vector: unit(3), seconds: 30, learn: true), tieDeclined = R.VoiceItem(idx: 2, vector: unit(3), seconds: 30, learn: false)
+        let tieNew: [R.VoiceItem] = [.init(idx: 4, vector: unit(3, 0.9, 5), seconds: 30, learn: true)]
+        result["voiceTieDeclinedFirst"] = R.keepDeclinedByVoice(new: tieNew, old: [tieDeclined, tieLearn], candidates: [4]) == [4]
+        result["voiceTieLearnableFirst"] = R.keepDeclinedByVoice(new: tieNew, old: [tieLearn, tieDeclined], candidates: [4]) == [4]
         return result
         #endif
     }

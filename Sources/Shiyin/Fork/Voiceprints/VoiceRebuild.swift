@@ -247,8 +247,10 @@ enum ForkVoiceRebuild {
             let scored: [(item: VoiceItem, score: Double)] = olds.compactMap { o -> (item: VoiceItem, score: Double)? in
                 o.vector.count == n.vector.count ? (o, cosine(o.vector, n.vector)) : nil
             }
-            guard let best = scored.max(by: { $0.score < $1.score }) else { continue }
-            if !best.item.learn && best.score >= ForkRetranscribe.voiceThreshold { result.insert(n.idx) }
+            guard let top = scored.map(\.score).max() else { continue }
+            // 同分時只要有不學的就算最像的是不學（保守，跟舊說話者的讀取順序無關；fork design §F16.3、REV-KEEP0 P3-1）
+            let declinedAtTop = scored.contains { !$0.item.learn && $0.score == top }
+            if declinedAtTop && top >= ForkRetranscribe.voiceThreshold { result.insert(n.idx) }
         }
         return result
     }
