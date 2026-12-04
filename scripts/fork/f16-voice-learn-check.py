@@ -946,6 +946,13 @@ def case_meeting_merge(M):
         segs = q("SELECT id, start, \"end\" FROM segments WHERE meeting_id = ? AND kind = 'final' ORDER BY seq", (O,))
         write_db("UPDATE segments SET speaker = 2 WHERE meeting_id = ? AND kind = 'final'", (O,))
         write_db('UPDATE segments SET speaker = 1 WHERE id = ?', (segs[-1][0],))   # 只有最後一句是 Amy
+        # 前置：送出改名是非同步的（win 只等 3 秒、不斷言），沒寫進去時合併不會帶旗標，會被誤判成合併的錯
+        ready = wait_until(lambda: (a := row(O, 1)) is not None and a[0] == 'Amy' and a[3] == 0
+                           and (b := row(T, 1)) is not None and b[0] == 'Amy' and b[3] == 1
+                           and (c := row(T, 2)) is not None and c[0] == 'Bob' and c[3] == 1, timeout=10)
+        if not check(f'前置（合併兩場{"裁掉" if trimmed else "留下"}）：另一場 Amy 0、目標 Amy、Bob 都 1', ready,
+                     f'{row(O, 1)} {row(T, 1)} {row(T, 2)}'):
+            continue
         had, bob = prints(T, 1), prints(T, 2)
         o_before = q('SELECT idx, name, learn_voice FROM speakers WHERE meeting_id = ? ORDER BY idx', (O,))
         rng = f'0-{segs[-1][1] - 0.01}' if trimmed else f'0-{segs[-1][2] + 1}'
