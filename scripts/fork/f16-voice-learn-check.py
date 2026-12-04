@@ -147,9 +147,13 @@ def case_rename(M):
     before = max_print_id()
     ctl('malearn', 'submit', M, 1, 'Amy', 1); settle()
     check('視窗打開後資料庫改成 0、勾選沒動（keepShown）：仍是 0、沒有新 id', row(M, 1)[3] == 0 and max_print_id() == before, str(row(M, 1)))
+    before = max_print_id()
     ctl('malearn', 'review', M, 1, 'Amy'); settle()
+    check('待確認回答「不是，是某某」（R130.3）：原本 0 → 名字照套、仍 0、沒有新 id（DF22）',
+          row(M, 1)[0] == 'Amy' and row(M, 1)[3] == 0 and max_print_id() == before and not prints(M, 1), str(row(M, 1)))
+    win(M, 1, 'Amy', 1)
     p = prints(M, 1)
-    check('待確認回答「不是，是某某」（R130.3）：0 也打開、學', row(M, 1)[3] == 1 and len(p) == 1, str(row(M, 1)))
+    check('之後改名視窗明確勾上：旗標 1、學（DF22 唯一打開的路）', row(M, 1)[3] == 1 and len(p) == 1 and source_of(p[0]) == 'manual', str(p))
     invariant('改名')
 
 

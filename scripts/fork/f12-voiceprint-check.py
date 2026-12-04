@@ -336,8 +336,16 @@ def main():
     setvoice(B, 1, B1)
     ctl('mavoice', 'rename', B, 1, 'Ben'); settle()
     ctl('mavoice', 'choose', 'keep'); settle()
+    row, learn = speaker_row(B, 1), q('SELECT learn_voice FROM speakers WHERE meeting_id = ? AND idx = ?', (B, 1))
+    # 「只改名」把這位記成不學；名字選單（沒有勾選框）的「仍要存」只確認名字、照 0（F16.1、DF22，2026-12-04 使用者決定）
+    check('仍要存（名字選單、只改名之後）：名字 Ben、仍不學、沒有這位的聲紋（DF22）',
+          row and row[0] == 'Ben' and learn and learn[0][0] == 0 and not prints_of(B, 1), f'{row} {learn} {prints_of(B, 1)}')
+    # 改名視窗明確勾上「用這段聲音認得他」→ 防呆擋下 → 仍要存：學、記「提醒過」
+    ctl('speaker', B, 1, 'Ben', 'learn=1'); settle()
+    check('改名視窗明確勾上：防呆擋下 1 位', [g['idx'] for g in state('guard-explicit-held')['guard']] == [1])
+    ctl('mavoice', 'choose', 'keep'); settle()
     row, p = speaker_row(B, 1), prints_of(B, 1)
-    check('仍要存：名字 Ben、存了這位的聲紋、來源 manual、提醒過',
+    check('仍要存（改名視窗明確勾上）：名字 Ben、存了這位的聲紋、來源 manual、提醒過',
           row and row[0] == 'Ben' and len(p) == 1 and p[0][1] == ben and p[0][2] == 'manual' and p[0][3] == 1, f'{row} {p}')
     kept = p[0][0] if p else None
 
@@ -362,7 +370,7 @@ def main():
     check('F15.8：擋下後「仍要存」照使用者不勾：名字 Lin、沒有這位的聲紋、learn_voice=0',
           row and row[0] == 'Lin' and not p2 and learn2 and learn2[0][0] == 0, f'{row} {p2} {learn2}')
     learn1 = q('SELECT learn_voice FROM speakers WHERE meeting_id = ? AND idx = ?', (B, 1))
-    check('F15.8：前面沒指定的「仍要存」照上游預設學：learn_voice=1', learn1 and learn1[0][0] == 1, f'{learn1}')
+    check('F15.8：前面明確勾上的「仍要存」學：learn_voice=1', learn1 and learn1[0][0] == 1, f'{learn1}')
 
     B3 = unit(5)
     setvoice(B, 3, B3)
