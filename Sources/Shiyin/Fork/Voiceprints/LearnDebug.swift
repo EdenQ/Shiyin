@@ -69,6 +69,8 @@ extension ForkDebug {
                 let answers = Dictionary(uniqueKeysWithValues: args[3].split(separator: ",").compactMap { Int($0) }.map { ($0, yes) })
                 model.answerSpeakerQuestions(answers, skipped: [])
             }
+        case "undonotice":   // malearn undonotice on|off：off 是失效對照，復原合併時不換提示（fork design §F16.9 第 18 項）
+            ForkUndoNotice.debugOff.value = !(args.count > 2 && args[2] == "on")
         case "global":   // malearn global on|off：「記住說話者的聲音」（測試版的設定網域）
             UserDefaults.standard.set(args.count > 2 && args[2] == "on", forKey: AppSettings.voiceprintsKey)
         case "deletestop":   // malearn deletestop <聲紋 id> <輸出.json>：人物頁「刪除這份，這場也不再學」

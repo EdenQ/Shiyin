@@ -1171,6 +1171,7 @@
         "Sources/Shiyin/Fork/Voiceprints/LearnOps.swift",
         "Sources/Shiyin/Fork/Voiceprints/VoiceRebuild.swift",
         "Sources/Shiyin/Fork/Voiceprints/SpeakerUndo.swift",
+        "Sources/Shiyin/Fork/Voiceprints/UndoNotice.swift",
         "Sources/Shiyin/Fork/Store/ForkVoiceLearnMigration.swift",
         "Sources/Shiyin/Fork/Voiceprints/LearnDebug.swift",
         "Sources/Shiyin/Fork/Voiceprints/VoiceScopeCheck.swift"
@@ -1188,10 +1189,12 @@
         "ForkVoiceLearn",
         "ForkVoiceRebuild",
         "ForkSpeakerUndo",
+        "ForkUndoNotice",
         "ForkVoiceDebug"
       ],
       "keywords": [
-        "記住說話者的聲音已關閉"
+        "記住說話者的聲音已關閉",
+        "這場合併時刪掉的聲音樣本不會回來"
       ],
       "settingsKeys": [],
       "debugCommands": [
@@ -1316,7 +1319,8 @@
         "python3 scripts/fork/f16-voice-learn-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾>",
         "scripts/fork/check.sh --only 12,16,17,18",
         "python3 scripts/fork/f16-scope-check.py [--rev <修正前的版本>]",
-        "python3 scripts/fork/f16-voice-learn-check-test.py"
+        "python3 scripts/fork/f16-voice-learn-check-test.py",
+        "python3 scripts/fork/f16-undo-notice-probe.py [--scratch-path <swift build 的暫存>]"
       ]
     }
   },

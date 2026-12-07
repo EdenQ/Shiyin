@@ -105,6 +105,11 @@ enum ForkSpeakerUndo {
         let byIdx = Dictionary(saved.map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })
         let rejects = decodeRejects(row)
         let mergeFrom: Int? = row["merge_from"], mergeInto: Int? = row["merge_into"], mergeHash: String? = row["merge_hash"]
+        // 復原的是合併：提交後換提示（§F16.4「復原的提示」）。升級前的合併沒有 merge_from，看上游的合併說明（只用在提示）
+        if let label = try String.fetchOne(db, sql: "SELECT label FROM speaker_undo WHERE meeting_id = ?", arguments: [meetingId]),
+           mergeFrom != nil || ForkUndoNotice.isLegacyMerge(label: label, speakers: restored.map { ($0.idx, $0.name) }) {
+            ForkUndoNotice.schedule(db, meetingId: meetingId, label: label)
+        }
         // 3. 合併後拒絕了混合聲音：兩位都不學
         let mixedRejected = mergeInto.map { into in
             rejects.contains { $0.idx == into && (mergeHash == nil || $0.voiceHash == mergeHash) }
