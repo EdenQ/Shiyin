@@ -243,31 +243,54 @@ def notice_now(tag):
     return json.loads(path.read_text()).get('noticeMessage', '') if path.exists() else ''
 
 
+def merge_undo_notice(M, frm, into, tag, label, expect_tail=True):
+    """合併 frm → into、復原，先確認資料庫真的合併過、真的復原了，再讀提示。回傳讀到的提示（前置不成立時 None）。
+    前置的名稱用「前置／」開頭：不能用 label 開頭，否則失效對照（AllOf 用開頭比對）會把前置失敗算成命中"""
+    ctl('mergespeaker', M, frm, into)
+    merged = wait_until(lambda: row(M, frm) is None and q('SELECT merge_from FROM ma_speaker_undo_extra WHERE meeting_id = ?', (M,)) == [(frm,)],
+                        timeout=5)
+    if not check(f'前置／{label}：合併寫進資料庫（來源不見、附表 merge_from = {frm}）', merged,
+                 f'{row(M, frm)} {q("SELECT merge_from FROM ma_speaker_undo_extra WHERE meeting_id = ?", (M,))}'):
+        return None
+    ctl('undospeaker', M)
+    undone = wait_until(lambda: row(M, frm) is not None and not q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (M,)), timeout=5)
+    if not check(f'前置／{label}：復原寫進資料庫（來源回來、speaker_undo 刪掉）', undone, f'{row(M, frm)}'):
+        return None
+    settle(0.6)
+    return notice_now(tag)
+
+
 def case_undo_notice(M):
-    """復原的提示（requirements F16.4、design §F16.4「復原的提示」、§F16.9 第 18 項，S9FIX）：
-    復原合併 → 多一句「這場合併時刪掉的聲音樣本不會回來。」（全域開、關都一樣）；復原「這句是誰說的」→ 照上游、沒有這句"""
+    """復原的提示（requirements F16.4、design §F16.4「復原的提示」、§F16.9 第 18 項，S9FIX、FIX-S9）：
+    復原合併 → 多一句「這場合併時刪掉的聲音樣本不會回來。」（全域開、關都一樣）；復原「這句是誰說的」→ 照上游本次的短句、沒有這句。
+    斷言提示前先確認資料庫的合併、復原真的發生（等不到直接 FAIL）"""
     for glob, label in (('on', '復原的提示（合併）'), ('off', '復原的提示（合併、全域關）')):
         reset(M, 3)
         win(M, 1, 'Amy', 1)
         win(M, 2, 'Bob', 1)
         ctl('malearn', 'global', glob); settle(0.3)
-        ctl('mergespeaker', M, 2, 1)
-        wait_until(lambda: row(M, 2) is None, timeout=5)
-        ctl('undospeaker', M)
-        wait_until(lambda: row(M, 2) is not None, timeout=5); settle(0.6)
-        n = notice_now(glob)
-        check(f'{label}：「已復原：把「Bob」合併到「Amy」。{UNDO_TAIL}」', n == f'已復原：把「Bob」合併到「Amy」。{UNDO_TAIL}', n)
+        n = merge_undo_notice(M, 2, 1, glob, label)
+        if n is not None:
+            check(f'{label}：「已復原：把「Bob」合併到「Amy」。{UNDO_TAIL}」', n == f'已復原：把「Bob」合併到「Amy」。{UNDO_TAIL}', n)
         ctl('malearn', 'global', 'on'); settle(0.3)
     reset(M, 3)
     seg = q("SELECT id FROM segments WHERE meeting_id = ? AND kind = 'final' AND speaker IS NOT NULL ORDER BY seq DESC LIMIT 1", (M,))
-    if not check('復原的提示（這句是誰說的）前置：有句子', seg, str(seg)):
+    if not check('前置／復原的提示（這句是誰說的）：有句子', seg, str(seg)):
         return
+    before = q('SELECT speaker FROM segments WHERE id = ?', (seg[0][0],))[0][0]
     ctl('reassign', M, 'new', seg[0][0])
-    wait_until(lambda: q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (M,)), timeout=5)
+    moved = wait_until(lambda: q("SELECT 1 FROM speaker_undo WHERE meeting_id = ? AND label = '把一句改成「新的說話者」說的'", (M,))
+                       and q('SELECT speaker FROM segments WHERE id = ?', (seg[0][0],))[0][0] != before, timeout=5)
+    if not check('前置／復原的提示（這句是誰說的）：改句子寫進資料庫（說明、句子的說話者換了）', moved):
+        return
     ctl('undospeaker', M)
-    wait_until(lambda: not q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (M,)), timeout=5); settle(0.6)
+    undone = wait_until(lambda: not q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (M,))
+                        and q('SELECT speaker FROM segments WHERE id = ?', (seg[0][0],))[0][0] == before, timeout=5)
+    if not check('前置／復原的提示（這句是誰說的）：復原寫進資料庫（句子回到原本的說話者）', undone):
+        return
+    settle(0.6)
     n = notice_now('reassign')
-    check('復原的提示（這句是誰說的）：照上游「已復原：…」、沒有合併那句', n.startswith('已復原：') and UNDO_TAIL not in n, n)
+    check('復原的提示（這句是誰說的）：照上游本次的短句「已復原：把一句改成「新的說話者」說的」', n == '已復原：把一句改成「新的說話者」說的', n)
 
 
 def undo_notice_trial(M):
@@ -2089,10 +2112,60 @@ def r81_seed():
     # 編輯之後，人物頁「不要用這場」：現在 Amy 是 0（快照裡是 1）
     ctl('meetingvoice', row(M, 1)[2], M, 'off')
     wait_until(lambda: row(M, 1)[3] == 0, timeout=5)
-    state = {'meeting': M, 'bob': prints(M, 2), 'amyPerson': person('Amy'), 'bobPerson': person('Bob')}
+    state = {'meeting': M, 'bob': prints(M, 2), 'amyPerson': person('Amy'), 'bobPerson': person('Bob'), **legacy_undo_seed(M)}
     (OUT / 'r81-state.json').write_text(json.dumps(state))
     check('R81：快照裡 Amy 是 1、現在是 0、沒有樣本；Bob 仍 1', flags.get(1) is True and row(M, 1)[3] == 0 and not prints(M, 1)
           and row(M, 2)[3] == 1, f'{flags} {row(M, 1)} {row(M, 2)}')
+
+
+def legacy_undo_seed(M):
+    """FIX-S9（REV-S9FIX P2-1）：升級前留下的復原紀錄。另外兩場各留一筆：合併（Cy → Dee）、「這句是誰說的」。
+    退回 F16 之前時附表整張拿掉，升級補值後附表沒有 merge_from"""
+    others = [m for (m,) in q('SELECT id FROM meetings WHERE deleted_at IS NULL AND id <> ? ORDER BY id', (M,))
+              if q('SELECT count(*) FROM speakers WHERE meeting_id = ?', (m,))[0][0] >= 2]
+    if not check('升級前的復原：另外有兩場至少 2 位說話者', len(others) >= 2, str(others)):
+        return {}
+    LM, LR = others[:2]
+    reset(LM, 2)
+    win(LM, 1, 'Dee', 1)
+    win(LM, 2, 'Cy', 1)
+    ctl('mergespeaker', LM, 2, 1)
+    ok = wait_until(lambda: row(LM, 2) is None and q('SELECT label FROM speaker_undo WHERE meeting_id = ?', (LM,)) == [('把「Cy」合併到「Dee」',)], timeout=5)
+    check('升級前的復原：合併留下 speaker_undo（說明「把「Cy」合併到「Dee」」）', ok, str(q('SELECT label FROM speaker_undo WHERE meeting_id = ?', (LM,))))
+    reset(LR, 2)
+    seg = q("SELECT id, speaker FROM segments WHERE meeting_id = ? AND kind = 'final' AND speaker IS NOT NULL ORDER BY seq DESC LIMIT 1", (LR,))
+    if check('升級前的復原：非合併那場有句子', seg, str(seg)):
+        ctl('reassign', LR, 'new', seg[0][0])
+        ok = wait_until(lambda: q("SELECT 1 FROM speaker_undo WHERE meeting_id = ? AND label = '把一句改成「新的說話者」說的'", (LR,)), timeout=5)
+        check('升級前的復原：「這句是誰說的」留下 speaker_undo', ok)
+    return {'legacyMerge': LM, 'legacyReassign': LR, 'legacySeg': seg[0] if seg else None}
+
+
+def legacy_undo_check(state):
+    """升級後復原升級前留下的紀錄：合併 → 有 F16.4 那句；非合併 → 照上游本次的短句（§F16.4「復原的提示」）"""
+    LM, LR = state.get('legacyMerge'), state.get('legacyReassign')
+    if not check('升級前的復原：seed 留下兩場', LM and LR, str(state)):
+        return
+    extra = q('SELECT meeting_id, merge_from FROM ma_speaker_undo_extra WHERE meeting_id IN (?, ?) ORDER BY meeting_id', (LM, LR))
+    check('升級前的復原：補值寫了兩場的附表、merge_from 都是 NULL（不補寫）', sorted(extra) == sorted([(LM, None), (LR, None)]), str(extra))
+    ctl('select', LM); settle()
+    ctl('undospeaker', LM)
+    ok = wait_until(lambda: row(LM, 2) is not None and not q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (LM,)), timeout=5)
+    if check('前置／升級前的復原（合併）：復原寫進資料庫（Cy 回來、speaker_undo 刪掉）', ok, str(row(LM, 2))):
+        settle(0.6)
+        n = notice_now('legacy-merge')
+        check(f'升級前的復原（合併）：「已復原：把「Cy」合併到「Dee」。{UNDO_TAIL}」', n == f'已復原：把「Cy」合併到「Dee」。{UNDO_TAIL}', n)
+    if not check('前置／升級前的復原（這句是誰說的）：seed 有那一句', state.get('legacySeg'), str(state.get('legacySeg'))):
+        return
+    sid, before = state['legacySeg']
+    ctl('select', LR); settle()
+    ctl('undospeaker', LR)
+    ok = wait_until(lambda: not q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (LR,))
+                    and q('SELECT speaker FROM segments WHERE id = ?', (sid,))[0][0] == before, timeout=5)
+    if check('前置／升級前的復原（這句是誰說的）：復原寫進資料庫（句子回到原本的說話者）', ok):
+        settle(0.6)
+        n = notice_now('legacy-reassign')
+        check('升級前的復原（這句是誰說的）：照上游本次的短句、沒有合併那句', n == '已復原：把一句改成「新的說話者」說的', n)
 
 
 def schema(path):
@@ -2141,6 +2214,7 @@ def r81_downgrade():
 def r81_check():
     state = json.loads((OUT / 'r81-state.json').read_text())
     M = state['meeting']
+    legacy_undo_check(state)   # 先做：R81 的還原、重新辨識不碰這兩場
     rejects = q('SELECT idx, name FROM ma_meeting_edit_rejects WHERE meeting_id = ?', (M,))
     check('R81：升級補值寫了 Amy 的拒絕', any(r[1] == 'Amy' for r in rejects), str(rejects))
     ctl('select', M); settle()

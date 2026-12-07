@@ -11,4 +11,12 @@ final class LockedValue<Value>: @unchecked Sendable {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
     }
+    /// 同一次拿鎖裡換成新值、回傳舊值（取出並清除用；F16 復原的提示）
+    func exchange(_ newValue: Value) -> Value {
+        lock.withLock {
+            let old = stored
+            stored = newValue
+            return old
+        }
+    }
 }
