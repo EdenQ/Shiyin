@@ -177,6 +177,32 @@ def must_fail_semantics():
         print(('ok   ' if ok else 'FAIL ') + f'must_fail {label}：失效對照 {"通過" if got else "FAIL"}（應該 {"通過" if want else "FAIL"}）')
         if not ok:
             out.append(f'must_fail {label}')
+    # 逐條（AllOf，P3-KEEP0）：列出的斷言全部 FAIL 才算命中；只有一部分 FAIL 時整組 FAIL
+    for label, failing, want in (('逐條全部失敗', ('甲', '乙', '丙'), True), ('逐條只有兩條失敗', ('甲', '乙'), False),
+                                 ('逐條只有一條失敗', ('甲',), False)):
+        m = load()
+        m.results.clear()
+        m._ctl_real = noop
+        m.cleanup_after_trial = noop
+
+        def case(M, m=m, failing=failing):
+            for k in ('甲', '乙', '丙'):
+                m.check(f'結果（{k}）：說明', k not in failing)
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.must_fail(case, 1, [], label, m.AllOf(f'結果（{k}）' for k in ('甲', '乙', '丙')))
+        got = bool(m.results) and m.results[-1]['ok']
+        ok = got == want
+        print(('ok   ' if ok else 'FAIL ') + f'must_fail {label}：失效對照 {"通過" if got else "FAIL"}（應該 {"通過" if want else "FAIL"}）')
+        if not ok:
+            out.append(f'must_fail {label}')
+    m = load()
+    names = [c for c, _, _, e in m.POST if isinstance(e, m.AllOf)]
+    ok = len(names) == 2 and all(len(e) == 6 for _, _, _, e in m.POST if isinstance(e, m.AllOf))
+    print(('ok   ' if ok else 'FAIL ') + 'DF22、legacyreopen 的失效對照逐條列出 6 個具名斷言')
+    if not ok:
+        out.append('DF22 逐條')
     return out
 
 

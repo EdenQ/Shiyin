@@ -685,6 +685,11 @@ def restart_check():
 _ctl_real = ctl
 
 
+class AllOf(tuple):
+    """失效對照的「逐條」：列出的每一個具名斷言都要 FAIL（只要有一條沒失敗，整組失效對照就 FAIL；P3-KEEP0）。
+    一般的 expect（list）是「任一條」：至少一條指定的斷言 FAIL"""
+
+
 def must_fail(case, M, skip, label, expect):
     """把 skip 裡的指令（開頭相符）變成沒有作用，再跑一次案例：expect 指定的斷言（名稱包含其中一段）至少一條要 FAIL，
     否則案例在關鍵動作沒發生時也會通過。案例丟出例外是環境錯誤，不算負對照成功（REV5-F16impl P3）"""
@@ -708,9 +713,15 @@ def must_fail(case, M, skip, label, expect):
     del results[start:]
     fails = [r['check'] for r in trial if not r['ok']]
     hit = [f for f in fails if any(e in f for e in expect)]
-    print(f'  （失效對照 {label}：{len(trial)} 項，失敗 {len(fails)}，指定的失敗 {len(hit)}）', flush=True)
+    missed = [e for e in expect if not any(f.startswith(e) for f in fails)] if isinstance(expect, AllOf) else []
+    print(f'  （失效對照 {label}：{len(trial)} 項，失敗 {len(fails)}，指定的失敗 {len(hit)}'
+          + (f'／逐條 {len(expect) - len(missed)}/{len(expect)}' if isinstance(expect, AllOf) else '') + '）', flush=True)
     if error is not None:
         check(f'失效對照：{label} 沒作用時案例跑完（沒有丟例外）', False, repr(error))
+        return
+    if isinstance(expect, AllOf):
+        check(f'失效對照：{label} 沒作用時列出的 {len(expect)} 個斷言逐條 FAIL', not missed,
+              f'沒失敗的：{missed}' if missed else f'{len(expect)} 條都 FAIL')
         return
     check(f'失效對照：{label} 沒作用時指定的斷言一定 FAIL', bool(hit), '、'.join(hit[:2]) or f'失敗的是 {fails[:2]}')
 
@@ -1732,6 +1743,11 @@ def no_voice_trial(entry):
     return trial
 
 
+# DF22 的 6 個入口各自的結果斷言（失效對照逐條要求 FAIL，P3-KEEP0）
+DF22_KEPT = AllOf(f'維持不學結果（{e}）' for e in ('AI 建議單筆套用', 'AI 建議全部套用', '待確認「是」', '待確認「不是，是某某」',
+                                                 'F12.15 可學的建議', '名字選單被擋下「仍要存」'))
+
+
 def case_reopen_only_explicit(M):
     """DF22（FIX-KEEP0，2026-12-04 使用者決定）：旗標 0 的說話者，套用建議、待確認回答、名字選單的「仍要存」都只改名、維持 0；
     改名視窗明確勾上（被擋下後「仍要存」）才打開。聲音用這個案例專用的 186～188（別的案例沒用過）"""
@@ -1808,6 +1824,7 @@ def legacy_reopen_trial(M):
 
 
 legacy_reopen_trial.entry = 'legacyreopen'
+legacy_reopen_trial.of = 'case_reopen_only_explicit'   # F16_CASES 選這個案例時一起跑
 
 
 POST = [   # (案例, 讓它沒作用的指令, 標籤, 一定要 FAIL 的斷言名稱片段)；case.trial 是失效對照跑的縮小版
@@ -1829,8 +1846,8 @@ POST = [   # (案例, 讓它沒作用的指令, 標籤, 一定要 FAIL 的斷言
     (case_keep0_retranscribe, [('mavoice', 'retranscribe')], 'mavoice retranscribe（KEEP0）', ['KEEP0 結果（重新轉錄']),
     (case_reopen_only_explicit, [('mavoice', 'apply'), ('mavoice', 'applyall'), ('malearn', 'reviewyes'), ('malearn', 'review'),
                                  ('mavoice', 'rename'), ('mavoice', 'choose', 'keep')],
-     'apply／applyall／reviewyes／review／rename／仍要存（DF22）', ['維持不學結果（']),
-    (legacy_reopen_trial, [], 'malearn legacyreopen（DF22 之前的規則）', ['維持不學結果（']),
+     'apply／applyall／reviewyes／review／rename／仍要存（DF22）', DF22_KEPT),
+    (legacy_reopen_trial, [], 'malearn legacyreopen（DF22 之前的規則）', DF22_KEPT),
 ]
 case_merge_matrix.trial = lambda M: case_merge_matrix(M, srcs=('manual', 'tag', 'default'), globs=('on',), flags=(1,))
 
@@ -2135,7 +2152,7 @@ def main():
             except Exception as e:  # noqa: BLE001
                 check(f'{name} 跑完', False, repr(e))
         for case, skip, label, expect in MUST + POST:
-            if case.__name__ in only:
+            if case.__name__ in only or getattr(case, 'of', None) in only:
                 must_fail(getattr(case, 'trial', case), M, skip, label, expect)
         check('F16_CASES 只跑了部分案例（正式驗收不能設）', False, ','.join(only))
         return
