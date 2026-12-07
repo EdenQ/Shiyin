@@ -115,8 +115,8 @@ enum ForkVoiceGuard {
         guard choice != .cancel else { return }
         for item in items {
             releases[item.id] = Release(name: item.name, warned: choice == .keep, reason: choice == .nameOnly ? .explicitOff : item.reason)
-            // 「只改名」就是上游的不學（R130.2）；「仍要存」照使用者在改名視窗的選擇，沒經過改名視窗（選單、DEBUG）就是要學
-            // （不照上游「沿用上次」的預設：上次選了只改名時，這次明確說要存）（F15.8）
+            // 「只改名」就是上游的不學（R130.2）。「仍要存」的學／不學由 fork 的學習閘門照放行後的原因決定
+            // （ForkVoiceLearn.released：改名視窗明確勾上才打開；沒有勾選框的入口、建議、待確認照目前的旗標，0 只改名；DF22、F15.8）
             model.renameSpeaker(item.idx, to: item.name, source: item.source, learnVoice: choice == .nameOnly ? false : (item.learnVoice ?? true))
         }
     }

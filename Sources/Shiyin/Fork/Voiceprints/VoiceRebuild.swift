@@ -98,6 +98,7 @@ enum ForkVoiceRebuild {
         let (old, mapping) = taken ?? ([], [:])
         let tagFlags = flagsByName(old.filter { $0.nameSource == "tag" })
         let learnable = try applyTagsInRebuild(db, meetingId, oldFlags: flagsByName(old), tagFlags: tagFlags)
+        try keepDeclinedAfterRetranscribe(db, meetingId, old: old, mapping: mapping)   // KEEP0：沒對應到、像不學那一位的聲音 → 0
         // 重用編號上不對應的舊樣本：同一個舊編號沿用、旗標 1、樣本的人物等於新說話者的（不是 NULL）才留
         for s in try SpeakerName.filter(Column("meeting_id") == meetingId).fetchAll(db) {
             if mapping[s.idx] == s.idx, s.learnVoice, let person = s.personId {
@@ -161,6 +162,9 @@ enum ForkVoiceRebuild {
         var flags: [Int: Bool] = [:]       // 新編號 → 沿用的旗標
         var oldFlags: [String: [Bool]] = [:]
         var tagFlags: [String: [Bool]] = [:]
+        /// KEEP0：上游更新段落之前的句子（id → 秒數、舊說話者）和旗標 0 的舊編號
+        var oldSegments: [Int64: (seconds: Double, speaker: Int?)] = [:]
+        var declined: Set<Int> = []
     }
 
     /// 上游 reassignSpeakers 刪說話者之前的接點（`// MA-FORK(F16)`）
@@ -176,6 +180,11 @@ enum ForkVoiceRebuild {
         let valid = scope.flatMap { $0.fingerprint == ForkRetranscribe.fingerprint(old) && $0.receipt == current ? $0 : nil }
         let byIdx = Dictionary(old.map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })
         var result = Before(oldFlags: flagsByName(old), tagFlags: flagsByName(old.filter { $0.nameSource == "tag" }))
+        result.declined = Set(old.filter { !$0.learnVoice }.map(\.idx))
+        for row in try Row.fetchAll(db, sql: "SELECT id, start, \"end\", speaker FROM segments WHERE meeting_id = ? AND kind = 'final'", arguments: [meetingId]) {
+            let start: Double = row["start"], end: Double = row["end"]
+            result.oldSegments[row["id"]] = (max(0, end - start), row["speaker"])
+        }
         for (new, item) in inherited {
             if let o = valid?.manual[new], let s = byIdx[o] {   // 手動另立：明確的舊編號
                 result.flags[new] = s.learnVoice
@@ -202,9 +211,99 @@ enum ForkVoiceRebuild {
             try db.execute(sql: "UPDATE speakers SET learn_voice = ? WHERE meeting_id = ? AND idx = ?", arguments: [flag, meetingId, idx])
         }
         let learnable = try applyTagsInRebuild(db, meetingId, oldFlags: before.oldFlags, tagFlags: before.tagFlags)
+        try keepDeclinedAfterRediarize(db, meetingId, before)   // KEEP0：名字沒沿用、過半時間來自不學的 → 0
         // 重新辨識讓舊的重新轉錄 pending 失效（即使指紋相同）
         try db.execute(sql: "DELETE FROM ma_retranscribe_pending WHERE meeting_id = ?", arguments: [meetingId])
         _ = try writeOp(db, meetingId, kind: "rediarize", learnable: learnable)
+    }
+
+    // MARK: 名字沒沿用時保守保留「不學」（KEEP0，fork design §F16.3、DF21）
+
+    /// 新說話者的「不學時間」要嚴格過半、而且至少這麼多秒（＝上游存聲紋的最短說話時間）
+    static let keepMinimumSeconds: Double = AppDatabase.voiceprintMinimumSeconds
+
+    /// 重新辨識：shares 是 新編號 → [舊編號（nil：那句沒有舊說話者）: 秒數]；candidates 是還是預設名稱的新編號。
+    /// 回傳要記成 0 的新編號（不學的舊說話者的時間合計 / 總時間 > 0.5，而且合計 ≥ 8 秒）
+    static func keepDeclinedByTime(_ shares: [Int: [Int?: Double]], declined: Set<Int>, candidates: Set<Int>) -> Set<Int> {
+        var result = Set<Int>()
+        for (new, byOld) in shares where candidates.contains(new) {
+            let total: Double = byOld.values.reduce(0, +)
+            let zero: Double = byOld.reduce(0) { sum, item in
+                guard let old = item.key, declined.contains(old) else { return sum }
+                return sum + item.value
+            }
+            if total > 0, zero / total > 0.5, zero >= keepMinimumSeconds { result.insert(new) }
+        }
+        return result
+    }
+
+    struct VoiceItem { var idx: Int; var vector: [Float]; var seconds: Double; var learn: Bool }
+
+    /// 重新轉錄：沒被聲音對應到、還是預設名稱、說話夠長的新說話者，最像的有效舊說話者是不學的、而且 ≥ 0.80（同一個聲音）→ 0
+    static func keepDeclinedByVoice(new: [VoiceItem], old: [VoiceItem], candidates: Set<Int>) -> Set<Int> {
+        let olds = old.filter { $0.seconds >= keepMinimumSeconds && usable($0.vector) }
+        var result = Set<Int>()
+        for n in new where candidates.contains(n.idx) && n.seconds >= keepMinimumSeconds && usable(n.vector) {
+            let scored: [(item: VoiceItem, score: Double)] = olds.compactMap { o -> (item: VoiceItem, score: Double)? in
+                o.vector.count == n.vector.count ? (o, cosine(o.vector, n.vector)) : nil
+            }
+            guard let top = scored.map(\.score).max() else { continue }
+            // 同分時只要有不學的就算最像的是不學（保守，跟舊說話者的讀取順序無關；fork design §F16.3、REV-KEEP0 P3-1）
+            let declinedAtTop = scored.contains { !$0.item.learn && $0.score == top }
+            if declinedAtTop && top >= ForkRetranscribe.voiceThreshold { result.insert(n.idx) }
+        }
+        return result
+    }
+
+    private static func usable(_ v: [Float]) -> Bool { !v.isEmpty && v.allSatisfy(\.isFinite) && v.contains { $0 != 0 } }
+
+    private static func cosine(_ a: [Float], _ b: [Float]) -> Double {
+        var dot: Double = 0, na: Double = 0, nb: Double = 0
+        for i in a.indices {
+            dot += Double(a[i]) * Double(b[i]); na += Double(a[i]) * Double(a[i]); nb += Double(b[i]) * Double(b[i])
+        }
+        return na > 0 && nb > 0 ? dot / (na.squareRoot() * nb.squareRoot()) : 0
+    }
+
+    private static func floats(_ data: Data) -> [Float] { data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } }
+
+    /// 預設名稱的新說話者（標記套名之後）
+    private static func defaultNamed(_ db: Database, _ meetingId: Int64) throws -> Set<Int> {
+        Set(try Int.fetchAll(db, sql: "SELECT idx FROM speakers WHERE meeting_id = ? AND name_source = 'default' AND learn_voice = 1", arguments: [meetingId]))
+    }
+
+    private static func markDeclined(_ db: Database, _ meetingId: Int64, _ idxs: Set<Int>) throws {
+        for idx in idxs.sorted() {
+            try db.execute(sql: "UPDATE speakers SET learn_voice = 0 WHERE meeting_id = ? AND idx = ?", arguments: [meetingId, idx])
+            try db.execute(sql: "DELETE FROM voiceprints WHERE meeting_id = ? AND speaker_idx = ?", arguments: [meetingId, idx])   // 不變量
+        }
+        if !idxs.isEmpty { log.info("rebuild kept decline for \(idxs.count) unnamed speakers in meeting \(meetingId)") }
+    }
+
+    /// `after` 套完標記之後：同一批句子，舊說話者 → 新說話者的時間
+    static func keepDeclinedAfterRediarize(_ db: Database, _ meetingId: Int64, _ before: Before) throws {
+        guard !before.declined.isEmpty else { return }
+        var shares: [Int: [Int?: Double]] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT id, speaker FROM segments WHERE meeting_id = ? AND kind = 'final'", arguments: [meetingId]) {
+            guard let new = row["speaker"] as Int?, let old = before.oldSegments[row["id"] as Int64] else { continue }
+            shares[new, default: [:]][old.speaker, default: 0] += old.seconds
+        }
+        let candidates = try defaultNamed(db, meetingId).subtracting(before.flags.keys)
+        try markDeclined(db, meetingId, keepDeclinedByTime(shares, declined: before.declined, candidates: candidates))
+    }
+
+    /// `rebuilt` 套完標記之後：沒被聲音對應到的新說話者跟舊說話者比聲音
+    static func keepDeclinedAfterRetranscribe(_ db: Database, _ meetingId: Int64, old: [SpeakerName], mapping: [Int: Int]) throws {
+        guard old.contains(where: { !$0.learnVoice }) else { return }
+        let olds: [VoiceItem] = old.compactMap { s -> VoiceItem? in
+            s.embedding.map { VoiceItem(idx: s.idx, vector: floats($0), seconds: s.speechSeconds, learn: s.learnVoice) }
+        }
+        let rows = try SpeakerName.filter(Column("meeting_id") == meetingId).fetchAll(db)
+        let news: [VoiceItem] = rows.compactMap { s -> VoiceItem? in
+            s.embedding.map { VoiceItem(idx: s.idx, vector: floats($0), seconds: s.speechSeconds, learn: s.learnVoice) }
+        }
+        let candidates = try defaultNamed(db, meetingId).subtracting(mapping.keys)
+        try markDeclined(db, meetingId, keepDeclinedByVoice(new: news, old: olds, candidates: candidates))
     }
 
     // MARK: 標記套名（原本的 applySpeakerTags，搬進重建交易；正式、DEBUG 共用）

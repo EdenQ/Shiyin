@@ -41,6 +41,7 @@ struct SpeakerName: Codable, FetchableRecord, PersistableRecord, Hashable {
     var personId: Int64?
     var embedding: Data?
     var learnVoice: Bool = true
+    var speechSeconds: Double = 0
 }
 struct SpeakerTag: Codable, FetchableRecord, TableRecord {
     static let databaseTableName = "speaker_tags"
@@ -53,6 +54,7 @@ struct Segment: Codable, FetchableRecord, TableRecord, SpeakerSpan {
     var id: Int64?; var start: Double; var end: Double; var speaker: Int?
 }
 enum ForkRetranscribe {
+    static let voiceThreshold = 0.80
     static func fingerprint(_ entries: [(idx: Int, embedding: Data?)]) -> String {
         let text = entries.sorted { $0.idx < $1.idx }.map { "\($0.idx):\($0.embedding?.base64EncodedString() ?? "-")" }.joined(separator: "\n")
         return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -69,6 +71,7 @@ enum ForkVoiceLearn {
     static func learn(_ app: AppDatabase, _ meetingId: Int64, idx: Int, name: String, source: String, reason: Reason) throws {}
 }
 final class AppDatabase: @unchecked Sendable {
+    static let voiceprintMinimumSeconds = 8.0
     let pool: DatabasePool
     init(path: String) throws {
         pool = try DatabasePool(path: path)
@@ -76,7 +79,7 @@ final class AppDatabase: @unchecked Sendable {
             try db.execute(sql: """
                 CREATE TABLE meetings (id INTEGER PRIMARY KEY, title TEXT, meeting_date TEXT, source_filename TEXT, audio_file TEXT, created_at TEXT, updated_at TEXT);
                 CREATE TABLE speakers (meeting_id INTEGER, idx INTEGER, name TEXT, name_source TEXT DEFAULT 'default', person_id INTEGER,
-                                       embedding BLOB, learn_voice INTEGER DEFAULT 1, PRIMARY KEY (meeting_id, idx));
+                                       embedding BLOB, learn_voice INTEGER DEFAULT 1, speech_seconds REAL DEFAULT 0, PRIMARY KEY (meeting_id, idx));
                 CREATE TABLE speaker_tags (id INTEGER PRIMARY KEY, meeting_id INTEGER, start REAL, end REAL, name TEXT, kind TEXT, created_at TEXT);
                 CREATE TABLE segments (id INTEGER PRIMARY KEY, meeting_id INTEGER, seq INTEGER, start REAL, end REAL, text TEXT, speaker INTEGER, kind TEXT);
                 CREATE TABLE jobs (id INTEGER PRIMARY KEY, meeting_id INTEGER, kind TEXT, status TEXT, created_at TEXT NOT NULL, started_at TEXT);
@@ -105,6 +108,7 @@ var result = try ForkVoiceScopeCheck.run(a, b)
 let c = try AppDatabase(path: dir.appendingPathComponent("c.sqlite").path)
 try c.pool.write { db in try db.execute(sql: "INSERT INTO meetings (id, title) VALUES (1, 'r')") }
 for (k, v) in try ForkVoiceScopeCheck.receipts(c) { result["receipt." + k] = v }
+for (k, v) in ForkVoiceScopeCheck.keep0() { result["keep0." + k] = v }
 let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
 print(String(decoding: data, as: UTF8.self))
 '''
@@ -121,6 +125,20 @@ MUTATIONS = [
                                  'true else { return }'),
                                 ('            guard attempt else { return }\n', '')],
      ['receipt.cancelledAfterCommitLeavesNext', 'receipt.rollbackAfterOpLeavesCommitted']),
+    # KEEP0（fork design §F16.3、§F16.9 第 16 項）
+    ('KEEP0 一半也觸發', [('zero / total > 0.5', 'zero / total >= 0.5')], ['keep0.timeHalfNotTriggered']),
+    ('KEEP0 不看最短秒數', [('zero / total > 0.5, zero >= keepMinimumSeconds', 'zero / total > 0.5'),
+                         ('where candidates.contains(n.idx) && n.seconds >= keepMinimumSeconds && usable(n.vector)', 'where candidates.contains(n.idx) && usable(n.vector)')],
+     ['keep0.timeShortNotTriggered', 'keep0.voiceShortNotTriggered']),
+    ('KEEP0 不看候選（名字沿用的也改）', [('for (new, byOld) in shares where candidates.contains(new) {', 'for (new, byOld) in shares {'),
+                                    ('for n in new where candidates.contains(n.idx) && ', 'for n in new where ')],
+     ['keep0.timeNotCandidateUnchanged', 'keep0.voiceMappedNotCandidate']),
+    ('KEEP0 聲音不看門檻', [('if declinedAtTop && top >= ForkRetranscribe.voiceThreshold', 'if declinedAtTop')],
+     ['keep0.voiceUnlikeNotTriggered']),
+    # FIX-KEEP0（REV-KEEP0 P3-1）：改回只看 max(by:) 的那一位（同分時取第一個）→ 可學的在前面時漏掉
+    ('KEEP0 同分照輸入順序', [('let declinedAtTop = scored.contains { !$0.item.learn && $0.score == top }',
+                            'let declinedAtTop = scored.max(by: { $0.score < $1.score }).map { !$0.item.learn } ?? false')],
+     ['keep0.voiceTieLearnableFirst']),
 ]
 
 
@@ -132,7 +150,8 @@ def build_and_run(rebuild, work, tag):
     if not obj.exists():
         raise SystemExit('Missing DEBUG GRDB.o; run the DEBUG build first')
     exe = work / f'scope-check-{tag}'
-    subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-D', 'DEBUG', '-module-cache-path', str(work / 'modules'),
+    keep0 = [] if 'keepDeclinedByTime' in rebuild else ['-D', 'MA_NO_KEEP0']   # --rev 換成 KEEP0 之前的版本：那一組不編
+    subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-D', 'DEBUG', *keep0, '-module-cache-path', str(work / 'modules'),
                     '-I', str(products), '-I', str(grdb),
                     str(work / 'main.swift'), str(work / 'Stubs.swift'), str(work / 'VoiceRebuild.swift'),
                     str(ROOT / 'Sources/Shiyin/Fork/Voiceprints/VoiceScopeCheck.swift'),

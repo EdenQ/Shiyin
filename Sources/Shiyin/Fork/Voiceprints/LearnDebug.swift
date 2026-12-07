@@ -60,6 +60,8 @@ extension ForkDebug {
             }
         case "failsource":   // malearn failsource：下一次寫聲紋來源紀錄時失敗（整筆學習回滾）
             ForkVoiceLearn.debugFailSource.value = true
+        case "legacyreopen":   // malearn legacyreopen on|off：失效對照，回到 DF22 之前的打開規則（fork design §F16.9 第 17 項）
+            ForkVoiceLearn.debugLegacyReopen.value = args.count > 2 && args[2] == "on"
         case "reviewyes":   // malearn reviewyes <會議> <說話者,說話者…>：待確認的說話者題目回答「是」（上游 answerSpeakerQuestions）
             if let meeting, args.count > 3 {
                 select(meeting)
@@ -95,6 +97,7 @@ extension ForkDebug {
                     try db.execute(sql: "INSERT INTO meetings (id, title, meeting_date, source_filename, audio_file, created_at, updated_at) VALUES (1, 'r', 'x', 'r.wav', 'r.wav', 'x', 'x')")
                 }
                 for (k, v) in try ForkVoiceScopeCheck.receipts(e) { result["receipt." + k] = v }
+                for (k, v) in ForkVoiceScopeCheck.keep0() { result["keep0." + k] = v }
                 write(result, to: args[2])
             } catch {
                 write(["error": error.logSummary], to: args[2])

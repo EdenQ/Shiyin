@@ -108,7 +108,12 @@ extension ForkVoiceLearn {
         case .explicitOn, .reviewAnswer: return reason
         case .explicitOff: return .explicitOff
         case .keepShown: return .keepShown
-        case .keepCurrent: return .explicitOn          // 沒有勾選框：F15.8「仍要存」就是要存
+        case .keepCurrent:
+            // 沒有勾選框：「仍要存」只確認名字、照目前的旗標（1 照 F15.8 存、記「提醒過」；0 不學，DF22）
+            #if DEBUG
+            if ForkVoiceLearn.debugLegacyReopen.value { return .explicitOn }
+            #endif
+            return .keepCurrent
         case .suggestionDeclined: return .suggestionDeclined
         case .suggestionStale: return .suggestionStale
         case .suggestion(let ticket?):
