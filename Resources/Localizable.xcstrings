@@ -12437,6 +12437,23 @@
         }
       }
     },
+    "已復原：%@。這場合併時刪掉的聲音樣本不會回來。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤销：%@。这场合并时删掉的声音样本不会回来。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undone: %@. Voice samples deleted when merging in this meeting won't come back."
+          }
+        }
+      }
+    },
     "已截圖": {
       "extractionState": "manual",
       "localizations": {

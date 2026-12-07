@@ -198,11 +198,18 @@ def must_fail_semantics():
         if not ok:
             out.append(f'must_fail {label}')
     m = load()
-    names = [c for c, _, _, e in m.POST if isinstance(e, m.AllOf)]
-    ok = len(names) == 2 and all(len(e) == 6 for _, _, _, e in m.POST if isinstance(e, m.AllOf))
+    df22 = [e for _, _, _, e in m.POST if e is m.DF22_KEPT]
+    ok = len(df22) == 2 and len(m.DF22_KEPT) == 6
     print(('ok   ' if ok else 'FAIL ') + 'DF22、legacyreopen 的失效對照逐條列出 6 個具名斷言')
     if not ok:
         out.append('DF22 逐條')
+    # S9FIX：復原的提示有失效對照（malearn undonotice off），逐條列出合併復原（全域開、關）兩個斷言
+    notice = [(c, e) for c, _, _, e in m.POST if getattr(c, 'entry', None) == 'undonotice']
+    ok = (len(notice) == 1 and isinstance(notice[0][1], m.AllOf) and len(notice[0][1]) == 2
+          and getattr(notice[0][0], 'of', None) == 'case_undo_notice')
+    print(('ok   ' if ok else 'FAIL ') + '復原的提示：失效對照逐條列出合併復原的 2 個斷言')
+    if not ok:
+        out.append('復原的提示 逐條')
     return out
 
 

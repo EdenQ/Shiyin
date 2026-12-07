@@ -230,6 +230,59 @@ def case_undo(M):
     invariant('復原')
 
 
+UNDO_TAIL = '這場合併時刪掉的聲音樣本不會回來。'
+
+
+def notice_now(tag):
+    """app 目前的提示（state 的 noticeMessage；畫面上 3 秒後消失，讀之前不要等太久）"""
+    path = OUT / f'notice-{tag}.json'
+    if path.exists():
+        path.unlink()
+    ctl('state', path)
+    wait_until(lambda: path.exists(), timeout=5)
+    return json.loads(path.read_text()).get('noticeMessage', '') if path.exists() else ''
+
+
+def case_undo_notice(M):
+    """復原的提示（requirements F16.4、design §F16.4「復原的提示」、§F16.9 第 18 項，S9FIX）：
+    復原合併 → 多一句「這場合併時刪掉的聲音樣本不會回來。」（全域開、關都一樣）；復原「這句是誰說的」→ 照上游、沒有這句"""
+    for glob, label in (('on', '復原的提示（合併）'), ('off', '復原的提示（合併、全域關）')):
+        reset(M, 3)
+        win(M, 1, 'Amy', 1)
+        win(M, 2, 'Bob', 1)
+        ctl('malearn', 'global', glob); settle(0.3)
+        ctl('mergespeaker', M, 2, 1)
+        wait_until(lambda: row(M, 2) is None, timeout=5)
+        ctl('undospeaker', M)
+        wait_until(lambda: row(M, 2) is not None, timeout=5); settle(0.6)
+        n = notice_now(glob)
+        check(f'{label}：「已復原：把「Bob」合併到「Amy」。{UNDO_TAIL}」', n == f'已復原：把「Bob」合併到「Amy」。{UNDO_TAIL}', n)
+        ctl('malearn', 'global', 'on'); settle(0.3)
+    reset(M, 3)
+    seg = q("SELECT id FROM segments WHERE meeting_id = ? AND kind = 'final' AND speaker IS NOT NULL ORDER BY seq DESC LIMIT 1", (M,))
+    if not check('復原的提示（這句是誰說的）前置：有句子', seg, str(seg)):
+        return
+    ctl('reassign', M, 'new', seg[0][0])
+    wait_until(lambda: q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (M,)), timeout=5)
+    ctl('undospeaker', M)
+    wait_until(lambda: not q('SELECT 1 FROM speaker_undo WHERE meeting_id = ?', (M,)), timeout=5); settle(0.6)
+    n = notice_now('reassign')
+    check('復原的提示（這句是誰說的）：照上游「已復原：…」、沒有合併那句', n.startswith('已復原：') and UNDO_TAIL not in n, n)
+
+
+def undo_notice_trial(M):
+    """失效對照：DEBUG 不換提示（malearn undonotice off），合併復原的提示斷言一定要 FAIL"""
+    _ctl_real('malearn', 'undonotice', 'off'); settle(0.3)
+    try:
+        case_undo_notice(M)
+    finally:
+        _ctl_real('malearn', 'undonotice', 'on'); settle(0.3)
+
+
+undo_notice_trial.entry = 'undonotice'
+undo_notice_trial.of = 'case_undo_notice'   # F16_CASES 選這個案例時一起跑
+
+
 def case_people_and_delete(M):
     reset(M, 3)
     win(M, 1, 'Amy', 1)
@@ -736,6 +789,7 @@ def cleanup_after_trial():
             wait_until(lambda: not q('SELECT 1 FROM meeting_edits WHERE meeting_id = ?', (mid,)), timeout=30)
         _ctl_real('malearn', 'global', 'on'); settle(0.3)
         _ctl_real('malearn', 'legacyreopen', 'off')
+        _ctl_real('malearn', 'undonotice', 'on')
     except Exception:  # noqa: BLE001
         pass
 
@@ -1848,6 +1902,7 @@ POST = [   # (案例, 讓它沒作用的指令, 標籤, 一定要 FAIL 的斷言
                                  ('mavoice', 'rename'), ('mavoice', 'choose', 'keep')],
      'apply／applyall／reviewyes／review／rename／仍要存（DF22）', DF22_KEPT),
     (legacy_reopen_trial, [], 'malearn legacyreopen（DF22 之前的規則）', DF22_KEPT),
+    (undo_notice_trial, [], 'malearn undonotice off（復原的提示）', AllOf(('復原的提示（合併）', '復原的提示（合併、全域關）'))),
 ]
 case_merge_matrix.trial = lambda M: case_merge_matrix(M, srcs=('manual', 'tag', 'default'), globs=('on',), flags=(1,))
 
@@ -2156,7 +2211,7 @@ def main():
                 must_fail(getattr(case, 'trial', case), M, skip, label, expect)
         check('F16_CASES 只跑了部分案例（正式驗收不能設）', False, ','.join(only))
         return
-    for case in (case_rename, case_guard, case_merge, case_undo, case_people_and_delete, case_global_off_rename,
+    for case in (case_rename, case_guard, case_merge, case_undo, case_undo_notice, case_people_and_delete, case_global_off_rename,
                  case_retranscribe_declined, case_tag_rebuild, case_tickets, case_receipt, case_pools, case_rediarize,
                  *[c for c, _, _, _ in MUST], *dict.fromkeys(c for c, _, _, _ in POST if not hasattr(c, 'entry')), case_no_voice_more):
         try:

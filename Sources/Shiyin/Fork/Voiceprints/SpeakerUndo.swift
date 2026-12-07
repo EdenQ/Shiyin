@@ -105,6 +105,9 @@ enum ForkSpeakerUndo {
         let byIdx = Dictionary(saved.map { ($0.idx, $0) }, uniquingKeysWith: { a, _ in a })
         let rejects = decodeRejects(row)
         let mergeFrom: Int? = row["merge_from"], mergeInto: Int? = row["merge_into"], mergeHash: String? = row["merge_hash"]
+        if mergeFrom != nil, let label = try String.fetchOne(db, sql: "SELECT label FROM speaker_undo WHERE meeting_id = ?", arguments: [meetingId]) {
+            ForkUndoNotice.pending.value = .init(meetingId: meetingId, label: label)   // 復原的是合併：換提示（§F16.4「復原的提示」）
+        }
         // 3. 合併後拒絕了混合聲音：兩位都不學
         let mixedRejected = mergeInto.map { into in
             rejects.contains { $0.idx == into && (mergeHash == nil || $0.voiceHash == mergeHash) }
