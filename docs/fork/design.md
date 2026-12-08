@@ -343,6 +343,15 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 - 整併之後再加 F17 的 5 行（§F17.3），變成 **99**（第 100 個沒有用）。
 - **驗證整併沒有改變行為：** check.sh #5、#6（標記、封包帶標記、編輯和重讀）、#7（暫停麥克風的錄音檔、即時逐字稿的混音）、#9、#10（議題切段、分段複製）、#18（標準答案）、#19 的 `maimport topics`（F4 篩選跟上游等價、線性）、I1、I2（接點）。
 
+**第三次整併：1 行**（REV2-A12，2026-12-08；給 F17 的「安裝錄音」接點騰位子，DF23）：
+
+- **AppModel `reloadDetail` 的 `if parts.contains(.speakerTags) { updated.speakerTags = … }`（F2）→ 還原成上游原樣（拿掉這一行）。**
+  - fork 用 `.speakerTags` 局部重讀的只有 F2 自己的 5 個地方加 1 個 DEBUG：錄音中標記、標記一行、清掉一行的標記、刪標記、`tagspeaker add`。都是 `perform(.detail([.speakerTags])) { … }`。
+  - 改成 fork 的 `AppModel.forkPerformTags { … }`：先照舊 `perform(.detail([.speakerTags]))`（`reloadDetail` 對 `.speakerTags` 已經不做事，只有 `detail = updated`、`syncReviewDraft`），再 `forkReloadTags()`：選取的會議就是 detail 那一場時，設 `detail.speakerTags`，setter 用當下的段落重算對應（第二次整併的第 3 項）。
+  - `perform` 是同步的。`reloadDetail` 遇到「選取的不是 detail 那一場」時整份重讀（含標記），`forkReloadTags` 這時不做事，結果跟原本一樣。
+  - 跟原本的差別只有：detail 多換一次（先換、再換標記），最後的狀態相同。`syncReviewDraft` 不看標記。
+  - **回歸：** #19 在錄完的會議上 `tagspeaker add` 再 `tagspeaker delete`，每次讀 `state` 的 `speakerTags`（fork 的 DEBUG 欄位，畫面上 detail 的標記名字）和 `detailMeetingId`，要跟資料庫一致；#5、#6 照跑。
+
 **這次也沒選的候選：**
 - ReleaseNotes 的兩行（F7）：改成一行要讓 fork 的挑選先試、上游的三元運算接在 `??` 後面，要加括號，就得改上游那兩行。
 - SpeakerEdits、Voiceprints 包上游 private 函式的 `fork…` 包裝：同 DF10，擠成一行不算真的減少。
@@ -1954,21 +1963,30 @@ requirements F17。上游在 5.5.1 之後（AGPL）修了同樣的兩個問題�
 
 - **原因：** `MeetingPackage.importPackage` 建好會議後才複製錄音、寫逐字稿、標記、紀錄、文件。中間任一步失敗，`catch` 刪會議、`removeItem(at: meeting.audioURL)`。封包沒帶錄音時 `audioFile` 是空字串，`Paths.audioDir.appendingPathComponent("")` 就是 `audio/` 本身，整個資料夾被刪（連 `audio/recording/`）。
 - **還有一種情況會刪到別人的檔（REV-A12 P2-1）：** 目的檔本來就在。例如還原舊的資料庫後，下一個會議 id 撞到備份之後才錄、留在 `audio/` 的錄音（acceptance-mac 的還原說明）。`copyItem` 因為目的檔已存在而失敗、沒有寫它，清理卻照樣刪掉那個檔。
-- **做法：** 那一行換成 `ForkImportGuard.removeImportedAudio(meeting, after: error)`，只刪「這次複製進來的錄音檔」：
-  - 先確認是「這場會議自己的錄音檔」，條件全部成立才算：
-    - `audioFile` 不是空的；
-    - 標準化後的路徑在 `audio/` 底下一層；
-    - 檔名是「會議 id.副檔名」（`insertMeeting` 取的名字）；
-    - `lstat` 看是一般檔（不跟著符號連結、不是資料夾）。
-  - 失敗的原因是「目的檔已存在」（`NSCocoaErrorDomain` 516，`NSDestinationFilePath` 就是這個檔；說不出是哪個檔的 516 也保守不刪）：不刪。
-  - **其他失敗：** `copyItem` 不覆寫，目的檔在就先失敗，所以能走到別的錯誤時，這個檔一定是這次的 `copyItem` 建立的（複製到一半的也算）。用 `unlink` 刪，不遞迴。
-- 結果：目的檔已存在時匯入失敗、原檔內容不變、沒有半場會議（`insertMeeting` 的那一場被上游的清理刪掉）。
+- **用錯誤碼推斷不夠（REV2-A12 P2-1）：** 上一版只在 516（目的檔已存在）時不刪、其他錯誤就刪。但來源檔不可讀（513）、來源在驗證後消失（260）時，`copyItem` 先因為來源失敗，目的檔就算本來就在也不是 516，照樣被刪。錯誤碼、檔名、檔案類型都證明不了「這個檔是這次建立的」。
+- **做法：用「這次成功安裝」的證明決定能不能刪**（兩個接點）：
+  1. **複製錄音那一行**換成 `ForkImportGuard.installAudio(from:to:)`：
+     - 先複製到 `audio/` 裡這次匯入獨占的暫存檔（`.ma-import-<UUID>.<副檔名>`，同一個磁碟區）；
+     - 再用 `renamex_np(…, RENAME_EXCL)` 原子地裝到目的檔：目的檔已存在就失敗（`EEXIST` → `fileWriteFileExists`），不動原檔；
+     - 成功後用 `lstat` 記下這場會議的安裝證明（路徑、`st_dev`、`st_ino`）；
+     - 複製或安裝失敗時刪掉自己的暫存檔再丟出錯誤，目的檔一律沒被碰過。
+  2. **`catch` 的清理**換成 `ForkImportGuard.removeImportedAudio(meeting)`：
+     - 沒有這場會議的安裝證明（沒帶錄音、複製失敗、安裝失敗）就什麼都不刪；
+     - 有證明時，先用 `renamex_np(RENAME_EXCL)` 把目的檔原子地移到一個獨占的暫存名字；
+     - 在那個名字上 `lstat` 比對 `st_dev`、`st_ino` 是不是安裝的那一個、而且是一般檔；
+     - 對得上才 `unlink`（不遞迴、不跟著符號連結）；對不上就移回原名（移不回去就留著、寫 log），不刪。
+     - 先移走再比對，所以比對和刪除之間同名路徑被換掉，也刪不到別的檔。
+- 結果：
+  - 目的檔已存在：匯入失敗，原檔內容不變，沒有半場會議，沒有暫存檔。不管來源是可讀、不可讀還是消失。
+  - 複製到一半失敗：只清自己的暫存檔。
+  - 安裝之後才失敗（寫資料庫等）：只刪安裝的那一個檔。
 - **沒選的做法：**
-  - 先複製到獨占的暫存位置、再不覆寫地裝到目的檔：要改上游複製錄音那一行，多 1 個接點，而 `copyItem` 本來就不覆寫，用失敗的原因判斷就夠。
-  - `insertMeeting` 避開已存在的檔名：要改上游取檔名那一行，多 1 個接點，而且改了檔名規則。
+  - 用錯誤碼推斷（上一版）：見上。
+  - `insertMeeting` 避開已存在的檔名：改了檔名規則，還是證明不了安裝之後那個檔沒被換掉。
+- **接點：** 多改「複製錄音」那一行（+1），同時照 §F0.7 第三次整併收 1 行（`reloadDetail` 的 `.speakerTags`），總數維持 99。
 - **一般錄音匯入（`Importer.importFile`）有同樣的同名碰撞：** 複製或搬移因為目的檔已存在而失敗時，清理一樣刪掉目的檔（搬移的情況會把它搬到使用者選的位置）。
-  - 要改上游 `Importer` 清理的那一行，多 1 個接點、會到 100。
-  - 不在這次範圍，記在 tasks IG2：要先再整併接點，或由使用者決定。
+  - 建議沿用同一套所有權規則：複製、搬移都先到暫存、不覆寫地裝、記下安裝證明，清理只動有證明的檔。
+  - 要改上游 `Importer` 複製、清理那兩行（+2），接點會超過 99。記在 tasks IG2：要先再整併，或由使用者決定。
 - fork 其他刪錄音的地方都已經擋住空的 `audioFile`：
   - 錄音匯入（`Importer`）一定有副檔名；
   - 編輯會議、壓縮、永久刪除先看 `hasAudio`。
@@ -1990,7 +2008,9 @@ requirements F17。上游在 5.5.1 之後（AGPL）修了同樣的兩個問題�
 | 匯出字幕 | `TimeFormat.subtitle`（`Model/MeetingNotes.swift`） | `ForkImportGuard.subtitle`：資料庫裡已經有的怪時間也不讓 `Int()` 當掉 |
 | 會議紀錄的文字時間 | `TimeFormat.seconds`（`Model/MeetingNotes.swift`） | `ForkImportGuard.textSeconds`：飽和累加。一般的值、格式（全形冒號、括號、「03:15–05:20」取開頭）結果不變；不是時間的照舊回 nil |
 
-**倒退、零長度的 cue：** 照收不調整，跟上游一樣，匯出照存的時間寫。字幕檔本來就可能有這種 cue；兩端都超過上限時會變成零長度（1e9 → 1e9），也照收。
+**倒退、零長度的 cue：**
+- **匯入：** 照收不調整，跟上游一樣。字幕檔本來就可能有這種 cue；兩端都超過上限時會變成零長度（1e9 → 1e9），也照收。
+- **匯出：** 照上游 `Exporters`（srt、vtt）既有的做法，結束時間先取 `max(end, start + 0.5)` 補足最短 0.5 秒，再交給 `TimeFormat.subtitle` 夾到上限後格式化。所以倒退、零長度的 cue 匯出時會有 0.5 秒；開始時間在上限附近時，補足後又被夾回上限，仍可能是零長度（例如 1e9 → 1e9）。
 
 **顯示安全與入庫正規化的分別（REV-A12 P3-2）：**
 
@@ -2010,13 +2030,14 @@ requirements F17。上游在 5.5.1 之後（AGPL）修了同樣的兩個問題�
 | # | 上游檔 | 那一行 | 功能 |
 |---|---|---|---|
 | 1 | `IO/Package.swift` | `catch` 裡 `ForkImportGuard.removeImportedAudio(meeting)`（換掉 `removeItem(at: meeting.audioURL)`） | F17.1 |
+| 6 | `IO/Package.swift` | 複製錄音那一行 `try ForkImportGuard.installAudio(from: dir.appendingPathComponent(audioName), to: meeting)`（換掉 `copyItem(at:to: meeting.audioURL)`） | F17.1 |
 | 2 | `IO/Package.swift` | `Segment(… start: ForkImportGuard.clamp(s.start), end: ForkImportGuard.clamp(s.end) …` | F17.2 |
 | 3 | `IO/Package.swift` | `TranscriptImporter.seconds` 的 `return ForkImportGuard.seconds(…)` | F17.2 |
 | 4 | `Model/MeetingNotes.swift` | `TimeFormat.subtitle` 的 `Int((ForkImportGuard.subtitle(seconds) * 1000).rounded())` | F17.2 |
 | 5 | `Model/MeetingNotes.swift` | `TimeFormat.seconds` 的 `return ForkImportGuard.textSeconds(…)` | F17.2 |
 
-- 1 號接點的呼叫多帶 `error`，行數不變。
-- 先照 §F0.7 第二次整併收 5 行（99 → 94），加上這 5 行是 **99**。
+- 先照 §F0.7 第二次整併收 5 行（99 → 94），加上 1～5 號是 99。
+- 6 號（REV2-A12）再照 §F0.7 第三次整併收 1 行，維持 **99**。
 
 ### F17.4 驗證（check.sh 第 19 項，`scripts/fork/f17-import-guard-check.py`）
 
@@ -2028,7 +2049,13 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id，跑真的匯入、匯出�
 - 在 `audio/` 放兩個假的別場錄音和 `recording/`，在暫存資料庫加觸發器（`package` 來源的會議寫逐字稿時 `RAISE(ABORT)`）。
 - 沒帶錄音的封包：失敗後 `audio/`、`recording/`、兩個檔都在（內容逐位元組相同），沒有多出會議。
 - 帶錄音的封包：只刪這次複製進來的檔。
-- **目的檔已存在：** 先在 `audio/` 放「下一個會議 id.wav」，再匯入帶錄音的封包。匯入失敗，原檔內容不變，沒有多出會議。
+- **目的檔已存在**（先在 `audio/` 放「下一個會議 id.wav」）：
+  - 來源可讀；
+  - 來源讀不到：封包裡的錄音權限是 000，app 解開後 `copyItem` 回 513；
+  - 來源消失：DEBUG 的 `maimport fault vanish` 在複製前刪掉來源，回 260。
+  - 三種都要：匯入失敗、原檔逐位元組不變、沒有多出會議、`audio/` 沒有 `.ma-import-*` 暫存檔。
+- **複製到一半失敗**（`maimport fault partial`：暫存檔寫好後、安裝前丟出錯誤）：暫存檔清掉、目的檔沒有出現、沒有多出會議。
+- **安裝之後才失敗**（觸發器在寫逐字稿時失敗）：這次裝上的錄音被刪、別場的檔在、沒有暫存檔。
 - 拿掉觸發器、沒有撞名時，同一個封包照常匯入，錄音內容對。
 
 **A2：**
@@ -2044,6 +2071,9 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id，跑真的匯入、匯出�
 - 舊資料：直接在暫存資料庫把一場的紀錄改成溢位的時間、一句改成 1e300：
   - 選這場不當掉；
   - 匯出 srt 的回執是 `ok`，第一句照原樣，1e300 那句是 `277777:46:40,000`。
+- 「選這場不當掉」都要讀回 `state` 的 `selection` 和 fork 的 `detailMeetingId`，等於那一場才算（REV2-A12 P3-2）。
+
+**DF23 第三次整併（F2 標記）：** 在錄完的會議上 `tagspeaker add`、`tagspeaker delete`，每次讀回 `state` 的 `speakerTags`，要跟資料庫的標記一致。
 
 **DF23（F4）：** `maimport topics 100/300/600`：
 - 等價：跟上游 `shownTopic` 逐一相同，`topicBranches` 對得上，顯示一半；
@@ -2051,10 +2081,10 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id，跑真的匯入、匯出�
 
 **失效對照**（`maimport guard off`，DEBUG 才有：`ForkImportGuard` 回到修正前的寫法），五條都要 FAIL，各自的前置要成立才算命中（5/5）：
 - A1 沒帶錄音 → `audio/` 被刪；
-- A1 目的檔已存在 → 原檔被刪；
+- A1 目的檔已存在、來源讀不到（513）→ 原檔被刪（上一版的錯誤碼推斷也會這樣；guard off 回到最早的寫法）；
 - A2 封包時間沒夾；
 - A2 srt 負數、太大沒擋沒夾；
-- A2 文字時間不飽和（`99999999:00:00` 回 3.6e11）。
+- A2 文字時間不飽和：`99999999:00:00` 回 3.6e11。對照的回執要有 `seconds` 欄位、而且正好等於舊的值才算命中（REV2-A12 P3-2）。
 
 對照前先清掉主案例留下的溢位紀錄時間：guard off 時重讀到它們就是修正前的當掉，由主案例守住，不是這裡的對照。
 
@@ -2179,5 +2209,5 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id，跑真的匯入、匯出�
 | DF20 | 聲紋學習改成「每次寫入帶有型別的原因，在寫入交易最前面用資料庫當下的值決定連結、刪舊樣本、旗標、能否新增」；重建說話者時在同一筆重建交易把「不學」寫到新的說話者，暫時對不上的名字存成有範圍、用完即消耗的 pending；標記套名也搬進重建交易，交易後只剩「學標記的聲音」並以 op_id 同代消耗；說話者復原、還原編輯前用 fork 附表，外鍵掛上游的父列、SHA-256 當額外核對，明確拒絕在發生時就記錄；重新轉錄的重建交易同時清掉重用編號上不對應的舊樣本；交易後的學習與 F12.15 都以 UUID 判斷同代；UI 的提交帶這一次開啟的資料（F16，2026-12-01 使用者決定 Q1、Q3、Q5、N2；REV-voiceprint、REV-F16spec～REV6-F16spec） | 在上游 `learnVoiceprint` 既有接點裡事後判斷＋TEMP 觸發器記被覆寫前的值、拒絕名單（AN-voiceprint 方案 A）：判斷時舊樣本已刪、人已連、來源已寫，回 false 也回不到原狀；AFTER UPDATE 會在判斷前就把拒絕名單清掉（REV-voiceprint 已重現）；TEMP 只在同一條寫入連線，GoldenDump 的獨立 pool、重開 app、重建與套名之間結束都會漏。直接改上游 `learnVoiceprint` 的簽章與語意（方案 B 整個搬進上游）：違反 §F0、上游行數多，GoldenDump 的上游語意也跟著變。各入口自己傳 `learn`（方案 D 單獨用）：規則分散，新的路徑容易漏。永久的 `(會議, 名字)` 拒絕表（方案 C）：多一份要跟人物改名、分割合併、復原保持一致的第二份真相。把旗標、建議加進上游 `SpeakerSnapshot`（方案 E）：標準答案會傾印快照 JSON，`shared/golden/expected/` 會變。附表只掛會議、靠 SHA 或時間對應快照：同位元組的快照會誤配，上游在別處刪父列時留下孤兒（REV-F16spec P2-1）。復原時比對「現在的說話者」猜後來的拒絕：合併後聲音雜湊變了，對不到，拒絕會被復原蓋掉（REV-F16spec P1-2）。拒絕名單按會議記、按名字整筆移除：遲到的舊代會消耗新代，明確開啟 A 會清掉同名 B 的拒絕（REV-F16spec P1-1）。以 `(fingerprint, created_at)` 當 F12.15 的代號：同一秒重做同一個分群就同值（REV2-F16spec）。開啟序號放全域表：分不出是哪一次開啟，取消後還讀得到（REV2-F16spec）。空的聲音雜湊當身分：兩位都沒有聲紋時會被當成同一位（REV2-F16spec）。防呆把「視窗有勾選沒動」和「沒有勾選框」一律當成要存：視窗原本沒勾、只改名卻被擋下時，「仍要存」會把不學打開（REV3-F16spec）。F12.15 的完成流程入場才讀目前的代號：遲到的舊代會認領新代（REV3-F16spec）。缺 `speaker_hash` 的宣告不學建議退成一般建議：會消除拒絕（REV3-F16spec）。完成流程取「目前那一格」的交棒：同一個 pool、同一場的兩次操作分不出來，失敗或遲到的回呼會拿到別次的代號（REV4-F16spec）；改成這次工作的 `jobs.id` 當回執。建議失效時只刪附表：畫面和說話者列還留著名字，套用時退成一般建議會學（REV4-F16spec）。防呆 item 只存攔下當時的原因：放行時 F12.15 建議可能已被撤換，舊的授權會去學（REV5-F16spec）；改成存建議的 `sid`，在改名寫入前驗顯示資格、發核對票，學習 writer 比「本次改名預期的列狀態」；在學習 writer 照 `present()` 判斷會把本次改名寫的 `manual` 誤判成失效（REV6-F16spec）。以 Bool 是否 nil 判斷明確：重新辨識、重新轉錄也傳 Bool，改名視窗傳的是預填值 |
 | DF21 | 重建後名字沒沿用、也沒有標記套名的新說話者，大部分來自「不學」的舊說話者時保守記成不學（重新辨識：句子時間嚴格過半、至少 8 秒；重新轉錄：聲音 ≥ 0.80 最像的是不學的那一位，同分時有不學的就算不學），只會 1 → 0，改名視窗明確勾選才打開（人物頁「用這場的聲音認他」照 F16.1 的例外仍能打開，DF22）；手動句子另立、沒有沿用名字的預設名群也照這條（只有沿用了名字的才例外）（F16 KEEP0，2026-12-04 使用者決定；重新轉錄用聲音、門檻（時間 > 0.5 且 ≥ 8 秒、聲音 ≥ 0.80）、不增加第 100 個接點 2026-12-07 使用者確認；AMI-VP2 觀察 1、REV-AMI 選項 2、REV-KEEP0 P2-2、P3-1） | 維持現行（名字沒沿用就是預設 1，靠提示）：漏看提示就可能學到拒絕過的聲音。不確定時一律暫不學並跳待確認：多擋學習，要再做提示的生命週期。重新轉錄也用時間比對：舊句子在 fork 的第一個接點之前就被上游刪掉，要第 100 行接點（使用者要求不用 100），所以重新轉錄用聲音（2026-12-07 使用者確認） |
 | DF22 | 旗標 0 的說話者只有改名視窗明確勾上（`explicitOn`，含被防呆擋下後按「仍要存」）能打開；套用建議（AI、聲紋、F12.15「重新轉錄前的名字」，單筆或全部套用）、待確認回答（「是」、「不是，是某某」）、沒有勾選框的入口被擋下按「仍要存」都只接受名字、照目前的旗標（0 照 0、不新增樣本；1 照學）。人物頁「用這場的聲音認他」是專門打開聲音的按鈕，照舊能打開（F16 FIX-KEEP0，2026-12-04 使用者決定；REV-KEEP0 P2-1） | 照 R130.3 把套用建議、待確認回答都當成明確同意（之前的做法）：回答的是名字不是聲音，KEEP0 保留的「不學」會在使用者沒注意時被一次套用打開；名字選單的「仍要存」照 F15.8 一律存（之前的做法）：同一個問題，擋下的提示是「聲音像別人」，不是問要不要學 |
-| DF23 | 接點的第二次整併（A12，2026-12-08 使用者決定「先整併再修 A1、A2」）：MindMap 的兩個 private → internal 還原，F4 改用自己一趟篩完的 `forkShownTopics`（條件 `forkIsShown` 跟 `topicBranches` 共用，跟上游的等價由 #19 的 `maimport topics` 逐一比對上游 `shownTopic`）和 `forkClean`；`exportBundle` 的 `attach` 只留結尾那一行（`.forkWithSpeakerTags`）；`reloadDetail` 的 `.speakerTags` 還原，改由 fork 的 `speakerTags` setter 重算標記的對應；RecordingWriter 暫停麥克風的兩行併成 `else if` 的一行。99 → 94（§F0.7） | 直接用第 100 個接點修 A1：使用者不要，留給之後必要時。逐一問上游公開的 `shownTopic`（第一版）：每問一次上游都重篩整份，平方時間（REV-A12 P2-3），改成一趟篩完、用測試守住等價。ReleaseNotes 兩行併一行：要改上游的三元運算加括號。`fork…` 包裝擠成一行：同 DF10，不算真的減少 |
-| DF24 | 匯入的防護（F17）由 fork 依 UPFIX 的問題描述自己寫：A1 清理只刪「這次複製進來的錄音檔」（audio/ 底下、檔名是會議 id、一般檔，而且失敗的原因不是「目的檔已存在」；`unlink` 不遞迴）；A2 外面來的時間用 `TimeFormat.stamp` 同樣的夾法（非有限、負的當 0，上限 1e9，溢位飽和到上限），字幕時間碼 inf／NaN／負的整句略過，封包時間夾住，匯出字幕再夾一次，會議紀錄的文字時間飽和累加；倒退、零長度的 cue 照收（§F17） | 照上游 5.5.1 以後的修法（AGPL）：授權不合，不看也不抄。A1 改 `Meeting.audioURL`（空的 `audioFile` 回不存在的路徑）：一行修掉一整類，但所有用到 `audioURL` 的地方行為都變，風險比 1 行大。A1 先複製到暫存再不覆寫地裝、或 `insertMeeting` 避開已存在的檔名：各多 1 個接點，`copyItem` 本來就不覆寫，用失敗原因判斷就夠。A2 只在匯入時夾、不夾匯出：資料庫裡已經有的怪時間（舊資料、轉錄引擎、伺服器）照樣讓匯出字幕當掉。字幕的 inf 當成 0 收下：那一句的時間是錯的、會排到最前面，不如略過 |
+| DF23 | 接點的第二次、第三次整併（A12、REV2-A12，2026-12-08 使用者決定「先整併再修 A1、A2」，不用第 100 個）：第三次把 `reloadDetail` 的 `.speakerTags` 那一行還原，F2 的標記改由 `forkPerformTags` 在 `perform` 後自己設 `detail.speakerTags`；第二次：MindMap 的兩個 private → internal 還原，F4 改用自己一趟篩完的 `forkShownTopics`（條件 `forkIsShown` 跟 `topicBranches` 共用，跟上游的等價由 #19 的 `maimport topics` 逐一比對上游 `shownTopic`）和 `forkClean`；`exportBundle` 的 `attach` 只留結尾那一行（`.forkWithSpeakerTags`）；`reloadDetail` 的 `.speakerTags` 還原，改由 fork 的 `speakerTags` setter 重算標記的對應；RecordingWriter 暫停麥克風的兩行併成 `else if` 的一行。99 → 94（§F0.7） | 直接用第 100 個接點修 A1：使用者不要，留給之後必要時。逐一問上游公開的 `shownTopic`（第一版）：每問一次上游都重篩整份，平方時間（REV-A12 P2-3），改成一趟篩完、用測試守住等價。ReleaseNotes 兩行併一行：要改上游的三元運算加括號。`fork…` 包裝擠成一行：同 DF10，不算真的減少 |
+| DF24 | 匯入的防護（F17）由 fork 依 UPFIX 的問題描述自己寫：A1 錄音先複製到獨占的暫存檔、`renamex_np(RENAME_EXCL)` 不覆寫地裝到目的檔並記下 dev／inode，清理只動有這次安裝證明、身分對得上的檔（先原子地移開再比對，`unlink` 不遞迴；REV2-A12）；A2 外面來的時間用 `TimeFormat.stamp` 同樣的夾法（非有限、負的當 0，上限 1e9，溢位飽和到上限），字幕時間碼 inf／NaN／負的整句略過，封包時間夾住，匯出字幕再夾一次，會議紀錄的文字時間飽和累加；倒退、零長度的 cue 照收（§F17） | 照上游 5.5.1 以後的修法（AGPL）：授權不合，不看也不抄。A1 改 `Meeting.audioURL`（空的 `audioFile` 回不存在的路徑）：一行修掉一整類，但所有用到 `audioURL` 的地方行為都變，風險比 1 行大。A1 用失敗的錯誤碼推斷所有權（上一版，516 不刪、其他刪）：來源不可讀（513）、消失（260）時目的檔本來就在也會被刪（REV2-A12）。`insertMeeting` 避開已存在的檔名：改檔名規則，也證明不了安裝後沒被換掉。A2 只在匯入時夾、不夾匯出：資料庫裡已經有的怪時間（舊資料、轉錄引擎、伺服器）照樣讓匯出字幕當掉。字幕的 inf 當成 0 收下：那一句的時間是錯的、會排到最前面，不如略過 |
