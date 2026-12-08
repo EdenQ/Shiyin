@@ -8,7 +8,7 @@
 
 只做 Mac。5.5.2（build 38）發布。
 
-- [~] **VP2 發布後選測（不擋發布）**：場次 9 都驗過了：使用者 2026-12-07 在正式版實測第 1、3～5、7～12 步通過；第 1、2、6 步（復原合併的提示，中英文介面）2026-12-08 在 main 01de7077 的隔離 DEBUG 版用 `windowshot` 看過畫面、通過（AUTO9）。還沒在畫面上看過的只剩第 6 步後半：英文介面人物頁「Delete and Stop Learning from This Meeting」之後的提示（應該是「Deleted. This meeting's voice won't be used to recognize them anymore.」）。看到就刪掉這項。
+- [~] **VP2 發布後選測（不擋發布）**：場次 9 的發布前驗收已完成：使用者 2026-12-07 在正式版實測第 1、3～5、7～12 步通過；第 1、2、6 步（復原合併的提示，中英文介面）2026-12-08 在 main 01de7077 的隔離 DEBUG 版用 `windowshot` 看過畫面、通過（AUTO9）。還沒在畫面上看過的只剩第 6 步後半：英文介面人物頁「Delete and Stop Learning from This Meeting」之後的提示（應該是「Deleted. This meeting's voice won't be used to recognize them anymore.」）。看到就刪掉這項。
 
 ## 合併上游 5.5.0（F15，design §F15、DF18、DF19；2026-12-01 使用者決定）
 
