@@ -346,7 +346,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 **第三次整併：1 行**（REV2-A12，2026-12-08；給 F17 的「安裝錄音」接點騰位子，DF23）：
 
 - **AppModel `reloadDetail` 的 `if parts.contains(.speakerTags) { updated.speakerTags = … }`（F2）→ 還原成上游原樣（拿掉這一行）。**
-  - fork 用 `.speakerTags` 局部重讀的只有 F2 自己的 5 個地方加 1 個 DEBUG：錄音中標記、標記一行、清掉一行的標記、刪標記、`tagspeaker add`。都是 `perform(.detail([.speakerTags])) { … }`。
+  - fork 用 `.speakerTags` 局部重讀的只有 F2 自己的 4 個地方加 1 個 DEBUG：錄音中標記、標記一行、清掉一行的標記、刪標記，加上 DEBUG 的 `tagspeaker add`。都是 `perform(.detail([.speakerTags])) { … }`。
   - 改成 fork 的 `AppModel.forkPerformTags { … }`：先照舊 `perform(.detail([.speakerTags]))`（`reloadDetail` 對 `.speakerTags` 已經不做事，只有 `detail = updated`、`syncReviewDraft`），再 `forkReloadTags()`：選取的會議就是 detail 那一場時，設 `detail.speakerTags`，setter 用當下的段落重算對應（第二次整併的第 3 項）。
   - `perform` 是同步的。`reloadDetail` 遇到「選取的不是 detail 那一場」時整份重讀（含標記），`forkReloadTags` 這時不做事，結果跟原本一樣。
   - 跟原本的差別只有：detail 多換一次（先換、再換標記），最後的狀態相同。`syncReviewDraft` 不看標記。
