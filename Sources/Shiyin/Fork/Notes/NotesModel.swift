@@ -47,11 +47,23 @@ extension NotesExporter {
 }
 
 extension MindMap {
+    /// 畫成分支的議題（同上游 private 的 `shownTopics`）：逐一問上游公開的 `shownTopic(_:branch:)`，
+    /// 哪些議題算數仍只由上游那一份決定（fork design §F0.7 第二次整併、DF23）
+    static func forkShownTopics(_ notes: MeetingNotes) -> [MeetingNotes.Topic] {
+        (0..<notes.topics.count).compactMap { shownTopic(notes, branch: $0) }
+    }
+
+    /// 議題標題、重點的整理（同上游 private 的 `clean`：換行換成空白、去掉頭尾空白）
+    static func forkClean(_ s: String) -> String {
+        s.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// 議題帶依每條重點的時間切段（F4.11，fork design §F4.2）：同一個議題可以有好幾段（議題重回討論）。
     /// 重點時間都在自己議題區間內時，結果跟 `topicRanges` 一樣；`topicRanges` 和它的標準答案不動（DF4）
     static func topicSegments(notes: MeetingNotes, duration: Double, untitled: String, minSeconds: Double = 60) -> [TopicRange] {
         guard duration > 0 else { return [] }
-        let shown = shownTopics(notes)
+        let shown = forkShownTopics(notes)
         // 1～2. 每個議題的 start 和各重點的時間，依時間排序（同一秒照 branch）
         var marks: [(time: Double, branch: Int)] = []
         var starts: [Int: Double] = [:]
@@ -67,7 +79,7 @@ extension MindMap {
         marks.sort { ($0.time, $0.branch) < ($1.time, $1.branch) }
         var segments: [TopicRange] = []
         for mark in marks where segments.last?.branch != mark.branch {
-            let name = clean(shown[mark.branch].title)
+            let name = forkClean(shown[mark.branch].title)
             segments.append(TopicRange(branch: mark.branch, title: name.isEmpty ? untitled : name, start: mark.time, end: 0))
         }
         // 3. 每段到下一段的開始，最後一段到會議長度
@@ -102,7 +114,7 @@ extension MindMap {
         var map: [Int: Int] = [:]
         var branch = 0
         for (i, topic) in notes.topics.enumerated()
-        where !clean(topic.title).isEmpty || topic.points.contains(where: { !clean($0.text).isEmpty }) {
+        where !forkClean(topic.title).isEmpty || topic.points.contains(where: { !forkClean($0.text).isEmpty }) {
             map[i] = branch
             branch += 1
         }

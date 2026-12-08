@@ -23,12 +23,14 @@ extension ForkSpeakerTags {
 
 extension MeetingDetail {
     /// 錄音中標記的說話者（fork design §F2），依標記的先後
+    /// 設定時就用當下的段落重算對應：局部重讀（`reloadDetail(.speakerTags)`）只換標記時，
+    /// 不必再把 `.speakerTags` 加進上游重建索引的條件（fork design §F0.7 第二次整併、DF23）
     var speakerTags: [SpeakerTag] {
         get { forkTags.tags }
-        set { forkTags.tags = newValue }
+        set { forkTags.tags = newValue; forkTags.rebuild(segments) }
     }
 
-    /// 每個標記對上的說話者、逐字稿上的位置（buildIndexes 算）
+    /// 每個標記對上的說話者、逐字稿上的位置（設定標記時、buildIndexes 時算）
     var tagMatches: [Int64: SpeakerTagging.Match] { forkTags.matches }
 
     /// 「正在說話」的名單：與會者，接著是標過的名字（fork design §F2.2）

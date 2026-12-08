@@ -113,3 +113,12 @@ enum ForkSpeakerTags {
         }
     }
 }
+
+extension ExportBundle {
+    /// `AppModel.exportBundle(meetingId:)` 的接點（`// MA-FORK(F2)`）：接在上游 `ExportBundle(…)` 的右括號後面，
+    /// 上游開頭那一行維持原樣（fork design §F0.7 第二次整併、DF23）
+    @MainActor
+    func forkWithSpeakerTags(db: AppDatabase, meetingId: Int64) -> ExportBundle {
+        ForkSpeakerTags.attach(self, db: db, meetingId: meetingId)
+    }
+}

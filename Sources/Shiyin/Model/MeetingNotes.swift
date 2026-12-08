@@ -409,7 +409,7 @@ enum TimeFormat {
 
     /// srt 用 00:01:02,345；vtt 用 00:01:02.345
     static func subtitle(_ seconds: Double, separator: String) -> String {
-        let ms = Int((max(0, seconds) * 1000).rounded())
+        let ms = Int((ForkImportGuard.subtitle(seconds) * 1000).rounded())   // MA-FORK(F17)：資料庫裡的怪時間也不讓 Int() 當掉（F17.2）
         return String(format: "%02d:%02d:%02d%@%03d", ms / 3_600_000, ms % 3_600_000 / 60_000, ms % 60_000 / 1000, separator, ms % 1000)
     }
 }

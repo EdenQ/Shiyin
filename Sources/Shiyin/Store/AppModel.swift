@@ -2308,10 +2308,10 @@ final class AppModel {
     /// 依會議 id 從資料庫讀要匯出的資料；會議已經被永久刪除時丟出錯誤（design §20.9）
     func exportBundle(meetingId: Int64) throws -> ExportBundle {
         guard let meeting = try db.meeting(meetingId) else { throw ExportError.meetingGone }
-        return ForkSpeakerTags.attach(ExportBundle(meeting: meeting, segments: try db.segments(meetingId),   // MA-FORK(F2)：封包帶標記，匯出、email、分享都經過這裡（F2.8、F15.6）
+        return ExportBundle(meeting: meeting, segments: try db.segments(meetingId),
                             speakers: Dictionary(uniqueKeysWithValues: try db.speakers(meetingId).map { ($0.idx, $0.name) }),
                             bookmarks: try db.bookmarks(meetingId), notes: meeting.decodedNotes, documents: try db.documents(meetingId),
-                            screens: try db.screens(meetingId), folderName: folderName(meeting.folderId)), db: db, meetingId: meetingId)   // MA-FORK(F2)
+                            screens: try db.screens(meetingId), folderName: folderName(meeting.folderId)).forkWithSpeakerTags(db: db, meetingId: meetingId)   // MA-FORK(F2)：封包帶標記，匯出、email、分享都經過這裡（F2.8、F15.6）
     }
 
     func exportBundle() -> ExportBundle? {
@@ -2580,7 +2580,7 @@ final class AppModel {
             updated.versionCount = (try? db.versionCount(id)) ?? 0
             updated.linkReviewItems()
         }
-        if !parts.isDisjoint(with: [.segments, .corrections, .speakerTags]) || !segmentIds.isEmpty { updated.buildIndexes() }   // MA-FORK(F2)
+        if !parts.isDisjoint(with: [.segments, .corrections]) || !segmentIds.isEmpty { updated.buildIndexes() }
         detail = updated
         syncReviewDraft()
     }

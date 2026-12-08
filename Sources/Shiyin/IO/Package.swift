@@ -172,7 +172,7 @@ enum MeetingPackage {
             }
             let id = meeting.id!
             try db.saveTranscript(id, segments: segments.enumerated().map { i, s in
-                Segment(meetingId: id, seq: i, start: s.start, end: s.end, text: s.text, lowConfidence: s.lowConfidence,
+                Segment(meetingId: id, seq: i, start: ForkImportGuard.clamp(s.start), end: ForkImportGuard.clamp(s.end), text: s.text, lowConfidence: s.lowConfidence,   // MA-FORK(F17)：封包是別人給的，時間夾在合理範圍（F17.2）
                         speaker: s.speaker, kind: "final")
             }, duration: info.durationSeconds ?? 0, speakerCount: 0)
             for speaker in info.speakers { try db.renameSpeaker(id, idx: speaker.idx, name: speaker.name) }
@@ -196,7 +196,7 @@ enum MeetingPackage {
             meeting = try db.meeting(id) ?? meeting
         } catch {
             try? db.deleteMeeting(meeting.id!)
-            try? FileManager.default.removeItem(at: meeting.audioURL)
+            ForkImportGuard.removeImportedAudio(meeting)   // MA-FORK(F17)：只刪這次匯入建立的錄音檔；沒帶錄音時 audioURL 是整個 audio/（F17.1）
             throw error
         }
         return meeting
@@ -259,6 +259,6 @@ enum TranscriptImporter {
     static func seconds(_ text: String) -> Double? {
         let parts = text.replacingOccurrences(of: ",", with: ".").split(separator: ":").map { Double($0) }
         guard !parts.isEmpty, parts.allSatisfy({ $0 != nil }) else { return nil }
-        return parts.compactMap { $0 }.reduce(0) { $0 * 60 + $1 }
+        return ForkImportGuard.seconds(parts.compactMap { $0 })   // MA-FORK(F17)：inf、NaN、負的不收，太大的夾住（F17.2）
     }
 }
