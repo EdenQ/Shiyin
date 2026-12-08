@@ -168,7 +168,7 @@ enum MeetingPackage {
             audioExtension: audioExt)
         do {
             if let audioName {
-                try FileManager.default.copyItem(at: dir.appendingPathComponent(audioName), to: meeting.audioURL)
+                try ForkImportGuard.installAudio(from: dir.appendingPathComponent(audioName), to: meeting)   // MA-FORK(F17)：暫存檔＋不覆寫的原子安裝，記下這次裝的檔（F17.1）
             }
             let id = meeting.id!
             try db.saveTranscript(id, segments: segments.enumerated().map { i, s in
@@ -196,7 +196,7 @@ enum MeetingPackage {
             meeting = try db.meeting(id) ?? meeting
         } catch {
             try? db.deleteMeeting(meeting.id!)
-            ForkImportGuard.removeImportedAudio(meeting, after: error)   // MA-FORK(F17)：只刪這次匯入複製進來的錄音檔；沒帶錄音時 audioURL 是整個 audio/（F17.1）
+            ForkImportGuard.removeImportedAudio(meeting)   // MA-FORK(F17)：只刪有這次安裝證明的錄音檔；沒帶錄音時 audioURL 是整個 audio/（F17.1）
             throw error
         }
         return meeting

@@ -197,7 +197,9 @@
         "ForkMigrations",
         "forkSaveSpeakerUndo",
         "forkAddSpeaker",
-        "forkWithSpeakerTags"
+        "forkWithSpeakerTags",
+        "forkPerformTags",
+        "forkReloadTags"
       ],
       "keywords": [
         "speaker_tags",
@@ -303,11 +305,6 @@
           "file": "Sources/Shiyin/Store/AppModel.swift",
           "line": 2314,
           "hook": "screens: try db.screens(meetingId), folderName: folderName(meeting.folderId)).forkWithSpeakerTags(db: db, meetingId: meetingId)"
-        },
-        {
-          "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2572,
-          "hook": "if parts.contains(.speakerTags) { updated.speakerTags = (try? db.speakerTags(id)) ?? [] }"
         },
         {
           "file": "Sources/Shiyin/Store/MeetingEdits.swift",
@@ -1125,7 +1122,7 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2664,
+          "line": 2663,
           "hook": "guard !ForkCloud.hidden else { return }"
         },
         {
@@ -1317,12 +1314,11 @@
       "symbols": [
         "ForkImportGuard",
         "ForkImportGuard.removeImportedAudio",
-        "ForkImportGuard.importedAudio",
         "ForkImportGuard.clamp",
         "ForkImportGuard.seconds",
         "ForkImportGuard.subtitle",
-        "ForkImportGuard.destinationExisted",
-        "ForkImportGuard.textSeconds"
+        "ForkImportGuard.textSeconds",
+        "ForkImportGuard.installAudio"
       ],
       "keywords": [],
       "settingsKeys": [],
@@ -1334,13 +1330,18 @@
       "markers": [
         {
           "file": "Sources/Shiyin/IO/Package.swift",
+          "line": 171,
+          "hook": "try ForkImportGuard.installAudio(from: dir.appendingPathComponent(audioName), to: meeting)"
+        },
+        {
+          "file": "Sources/Shiyin/IO/Package.swift",
           "line": 175,
           "hook": "Segment(meetingId: id, seq: i, start: ForkImportGuard.clamp(s.start), end: ForkImportGuard.clamp(s.end), text: s.text, lowConfidence: s.lowConfidence,"
         },
         {
           "file": "Sources/Shiyin/IO/Package.swift",
           "line": 199,
-          "hook": "ForkImportGuard.removeImportedAudio(meeting, after: error)"
+          "hook": "ForkImportGuard.removeImportedAudio(meeting)"
         },
         {
           "file": "Sources/Shiyin/IO/Package.swift",

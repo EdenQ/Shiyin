@@ -232,20 +232,34 @@ def no_trigger():
     write_db('DROP TRIGGER IF EXISTS f17_fail;')
 
 
+def selected(meeting_id, timeout=8):
+    """讀回 state：選取的會議和畫面上 detail 的會議都是這一場（fork 的 detailMeetingId）"""
+    return wait(lambda: (lambda st: st.get('selection') == meeting_id and st.get('detailMeetingId') == meeting_id)(state()), timeout, 0.3)
+
+
 def select_and_survive(meeting_id):
-    """選這場（載入會議、算待確認的對應），再換到別場、選回來"""
-    ctl('select', meeting_id); time.sleep(1.2)
-    ctl('select', BASE); time.sleep(0.6)
-    ctl('select', meeting_id); time.sleep(1.2)
-    return alive()
+    """選這場（載入會議、算待確認的對應），再換到別場、選回來；每次都讀回選取和 detail 的會議 ID"""
+    ctl('select', meeting_id)
+    first = selected(meeting_id)
+    ctl('select', BASE)
+    other = selected(BASE)
+    ctl('select', meeting_id)
+    back = selected(meeting_id)
+    say(f'  選取讀回：{meeting_id} {first}、{BASE} {other}、{meeting_id} {back}')
+    return alive() and first and other and back
 
 
 def text_seconds(text, tag):
+    """maimport seconds 的回執：沒有檔或沒有 seconds 欄位回 'missing'（不會跟 nil 的 None 混在一起）"""
     out = OUT / f'seconds-{tag}.json'
     out.unlink(missing_ok=True)
     ctl('maimport', 'seconds', text, out)
     r = read_json(out, 5)
-    return 'missing' if r is None else r.get('seconds')
+    return 'missing' if r is None or 'seconds' not in r or r.get('text') != text else r['seconds']
+
+
+def temps():
+    return sorted(p.name for p in AUDIO.glob('.ma-import-*')) if AUDIO.is_dir() else []
 
 
 # ---------- 準備 ----------
@@ -288,17 +302,27 @@ def case_a1_plain(prefix=''):
     return pre, ok
 
 
-def case_a1_collision(prefix=''):
-    """下一個會議 id 的同名錄音本來就在：匯入失敗、原檔不變。回傳 (前置成立, 原檔還在而且內容不變)"""
+def case_a1_collision(prefix='', source='readable'):
+    """下一個會議 id 的同名錄音本來就在：匯入失敗、原檔不變、沒有暫存檔。source：readable／unreadable（DEBUG 在複製前把來源
+    改成 000，Foundation 回 513）／vanish（DEBUG 在複製前刪掉來源，260）。前置要求錯誤訊息正是這個來源狀態的那一種。
+    回傳 (前置成立, 原檔還在而且內容不變)"""
     AUDIO.mkdir(exist_ok=True)
     nid = next_meeting_id()
     victim = AUDIO / f'{nid}.wav'
-    content = f'OLD-RECORDING-{nid}'.encode() * 50
+    content = f'OLD-RECORDING-{nid}-{source}'.encode() * 50
     victim.write_bytes(content)
+    if source != 'readable':
+        ctl('maimport', 'fault', source)
     new, err, failed = import_package(with_audio, True)
-    pre = check(f'{prefix}前置／A1 目的檔已存在：匯入真的失敗、沒有新會議', failed and not new, f'錯誤 {err[:80]}，新會議 {sorted(new)}')
+    ctl('maimport', 'fault', 'off')
+    # readable：已存在（新寫法是安裝時 EEXIST、修正前是 516）；unreadable：沒有權限（513）；vanish：沒有此檔案（260）
+    want = {'readable': '已存在', 'unreadable': '權限', 'vanish': '沒有此檔案'}[source]
+    pre = check(f'{prefix}前置／A1 目的檔已存在（來源 {source}）：匯入真的失敗、錯誤是「{want}」、沒有新會議',
+                failed and not new and want in err, f'錯誤 {err[:90]}，新會議 {sorted(new)}')
     ok = victim.is_file() and victim.read_bytes() == content
-    check(f'{prefix}A1 目的檔已存在時，原本的 {victim.name} 還在、內容不變', ok, f'{victim.name} 存在：{victim.exists()}')
+    left = temps()
+    check(f'{prefix}A1 目的檔已存在（來源 {source}）時，原本的 {victim.name} 還在、內容不變', ok, f'{victim.name} 存在：{victim.exists()}')
+    check(f'{prefix}A1 目的檔已存在（來源 {source}）：沒有留下暫存檔', not left, f'{left}')
     if victim.exists():
         victim.unlink()   # 讓之後的案例不再撞名
     return pre, ok
@@ -312,11 +336,21 @@ trigger('F17 A1 audio')
 new, err, _ = import_package(with_audio, True)
 check('前置／A1 帶錄音：匯入真的因觸發器失敗', 'F17 A1 audio' in err, err[:100])
 extra = [n for n in (audio_listing() or []) if n not in ('recording/', '990001.wav', '990002.m4a')]
-check('A1 帶錄音的封包失敗後，只刪這次複製進來的錄音檔', sentinels_ok() and not extra and not new,
+check('A1 安裝之後才失敗（寫逐字稿）：只刪這次裝上的錄音檔、沒有暫存檔、沒有半場會議', sentinels_ok() and not extra and not new,
       f'audio/ = {audio_listing()}，多出的會議 {sorted(new)}')
 no_trigger()
 
-case_a1_collision()
+for source in ('readable', 'unreadable', 'vanish'):
+    case_a1_collision(source=source)
+
+# 複製到一半失敗：暫存檔寫好之後、安裝之前丟出錯誤
+nid = next_meeting_id()
+ctl('maimport', 'fault', 'partial')
+new, err, failed = import_package(with_audio, True)
+ctl('maimport', 'fault', 'off')
+check('前置／A1 複製到一半失敗：匯入真的失敗', failed and not new, f'錯誤 {err[:80]}')
+check('A1 複製到一半失敗：暫存檔清掉、目的檔沒有出現、別場的檔在', not temps() and not (AUDIO / f'{nid}.wav').exists() and sentinels_ok(),
+      f'audio/ = {audio_listing()}')
 
 new, err, ok = import_package(with_audio, False)
 files = [r[0] for r in query(f'SELECT audio_file FROM meetings WHERE id IN ({in_ids(new)})')]
@@ -396,6 +430,20 @@ if alive():
         check('DF23 F4 篩選是線性的：600 個不超過 100 個的 12 倍、不超過 50 ms',
               timing[600] <= max(timing[100] * 12, 1.0) and timing[600] < 50, f'{timing}')
 
+# ---------- DF23 第三次整併：F2 標記改了之後畫面上的 detail 跟著換 ----------
+if alive():
+    ctl('select', BASE)
+    check('前置／DF23 標記：選取讀回基準會議', selected(BASE))
+    ctl('tagspeaker', 'add', BASE, 1, 3, 'F17甲')
+    db_tags = lambda: [r[0] for r in query('SELECT name FROM speaker_tags WHERE meeting_id = ? ORDER BY start', (BASE,))]
+    ok = wait(lambda: state().get('speakerTags') == db_tags() == ['F17甲'], 8, 0.3)
+    check('DF23 tagspeaker add 之後，畫面上 detail 的標記跟資料庫一樣', ok, f'畫面 {state().get("speakerTags")}、資料庫 {db_tags()}')
+    tid = query('SELECT id FROM speaker_tags WHERE meeting_id = ? AND name = ?', (BASE, 'F17甲'))
+    if tid:
+        ctl('tagspeaker', 'delete', tid[0][0])
+        ok = wait(lambda: state().get('speakerTags') == db_tags() == [], 8, 0.3)
+        check('DF23 tagspeaker delete 之後，畫面上 detail 的標記跟資料庫一樣（空的）', ok, f'畫面 {state().get("speakerTags")}、資料庫 {db_tags()}')
+
 # ---------- 失效對照 ----------
 hits, total = 0, 0
 
@@ -418,7 +466,7 @@ if args.control and alive():
     ctl('maimport', 'guard', 'off')
     hit(*case_a1_plain('對照／'))
     AUDIO.mkdir(exist_ok=True); (AUDIO / 'recording').mkdir(exist_ok=True)
-    hit(*case_a1_collision('對照／'))
+    hit(*case_a1_collision('對照／', 'unreadable'))
 
     new, err, ok = import_package(big_times, False)
     pre = check('對照／前置／A2 封包時間：有新會議', ok and len(new) == 1, f'{sorted(new)}')
@@ -435,7 +483,7 @@ if args.control and alive():
     hit(pre, check('對照／A2 srt 負的略過、太大的夾住', rows == [(1.0, 3.0, 'Normal line.'), (MAX, MAX, 'Huge line.')], f'{rows}'))
 
     v = text_seconds('99999999:00:00', 'off')
-    pre = check('對照／前置／A2 文字時間：回報完成', v != 'missing', f'{v}')
+    pre = check('對照／前置／A2 文字時間：回執有 seconds 欄位、正好是修正前的值 359999996400', v == 359999996400, f'{v}')
     hit(pre, check('對照／A2 文字時間太大的飽和到 1e9', v == MAX, f'{v}'))
 
     ctl('maimport', 'guard', 'on')

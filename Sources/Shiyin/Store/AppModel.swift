@@ -2569,7 +2569,6 @@ final class AppModel {
             updated.cleanLines = (try? db.cleanLines(id)) ?? [:]
         }
         if parts.contains(.corrections) { updated.corrections = (try? db.corrections(id)) ?? [] }
-        if parts.contains(.speakerTags) { updated.speakerTags = (try? db.speakerTags(id)) ?? [] }   // MA-FORK(F2)
         if parts.contains(.documents) {
             updated.loadDocuments((try? db.documents(id)) ?? [])
             updated.screens = (try? db.screens(id)) ?? []

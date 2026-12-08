@@ -9,6 +9,8 @@ extension ForkDebug {
         switch args.count > 1 ? args[1] : "" {
         case "guard":   // maimport guard off|on：off 是失效對照，回到修正前（A1 刪 audioURL、A2 不夾時間）
             ForkImportGuard.disabled.value = args.count > 2 && args[2] == "off"
+        case "fault":   // maimport fault unreadable|vanish|partial|off：A1 的故障注入（複製前來源讀不到、消失，暫存檔寫好後安裝前失敗）
+            ForkImportGuard.fault.value = args.count > 2 && args[2] != "off" ? args[2] : ""
         case "seconds":   // maimport seconds <文字> <輸出.json>：上游 TimeFormat.seconds 對這段文字的結果（F17.2 的文字時間）
             guard args.count > 3 else { break }
             let value = TimeFormat.seconds(args[2])
