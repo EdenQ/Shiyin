@@ -17,8 +17,8 @@ A2（F17.2）：
   - 資料庫裡已經有異常的紀錄時間、1e300 的句子（直接寫進暫存資料庫，模擬舊資料）：選這場不當掉；匯出 srt 回報完成、內容是夾過的時間。
 DF23 整併的回歸：`maimport topics 100/300/600`：F4 的議題篩選跟逐一問上游 `shownTopic` 的結果相同、topicBranches 對得上；
   花的時間是線性的（600 個不超過 100 個的 12 倍，也不超過 50 ms）。
-失效對照（--control，排在最後）：`maimport guard off` 回到修正前，五條一定 FAIL（各自前置成立才算命中）：
-  A1 沒帶錄音 → audio/ 被刪；A1 目的檔已存在 → 原檔被刪；A2 封包時間沒夾；A2 srt 負數、太大沒擋沒夾；A2 文字時間不飽和。
+失效對照（--control，排在最後）：`maimport guard off` 回到修正前，六條一定 FAIL（各自前置成立才算命中）：
+  A1 沒帶錄音 → audio/ 被刪；A1 目的檔已存在（來源 513）→ 原檔被刪；A1 安裝後換檔 → 替代檔被刪；A2 封包時間沒夾；A2 srt 負數、太大沒擋沒夾；A2 文字時間不飽和。
   會讓 app 當掉的情況（inf 的 srt、溢位的文字時間、匯出 1e300）不拿來當對照：當掉會在使用者畫面上跳出系統的「意外結束」視窗，
   它們由主案例的「app 還在」守住。
 用法：python3 scripts/fork/f17-import-guard-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> [--control]
@@ -259,7 +259,48 @@ def text_seconds(text, tag):
 
 
 def temps():
+    """匯入的暫存（.ma-import-tmp-）和清理時移開的檔（.ma-import-hold-）"""
     return sorted(p.name for p in AUDIO.glob('.ma-import-*')) if AUDIO.is_dir() else []
+
+
+def proofs_released(tag):
+    """F17.1：這次匯入結束後，安裝證明和開著的描述子都放掉了（maimport proofs 都是 0）"""
+    def read():
+        out = OUT / f'proofs-{tag}.json'
+        out.unlink(missing_ok=True)
+        ctl('maimport', 'proofs', out)
+        return read_json(out, 5)
+    last = {}
+    def zero():
+        nonlocal last
+        last = read() or {}
+        return last.get('proofs') == 0 and last.get('open') == 0
+    return wait(zero, 8, 0.5), last
+
+
+SUBSTITUTE = b'SUBSTITUTE-NOT-OURS'
+
+
+def case_a1_swap(prefix=''):
+    """安裝之後、清理之前目的路徑被換成別的檔（maimport fault swap），再讓匯入失敗：替代檔要還在。回傳 (前置成立, 替代檔還在)"""
+    nid = next_meeting_id()
+    dest = AUDIO / f'{nid}.wav'
+    trigger(f'F17 A1 swap {prefix or "main"}')
+    ctl('maimport', 'fault', 'swap')
+    new, err, _ = import_package(with_audio, True)
+    ctl('maimport', 'fault', 'off')
+    no_trigger()
+    swapped = sorted(AUDIO.glob('.ma-swapped-*'))
+    pre = check(f'{prefix}前置／A1 安裝後換檔：匯入真的因觸發器失敗、安裝的檔真的被換走', f'F17 A1 swap {prefix or "main"}' in err and bool(swapped),
+                f'{err[:80]}，換走的 {[p.name for p in swapped]}')
+    ok = dest.is_file() and dest.read_bytes() == SUBSTITUTE
+    check(f'{prefix}A1 安裝後換檔：清理比對不上、替代檔 {dest.name} 還在、內容不變', ok, f'{dest.name} 存在：{dest.exists()}')
+    check(f'{prefix}A1 安裝後換檔：沒有留下 tmp／hold、沒有半場會議', not temps() and not new, f'{temps()} {sorted(new)}')
+    for p in swapped:
+        p.unlink()
+    if dest.exists():
+        dest.unlink()
+    return pre, ok
 
 
 # ---------- 準備 ----------
@@ -343,6 +384,8 @@ no_trigger()
 for source in ('readable', 'unreadable', 'vanish'):
     case_a1_collision(source=source)
 
+case_a1_swap()
+
 # 複製到一半失敗：暫存檔寫好之後、安裝之前丟出錯誤
 nid = next_meeting_id()
 ctl('maimport', 'fault', 'partial')
@@ -357,6 +400,8 @@ files = [r[0] for r in query(f'SELECT audio_file FROM meetings WHERE id IN ({in_
 check('A1 拿掉觸發器、沒有撞名時同一個封包照常匯入、錄音在',
       ok and len(new) == 1 and files and files[0] and (AUDIO / files[0]).read_bytes() == b'RIFF-imported-audio' * 200,
       f'新會議 {sorted(new)}、錄音 {files}')
+released, counts = proofs_released('after-all')
+check('A1 成功、失敗的匯入之後，安裝證明和描述子都放掉了（proofs 0、open 0）', released, f'{counts}')
 
 # ---------- A2：字幕 ----------
 CUES_BAD = ('2\ninf --> inf\nInf line.\n\n'
@@ -456,7 +501,7 @@ def hit(pre, ok):
 
 
 if args.control and alive():
-    say('--- 失效對照：maimport guard off（回到修正前），下面五條一定要 FAIL（前置成立才算命中）')
+    say('--- 失效對照：maimport guard off（回到修正前），下面六條一定要 FAIL（前置成立才算命中）')
     # 先拿掉主案例留下的溢位紀錄時間：guard off 時重讀到它們就是修正前的當掉（由主案例守住），不是這裡要的對照
     ctl('select', BASE); time.sleep(0.5)
     write_db("UPDATE meetings SET notes = NULL WHERE notes LIKE ?", (f'%{HUGE_TEXT}%',))
@@ -467,6 +512,7 @@ if args.control and alive():
     hit(*case_a1_plain('對照／'))
     AUDIO.mkdir(exist_ok=True); (AUDIO / 'recording').mkdir(exist_ok=True)
     hit(*case_a1_collision('對照／', 'unreadable'))
+    hit(*case_a1_swap('對照／'))
 
     new, err, ok = import_package(big_times, False)
     pre = check('對照／前置／A2 封包時間：有新會議', ok and len(new) == 1, f'{sorted(new)}')
@@ -490,7 +536,7 @@ if args.control and alive():
     say(f'失效對照：逐條 {hits}/{total}')
     # 對照裡的 FAIL 是預期的：結果只看主案例和對照命中數（前置沒成立的不算命中，命中數就不夠）
     results[:] = [r for r in results if not r[0].startswith('對照／')]
-    check(f'失效對照：拿掉修正時 A1、A2 的斷言都 FAIL（{hits}/{total}）', total == 5 and hits == 5, f'{hits}/{total}')
+    check(f'失效對照：拿掉修正時 A1、A2 的斷言都 FAIL（{hits}/{total}）', total == 6 and hits == 6, f'{hits}/{total}')
 elif args.control:
     check('失效對照：app 在主案例後就不在了，跑不了', False)
 

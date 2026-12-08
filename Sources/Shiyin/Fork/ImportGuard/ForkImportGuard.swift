@@ -1,8 +1,8 @@
 import Foundation
 
 /// 匯入的防護（requirements F17、fork design §F17）：
-/// - A1：`.shiyin` 封包的錄音先複製到獨占的暫存檔、不覆寫地裝到目的檔；匯入到一半失敗時，清理只刪有「這次成功安裝」
-///   證明、身分對得上的那一個檔，不會刪到 `audio/`、本來就在的同名檔或別的會議的檔；
+/// - A1：`.shiyin` 封包的錄音先複製到獨占的暫存檔，改名之前從開著的描述子取身分，不覆寫地裝到目的檔；匯入到一半失敗時，
+///   清理只刪有「這次成功安裝」證明、身分對得上的那一個檔，不會刪到 `audio/`、本來就在的同名檔、替代檔或別的會議的檔；
 /// - A2：外面來的時間（字幕檔、封包、會議紀錄的文字時間）不是有限的數字、負的就不收，太大的飽和到上限；
 ///   匯出字幕時再夾一次，`Int()` 不會當掉。
 enum ForkImportGuard {
@@ -19,30 +19,94 @@ enum ForkImportGuard {
 
     // MARK: A1（F17.1）
 
-    /// 這次匯入裝上的錄音：路徑和檔案身分（`st_dev`、`st_ino`）。只有在這裡有紀錄的檔，清理才會動
-    private struct Installed { let path: String; let device: dev_t; let inode: ino_t }
+    /// 這次匯入裝上的錄音的證明：目的路徑、檔案身分（改名**之前**從開著的暫存檔 `fstat` 取）、開著的描述子
+    /// （開著時 inode 不會被回收重用）、對解開封包的資料夾的監看（那個資料夾被刪＝這次匯入結束）
+    private final class Proof: @unchecked Sendable {
+        let path: String, device: dev_t, inode: ino_t, workDir: String
+        private let lock = NSLock()
+        private var fd: Int32
+        private var watcher: DispatchSourceFileSystemObject?
+
+        init(path: String, device: dev_t, inode: ino_t, fd: Int32, workDir: String) {
+            self.path = path; self.device = device; self.inode = inode; self.fd = fd; self.workDir = workDir
+        }
+
+        var isOpen: Bool { lock.withLock { fd >= 0 } }
+
+        /// 解開封包的資料夾被刪（上游 `importPackage` 的 defer）時呼叫 ended；資料夾已經不在就馬上呼叫
+        func watch(_ ended: @escaping @Sendable () -> Void) {
+            let dirFD = open(workDir, O_EVTONLY)
+            guard dirFD >= 0 else { ended(); return }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: dirFD, eventMask: [.delete, .rename], queue: watchQueue)
+            source.setEventHandler(handler: ended)
+            source.setCancelHandler { Darwin.close(dirFD) }
+            lock.withLock { watcher = source }
+            source.resume()
+        }
+
+        /// 放掉：關描述子、收起監看。可以重複呼叫
+        func close() {
+            let (descriptor, source) = lock.withLock { () -> (Int32, DispatchSourceFileSystemObject?) in
+                defer { fd = -1; watcher = nil }
+                return (fd, watcher)
+            }
+            if descriptor >= 0 { Darwin.close(descriptor) }
+            source?.cancel()
+        }
+    }
+
+    private static let watchQueue = DispatchQueue(label: "ma.import-guard.watch")
 
     private final class Records: @unchecked Sendable {
         private let lock = NSLock()
-        private var byMeeting: [Int64: Installed] = [:]
-        func set(_ id: Int64, _ value: Installed?) { lock.withLock { byMeeting[id] = value } }
-        func take(_ id: Int64) -> Installed? { lock.withLock { byMeeting.removeValue(forKey: id) } }
+        private var byMeeting: [Int64: Proof] = [:]
+        func put(_ id: Int64, _ proof: Proof) { let old = lock.withLock { byMeeting.updateValue(proof, forKey: id) }; old?.close() }
+        func take(_ id: Int64) -> Proof? { lock.withLock { byMeeting.removeValue(forKey: id) } }
+        /// 這次匯入結束：證明還是這一份才拿掉（同一場之後又有新的匯入時不動新的）
+        func end(_ id: Int64, _ proof: Proof) {
+            lock.withLock { if byMeeting[id] === proof { byMeeting[id] = nil } }
+            proof.close()   // 已經被清理拿走、關掉的再關一次也沒關係
+        }
+        /// 解開的資料夾已經不在、卻還留著的證明（資料夾的刪除沒成功、監看沒收到）：放掉
+        func pruneEnded() {
+            let stale = lock.withLock { () -> [Proof] in
+                let gone = byMeeting.filter { !FileManager.default.fileExists(atPath: $0.value.workDir) }
+                gone.keys.forEach { byMeeting[$0] = nil }
+                return Array(gone.values)
+            }
+            stale.forEach { $0.close() }
+        }
+        var counts: (proofs: Int, open: Int) { lock.withLock { (byMeeting.count, byMeeting.values.filter(\.isOpen).count) } }
     }
     private static let records = Records()
 
     #if DEBUG
-    /// 故障注入（`maimport fault unreadable|vanish|partial|off`，check.sh #19）：unreadable＝複製前把來源改成 000（Foundation 回 513）；
-    /// vanish＝複製前刪掉來源（260）；partial＝暫存檔寫好之後、安裝之前丟出錯誤（模擬複製到一半失敗）。
-    /// unreadable、vanish 在失效對照（guard off）時也照做，才能重現修正前「來源失敗、目的檔本來就在」的情況。只在 DEBUG
+    /// 故障注入（`maimport fault unreadable|vanish|partial|swap|off`，check.sh #19）：unreadable＝複製前把來源改成 000（513）；
+    /// vanish＝複製前刪掉來源（260）；partial＝暫存檔寫好之後、安裝之前丟出錯誤（模擬複製到一半失敗）；
+    /// swap＝改名裝好之後，把裝上的檔移到 `.ma-swapped-…`、在目的路徑放一個替代檔（模擬安裝後目的路徑被換檔）。
+    /// unreadable、vanish、swap 在失效對照（guard off）時也照做，才能重現修正前的情況。只在 DEBUG
     static let fault = LockedValue("")
+    /// 替代檔的內容（#19 核對它還在）
+    static let swapContent = Data("SUBSTITUTE-NOT-OURS".utf8)
+
+    private static func injectSwap(_ destination: URL) {
+        let moved = destination.deletingLastPathComponent().appendingPathComponent(".ma-swapped-" + UUID().uuidString)
+        _ = renamex_np(destination.path, moved.path, UInt32(RENAME_EXCL))
+        try? swapContent.write(to: destination, options: .withoutOverwriting)
+    }
+
+    /// `maimport proofs`：還留著的證明數、開著的描述子數
+    static var proofCounts: (proofs: Int, open: Int) { records.counts }
     #endif
 
-    /// 暫存檔的前綴（`audio/` 裡，跟目的檔同一個磁碟區，才能原子地改名）
-    static let tempPrefix = ".ma-import-"
+    /// 暫存名字：`tmp`＝這次複製中的暫存檔（失敗就刪）；`hold`＝清理時移開、比對中的檔（移不回去時留下，可能是別人的錄音）。
+    /// 都在 `audio/` 裡（跟目的檔同一個磁碟區，才能原子地改名），都不做自動清掃
+    static let tempPrefix = ".ma-import-tmp-", holdPrefix = ".ma-import-hold-"
 
     /// `MeetingPackage.importPackage` 複製錄音那一行（`// MA-FORK(F17)`）：取代 `copyItem(at: 來源, to: meeting.audioURL)`。
-    /// 先複製到這次獨占的暫存檔，再 `renamex_np(RENAME_EXCL)` 原子地裝到目的檔：目的檔已存在就失敗、不動原檔。
-    /// 裝好後記下檔案身分；複製或安裝失敗時刪掉自己的暫存檔再丟出錯誤（目的檔一律沒被碰過）
+    /// 1. 複製到這次獨占的暫存檔；2. **改名之前** `open(O_NOFOLLOW)` 它、`fstat` 確認是一般檔，記下身分；
+    /// 3. `renamex_np(RENAME_EXCL)` 原子地裝到目的檔（目的檔已存在就失敗、不動原檔；改名不換 inode）；
+    /// 4. 描述子開著到這次匯入結束（解開封包的資料夾被刪）。任一步失敗都關描述子、刪暫存檔再丟出錯誤
     static func installAudio(from source: URL, to meeting: Meeting) throws {
         let destination = meeting.audioURL
         #if DEBUG
@@ -50,17 +114,29 @@ enum ForkImportGuard {
         if injected == "unreadable" { _ = chmod(source.path, 0) }
         if injected == "vanish" { try? FileManager.default.removeItem(at: source) }
         #endif
-        if off { try FileManager.default.copyItem(at: source, to: destination); return }
+        if off {
+            try FileManager.default.copyItem(at: source, to: destination)
+            #if DEBUG
+            if injected == "swap" { injectSwap(destination) }
+            #endif
+            return
+        }
+        records.pruneEnded()
         guard let id = meeting.id, !meeting.audioFile.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
-        records.set(id, nil)
+        records.take(id)?.close()
         let ext = destination.pathExtension
         let temp = destination.deletingLastPathComponent()
             .appendingPathComponent(tempPrefix + UUID().uuidString + (ext.isEmpty ? "" : "." + ext))
+        var fd: Int32 = -1
         do {
             try FileManager.default.copyItem(at: source, to: temp)   // 暫存檔名是新的 UUID：copyItem 不覆寫，等於獨占建立
             #if DEBUG
             if injected == "partial" { throw CocoaError(.fileWriteUnknown) }
             #endif
+            fd = open(temp.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            var info = stat()
+            guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw CocoaError(.fileReadUnknown) }
             guard renamex_np(temp.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
                 let code = errno
                 if code == EEXIST {
@@ -68,29 +144,46 @@ enum ForkImportGuard {
                 }
                 throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
+            let proof = Proof(path: destination.path, device: info.st_dev, inode: info.st_ino, fd: fd,
+                              workDir: source.deletingLastPathComponent().path)
+            fd = -1   // 交給證明
+            records.put(id, proof)
+            proof.watch { records.end(id, proof) }
+            #if DEBUG
+            if injected == "swap" { injectSwap(destination) }
+            #endif
         } catch {
+            if fd >= 0 { Darwin.close(fd) }
             _ = unlink(temp.path)
             throw error
         }
-        var info = stat()
-        guard lstat(destination.path, &info) == 0 else { return }   // 裝好卻讀不到身分：不記，清理就不動它（寧可留著）
-        records.set(id, Installed(path: destination.path, device: info.st_dev, inode: info.st_ino))
     }
 
     /// `MeetingPackage.importPackage` 失敗時的清理（`// MA-FORK(F17)`）：取代原本直接刪 `meeting.audioURL`。
-    /// 只動有「這次成功安裝」紀錄的檔：先原子地移到獨占的名字，在那個名字上比對身分，對得上才 `unlink`（不遞迴、
-    /// 不跟著符號連結），對不上就移回原名。沒有紀錄（沒帶錄音、複製或安裝失敗）就什麼都不刪
+    /// 只動有「這次成功安裝」證明的檔：先原子地移到 `hold` 名字，在那個名字上比對身分，對得上才 `unlink`（不遞迴、
+    /// 不跟著符號連結），對不上就移回原名；移不回去就留在 `hold`，log 寫原名、留下的名字和原因。
+    /// 沒有證明（沒帶錄音、複製或安裝失敗）就什麼都不刪。不管結果都放掉證明
     static func removeImportedAudio(_ meeting: Meeting) {
         if off { try? FileManager.default.removeItem(at: meeting.audioURL); return }
-        guard let id = meeting.id, let record = records.take(id), record.path == meeting.audioURL.path else { return }
-        let aside = URL(fileURLWithPath: record.path).deletingLastPathComponent()
-            .appendingPathComponent(tempPrefix + "remove-" + UUID().uuidString).path
-        guard renamex_np(record.path, aside, UInt32(RENAME_EXCL)) == 0 else { return }
+        guard let id = meeting.id, let proof = records.take(id) else { return }
+        defer { proof.close() }
+        guard proof.path == meeting.audioURL.path else { return }
+        let name = (proof.path as NSString).lastPathComponent
+        let hold = URL(fileURLWithPath: proof.path).deletingLastPathComponent()
+            .appendingPathComponent(holdPrefix + UUID().uuidString).path
+        let holdName = (hold as NSString).lastPathComponent
+        guard renamex_np(proof.path, hold, UInt32(RENAME_EXCL)) == 0 else {
+            let code = errno
+            if code != ENOENT { log.error("import cleanup: could not move \(name, privacy: .public) aside: errno \(code)") }
+            return
+        }
         var info = stat()
-        if lstat(aside, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_dev == record.device, info.st_ino == record.inode {
-            _ = unlink(aside)
-        } else if renamex_np(aside, record.path, UInt32(RENAME_EXCL)) != 0 {
-            log.error("import cleanup: could not move back a file that is not ours")
+        if lstat(hold, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_dev == proof.device, info.st_ino == proof.inode {
+            if unlink(hold) != 0 {
+                log.error("import cleanup: could not delete \(holdName, privacy: .public) (was \(name, privacy: .public)): errno \(errno)")
+            }
+        } else if renamex_np(hold, proof.path, UInt32(RENAME_EXCL)) != 0 {
+            log.error("import cleanup: kept \(holdName, privacy: .public) in audio/ (not ours, was \(name, privacy: .public)); could not move it back: errno \(errno)")
         }
     }
 

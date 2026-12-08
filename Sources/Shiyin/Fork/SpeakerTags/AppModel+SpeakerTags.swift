@@ -84,10 +84,12 @@ extension AppModel {
     }
 
     /// 改了標記之後的重讀（fork design §F0.7 第三次整併）：照舊走 `perform(.detail([.speakerTags]))`（上游 `reloadDetail`
-    /// 對 `.speakerTags` 不做事，只換 detail、同步待確認），再自己設 `detail.speakerTags`（setter 用當下的段落重算對應）
+    /// 對 `.speakerTags` 不做事，只換 detail、同步待確認）；走局部重讀時再自己設 `detail.speakerTags`（setter 用當下的段落重算對應）
     func forkPerformTags(_ work: () throws -> Void) {
+        // reloadDetail 開頭的同一個條件：不成立時它整份重讀（完整載入時已經讀了標記），不必再讀第二次（REV3-A12 P3-3）
+        let partial = selection != nil && detail?.meeting.id == selection
         perform(.detail([.speakerTags]), work)
-        forkReloadTags()
+        if partial { forkReloadTags() }
     }
 
     /// 選取的會議就是 detail 那一場時換上資料庫的標記；不是的話 `reloadDetail` 已經整份重讀（含標記），不用再做
