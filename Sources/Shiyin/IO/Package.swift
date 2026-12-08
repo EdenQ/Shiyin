@@ -196,7 +196,7 @@ enum MeetingPackage {
             meeting = try db.meeting(id) ?? meeting
         } catch {
             try? db.deleteMeeting(meeting.id!)
-            ForkImportGuard.removeImportedAudio(meeting)   // MA-FORK(F17)：只刪這次匯入建立的錄音檔；沒帶錄音時 audioURL 是整個 audio/（F17.1）
+            ForkImportGuard.removeImportedAudio(meeting, after: error)   // MA-FORK(F17)：只刪這次匯入複製進來的錄音檔；沒帶錄音時 audioURL 是整個 audio/（F17.1）
             throw error
         }
         return meeting

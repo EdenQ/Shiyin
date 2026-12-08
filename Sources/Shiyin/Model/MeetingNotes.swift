@@ -387,7 +387,7 @@ enum TimeFormat {
             .split(whereSeparator: { "–—-~〜～ ".contains($0) }).first.map(String.init) ?? ""  // l10n-skip
         let parts = first.split(separator: ":").map { Int($0) }
         guard !parts.isEmpty, parts.count <= 3, parts.allSatisfy({ $0 != nil }) else { return nil }
-        return Double(parts.compactMap { $0 }.reduce(0) { $0 * 60 + $1 })
+        return ForkImportGuard.textSeconds(parts.compactMap { $0 })   // MA-FORK(F17)：飽和累加，大數字不讓 Int 溢位當掉（F17.2）
     }
 
     /// 會議長度的口語說法，例如「9 分鐘」「1 小時 5 分鐘」；介面用介面語言，匯出用會議語言

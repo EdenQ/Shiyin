@@ -458,7 +458,8 @@
         "actionBlue",
         "TopicRange",
         "forkShownTopics",
-        "forkClean"
+        "forkClean",
+        "forkIsShown"
       ],
       "keywords": [
         "複製這一段",
@@ -1319,7 +1320,9 @@
         "ForkImportGuard.importedAudio",
         "ForkImportGuard.clamp",
         "ForkImportGuard.seconds",
-        "ForkImportGuard.subtitle"
+        "ForkImportGuard.subtitle",
+        "ForkImportGuard.destinationExisted",
+        "ForkImportGuard.textSeconds"
       ],
       "keywords": [],
       "settingsKeys": [],
@@ -1337,12 +1340,17 @@
         {
           "file": "Sources/Shiyin/IO/Package.swift",
           "line": 199,
-          "hook": "ForkImportGuard.removeImportedAudio(meeting)"
+          "hook": "ForkImportGuard.removeImportedAudio(meeting, after: error)"
         },
         {
           "file": "Sources/Shiyin/IO/Package.swift",
           "line": 262,
           "hook": "return ForkImportGuard.seconds(parts.compactMap { $0 })"
+        },
+        {
+          "file": "Sources/Shiyin/Model/MeetingNotes.swift",
+          "line": 390,
+          "hook": "return ForkImportGuard.textSeconds(parts.compactMap { $0 })"
         },
         {
           "file": "Sources/Shiyin/Model/MeetingNotes.swift",

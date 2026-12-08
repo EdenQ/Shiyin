@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
-"""匯入的防護（requirements F17、fork design §F17）。check.sh #19。
+"""匯入的防護（requirements F17、fork design §F17）與接點第二次整併的回歸（DF23）。check.sh #19。
 
-對一個已經開著、用暫存 SHIYIN_HOME、測試 bundle id 的 DEBUG 版跑真的匯入流程（shiyinctl import／export／exporttranscript）：
-  A1（F17.1）：在暫存資料庫加觸發器，讓 `.shiyin` 封包匯入寫逐字稿時失敗（模擬匯入到一半出錯）：
-    - 沒帶錄音的封包：`audio/`、`audio/recording/`、別場的錄音檔都還在，沒有多出半場會議；
-    - 帶錄音的封包：只刪這次複製進來的那個錄音檔，別場的檔還在；
-    - 拿掉觸發器後同一個封包照常匯入（錄音在）。
-  A2（F17.2）：
-    - 匯入時間碼有 inf、nan、負數、太大的 srt：app 不當掉；正常的句子照收，inf／nan／負的那幾句略過，太大的夾到 1e9；
-    - 匯入時間是 1e300、-5 的封包：時間夾到 1e9、0；
-    - 資料庫裡已經有 1e300 的句子（直接寫進暫存資料庫，模擬舊資料）時匯出 srt：app 不當掉、檔案寫出來。
-  失效對照（--control，排在最後）：`maimport guard off` 回到修正前，三條一定 FAIL：
-    - A1 沒帶錄音的封包失敗 → 整個 audio/ 被刪；
-    - A2 封包的 1e300、-5 沒夾；沒有 inf 的 srt（負數、太大）沒擋、沒夾。
-    會當掉的情況（inf 的 srt、匯出 1e300）不拿來當對照：當掉會在使用者畫面上跳出系統的「意外結束」視窗。
+對一個已經開著、用暫存 SHIYIN_HOME、測試 bundle id 的 DEBUG 版跑真的匯入流程（shiyinctl import／export／exporttranscript）。
+每個斷言前都先核對前置（動作真的發生：匯入真的失敗、真的有新會議、匯出真的回報完成），前置的名稱用「前置／」開頭。
+
+A1（F17.1）：
+  - 在暫存資料庫加觸發器，讓 `.shiyin` 封包匯入寫逐字稿時失敗：沒帶錄音的封包 → audio/、audio/recording/、別場的檔都在、
+    沒有半場會議；帶錄音的封包 → 只刪這次複製進來的檔；拿掉觸發器後照常匯入。
+  - 目的檔已存在（下一個會議 id 的同名錄音本來就在）：匯入失敗、原檔內容不變、沒有半場會議。
+A2（F17.2）：
+  - srt、vtt 的時間碼有 inf、nan、負數、太大、溢位：app 不當掉；正常的照收，inf／nan／負的那幾句略過，太大和溢位的飽和到 1e9；
+    倒退、零長度的 cue 照收不調整（政策見 design §F17.2）。
+  - 封包逐字稿 1e300、-5 → 1e9、0；重點標記 1e300 照存（只保證顯示安全，§F17.2）；
+  - 封包會議紀錄的文字時間（摘要、議題、待確認）是會讓 Int 溢位的大數字：匯入、重讀、選回這場都不當掉；
+    `maimport seconds` 核對上游 TimeFormat.seconds：一般格式、範圍、全形冒號照舊，溢位與太大的飽和到 1e9；
+  - 資料庫裡已經有異常的紀錄時間、1e300 的句子（直接寫進暫存資料庫，模擬舊資料）：選這場不當掉；匯出 srt 回報完成、內容是夾過的時間。
+DF23 整併的回歸：`maimport topics 100/300/600`：F4 的議題篩選跟逐一問上游 `shownTopic` 的結果相同、topicBranches 對得上；
+  花的時間是線性的（600 個不超過 100 個的 12 倍，也不超過 50 ms）。
+失效對照（--control，排在最後）：`maimport guard off` 回到修正前，五條一定 FAIL（各自前置成立才算命中）：
+  A1 沒帶錄音 → audio/ 被刪；A1 目的檔已存在 → 原檔被刪；A2 封包時間沒夾；A2 srt 負數、太大沒擋沒夾；A2 文字時間不飽和。
+  會讓 app 當掉的情況（inf 的 srt、溢位的文字時間、匯出 1e300）不拿來當對照：當掉會在使用者畫面上跳出系統的「意外結束」視窗，
+  它們由主案例的「app 還在」守住。
 用法：python3 scripts/fork/f17-import-guard-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> [--control]
 只讀寫 <SHIYIN_HOME>；同時只能開一個 DEBUG 版（shiyinctl 是廣播）。exit 0 通過、1 不符。
 """
@@ -43,6 +50,8 @@ if HOME == (Path.home() / 'Library/Application Support/Shiyin').resolve():
 if not DB.exists():
     sys.exit(f'{DB} 不存在：DEBUG 版要先用這個 SHIYIN_HOME 開著')
 
+MAX = 1e9
+HUGE_TEXT = '9223372036854775807:00'   # 每一段都轉得成 Int，乘 60 就溢位
 results = []   # (名稱, 通過, 說明)
 LOG = open(OUT / 'f17.log', 'w')
 
@@ -54,7 +63,7 @@ def say(text):
 def check(name, ok, detail=''):
     results.append((name, bool(ok), detail))
     say(f'{"PASS" if ok else "FAIL"} {name}' + (f'：{detail}' if detail else ''))
-    return ok
+    return bool(ok)
 
 
 def ctl(*a):
@@ -81,41 +90,58 @@ def query(sql, a=()):
         con.close()
 
 
-def write_db(sql):
+def write_db(sql, a=()):
     con = sqlite3.connect(DB, timeout=10)
     try:
-        con.executescript(sql)
+        if a:
+            con.execute(sql, a); con.commit()
+        else:
+            con.executescript(sql)
     finally:
         con.close()
 
 
 def app_pid():
-    """開著這個暫存資料庫的程序（DEBUG 版）"""
     r = subprocess.run(['lsof', '-t', str(DB)], capture_output=True, text=True)
     pids = [p for p in r.stdout.split() if p.isdigit()]
     return int(pids[0]) if pids else None
 
 
-def alive(pid):
+def alive():
     try:
-        os.kill(pid, 0)
+        os.kill(PID, 0)
         return True
     except OSError:
         return False
+
+
+def read_json(path, timeout=10):
+    """DEBUG 指令寫的 JSON：等它出現（完成回執）；等不到回 None"""
+    path = Path(path)
+    if not wait(lambda: path.exists() and path.stat().st_size > 0, timeout):
+        return None
+    time.sleep(0.2)
+    return json.loads(path.read_text())
 
 
 def state():
     path = OUT / 'state-raw.json'
     path.unlink(missing_ok=True)
     ctl('state', path)
-    if not wait(lambda: path.exists() and path.stat().st_size > 0, 5):
-        return {}
-    time.sleep(0.2)
-    return json.loads(path.read_text())
+    return read_json(path, 5) or {}
+
+
+def error_message():
+    return state().get('errorMessage', '')
 
 
 def meeting_ids():
     return {r[0] for r in query('SELECT id FROM meetings')}
+
+
+def next_meeting_id():
+    seq = query("SELECT seq FROM sqlite_sequence WHERE name = 'meetings'")
+    return max(seq[0][0] if seq else 0, max(meeting_ids() or {0})) + 1
 
 
 def audio_listing():
@@ -125,7 +151,6 @@ def audio_listing():
 
 
 def sentinels():
-    """別場的錄音（假的檔）和錄音中的暫存資料夾"""
     AUDIO.mkdir(exist_ok=True)
     (AUDIO / 'recording').mkdir(exist_ok=True)
     (AUDIO / '990001.wav').write_bytes(b'RIFF-other-meeting-1' * 100)
@@ -133,24 +158,44 @@ def sentinels():
 
 
 def sentinels_ok():
-    return (AUDIO.is_dir() and (AUDIO / 'recording').is_dir()
-            and (AUDIO / '990001.wav').is_file() and (AUDIO / '990002.m4a').is_file())
+    if not (AUDIO.is_dir() and (AUDIO / 'recording').is_dir()):
+        return False
+    a, b = AUDIO / '990001.wav', AUDIO / '990002.m4a'
+    return (a.is_file() and a.read_bytes() == b'RIFF-other-meeting-1' * 100
+            and b.is_file() and b.read_bytes() == b'other-meeting-2' * 100)
 
 
-def import_and_wait(path, expect_error):
-    """匯入一個封包；expect_error：等提示裡出現這段字（觸發器的訊息）。回傳 (新的會議 id 集合, errorMessage)"""
+def import_package(path, expect_failure):
+    """匯入一個封包：expect_failure 時等 errorMessage 變成新的一句（匯入真的失敗），否則等新的會議。回傳 (新會議, 錯誤, 前置成立)"""
+    before_ids, before_err = meeting_ids(), error_message()
+    ctl('import', path)
+    if expect_failure:
+        ok = wait(lambda: error_message() not in ('', before_err), 15, 0.5)
+    else:
+        ok = wait(lambda: meeting_ids() - before_ids, 15, 0.5)
+    time.sleep(0.5)
+    return meeting_ids() - before_ids, error_message(), ok
+
+
+def import_transcript(path):
+    """匯入字幕檔（同步）：回傳 (新會議, 前置成立)"""
     before = meeting_ids()
     ctl('import', path)
-    if expect_error:
-        wait(lambda: expect_error in state().get('errorMessage', ''), 15, 0.5)
-    else:
-        wait(lambda: meeting_ids() - before, 15, 0.5)
-    time.sleep(0.5)
-    return meeting_ids() - before, state().get('errorMessage', '')
+    ok = wait(lambda: meeting_ids() - before, 8)
+    time.sleep(1)
+    return meeting_ids() - before, ok
 
 
-def make_package(src, dst, audio=None, times=None):
-    """拿匯出的封包改：audio＝加一個錄音檔（manifest.audio 指到它）；times＝把 transcript.json 的時間換掉"""
+def in_ids(ids):
+    return ','.join(map(str, ids)) or '0'
+
+
+def segments_of(ids):
+    return query(f'SELECT start, "end", text FROM segments WHERE meeting_id IN ({in_ids(ids)}) ORDER BY meeting_id, seq')
+
+
+def make_package(src, dst, audio=None, times=None, meeting=None):
+    """拿匯出的封包改：audio＝加一個錄音檔；times＝換 transcript.json 的時間；meeting＝合併進 meeting.json 的欄位"""
     work = OUT / f'pkg-{dst.stem}'
     shutil.rmtree(work, ignore_errors=True)
     with zipfile.ZipFile(src) as z:
@@ -165,6 +210,10 @@ def make_package(src, dst, audio=None, times=None):
         for seg, (start, end) in zip(t, times):
             seg['start'], seg['end'] = start, end
         (work / 'transcript.json').write_text(json.dumps(t))
+    if meeting:
+        m = json.loads((work / 'meeting.json').read_text())
+        m.update(meeting)
+        (work / 'meeting.json').write_text(json.dumps(m))
     dst.unlink(missing_ok=True)
     with zipfile.ZipFile(dst, 'w') as z:
         for f in sorted(work.iterdir()):
@@ -183,125 +232,221 @@ def no_trigger():
     write_db('DROP TRIGGER IF EXISTS f17_fail;')
 
 
+def select_and_survive(meeting_id):
+    """選這場（載入會議、算待確認的對應），再換到別場、選回來"""
+    ctl('select', meeting_id); time.sleep(1.2)
+    ctl('select', BASE); time.sleep(0.6)
+    ctl('select', meeting_id); time.sleep(1.2)
+    return alive()
+
+
+def text_seconds(text, tag):
+    out = OUT / f'seconds-{tag}.json'
+    out.unlink(missing_ok=True)
+    ctl('maimport', 'seconds', text, out)
+    r = read_json(out, 5)
+    return 'missing' if r is None else r.get('seconds')
+
+
 # ---------- 準備 ----------
-pid = app_pid()
-if not pid:
+PID = app_pid()
+if not PID:
     sys.exit('找不到開著這個資料庫的 DEBUG 版')
 ctl('maimport', 'guard', 'on')
 srt = OUT / 'base.srt'
 srt.write_text('1\n00:00:01,000 --> 00:00:03,000\nHello there.\n\n2\n00:00:04,000 --> 00:00:06,000\nSecond line.\n')
-before = meeting_ids()
-ctl('import', srt)
-wait(lambda: meeting_ids() - before, 10)
-base = max(meeting_ids() - before)
+new, ok = import_transcript(srt)
+if not ok:
+    sys.exit('準備：匯入基準的 srt 失敗')
+BASE = max(new)
 pkg = OUT / 'plain.shiyin'
-ctl('export', 'package', 'shiyin', pkg, 1, 1, base)
-wait(lambda: pkg.exists() and (OUT / 'plain.shiyin.progress.json').exists(), 15)
+ctl('export', 'package', 'shiyin', pkg, 1, 1, BASE)
+receipt = read_json(OUT / 'plain.shiyin.progress.json', 15)
+if not receipt or receipt.get('result') != 'ok':
+    sys.exit(f'準備：匯出封包沒有完成：{receipt}')
 with_audio = make_package(pkg, OUT / 'with-audio.shiyin', audio=b'RIFF-imported-audio' * 200)
-big_times = make_package(pkg, OUT / 'big-times.shiyin', times=[(1e300, 1e300), (-5, -1)])
-say(f'準備：基準會議 {base}、封包 {pkg.name}（{zipfile.ZipFile(pkg).namelist()}）')
+big_times = make_package(pkg, OUT / 'big-times.shiyin', times=[(1e300, 1e300), (-5, -1)],
+                         meeting={'bookmarks': [{'time': 1e300, 'label': 'far'}]})
+notes_pkg = make_package(pkg, OUT / 'notes-times.shiyin', meeting={'notes': {
+    'title': 'x', 'summary': [{'text': '摘要', 'time': HUGE_TEXT}], 'decisions': [{'text': '決議', 'time': '00:01:02'}],
+    'topics': [{'title': '議題', 'start': HUGE_TEXT, 'points': [{'text': '重點', 'time': HUGE_TEXT}]}],
+    'reviewItems': [{'time': HUGE_TEXT, 'question': '問題？'}]}})
+say(f'準備：基準會議 {BASE}、封包 {pkg.name}（{zipfile.ZipFile(pkg).namelist()}）')
 
 
-def case_a1(prefix=''):
-    """沒帶錄音的封包匯入到一半失敗（F17.1）。回傳錄音資料夾還在不在"""
+def case_a1_plain(prefix=''):
+    """沒帶錄音的封包匯入到一半失敗。回傳 (前置成立, 錄音資料夾和別場的檔都在)"""
     sentinels()
     listing = audio_listing()
-    trigger('F17 A1 plain')
-    new, err = import_and_wait(pkg, 'F17 A1 plain')
-    check(f'{prefix}前置／A1 沒帶錄音：匯入真的失敗', 'F17 A1 plain' in err, err[:120])
+    trigger(f'F17 A1 plain {prefix or "main"}')
+    new, err, _ = import_package(pkg, True)
+    pre = check(f'{prefix}前置／A1 沒帶錄音：匯入真的因觸發器失敗', f'F17 A1 plain {prefix or "main"}' in err, err[:100])
     ok = sentinels_ok()
-    check(f'{prefix}A1 沒帶錄音的封包失敗後，錄音資料夾和別場的檔都還在', ok,
-          f'前 {listing} → 後 {audio_listing()}')
-    check(f'{prefix}A1 沒有留下半場會議', not new, f'多出 {sorted(new)}')
+    check(f'{prefix}A1 沒帶錄音的封包失敗後，錄音資料夾和別場的檔都還在', ok, f'前 {listing} → 後 {audio_listing()}')
+    check(f'{prefix}A1 沒帶錄音的封包失敗後，沒有半場會議', not new, f'多出 {sorted(new)}')
     no_trigger()
-    return ok
+    return pre, ok
+
+
+def case_a1_collision(prefix=''):
+    """下一個會議 id 的同名錄音本來就在：匯入失敗、原檔不變。回傳 (前置成立, 原檔還在而且內容不變)"""
+    AUDIO.mkdir(exist_ok=True)
+    nid = next_meeting_id()
+    victim = AUDIO / f'{nid}.wav'
+    content = f'OLD-RECORDING-{nid}'.encode() * 50
+    victim.write_bytes(content)
+    new, err, failed = import_package(with_audio, True)
+    pre = check(f'{prefix}前置／A1 目的檔已存在：匯入真的失敗、沒有新會議', failed and not new, f'錯誤 {err[:80]}，新會議 {sorted(new)}')
+    ok = victim.is_file() and victim.read_bytes() == content
+    check(f'{prefix}A1 目的檔已存在時，原本的 {victim.name} 還在、內容不變', ok, f'{victim.name} 存在：{victim.exists()}')
+    if victim.exists():
+        victim.unlink()   # 讓之後的案例不再撞名
+    return pre, ok
 
 
 # ---------- A1 ----------
-case_a1()
+case_a1_plain()
 
 sentinels()
 trigger('F17 A1 audio')
-new, err = import_and_wait(with_audio, 'F17 A1 audio')
-check('前置／A1 帶錄音：匯入真的失敗', 'F17 A1 audio' in err, err[:120])
+new, err, _ = import_package(with_audio, True)
+check('前置／A1 帶錄音：匯入真的因觸發器失敗', 'F17 A1 audio' in err, err[:100])
 extra = [n for n in (audio_listing() or []) if n not in ('recording/', '990001.wav', '990002.m4a')]
 check('A1 帶錄音的封包失敗後，只刪這次複製進來的錄音檔', sentinels_ok() and not extra and not new,
       f'audio/ = {audio_listing()}，多出的會議 {sorted(new)}')
 no_trigger()
 
-new, err = import_and_wait(with_audio, None)
-files = [r[0] for r in query(f'SELECT audio_file FROM meetings WHERE id IN ({",".join(map(str, new)) or "0"})')]
-check('A1 拿掉觸發器後同一個封包照常匯入、錄音在', len(new) == 1 and files and files[0] and (AUDIO / files[0]).is_file(),
+case_a1_collision()
+
+new, err, ok = import_package(with_audio, False)
+files = [r[0] for r in query(f'SELECT audio_file FROM meetings WHERE id IN ({in_ids(new)})')]
+check('A1 拿掉觸發器、沒有撞名時同一個封包照常匯入、錄音在',
+      ok and len(new) == 1 and files and files[0] and (AUDIO / files[0]).read_bytes() == b'RIFF-imported-audio' * 200,
       f'新會議 {sorted(new)}、錄音 {files}')
 
-# ---------- A2 ----------
-bad = OUT / 'bad-times.srt'
-bad.write_text('1\n00:00:01,000 --> 00:00:03,000\nNormal line.\n\n'
-               '2\ninf --> inf\nInf line.\n\n'
-               '3\nnan:00:00,000 --> nan:00:01,000\nNaN line.\n\n'
-               '4\n00:-01:00,000 --> 00:00:02,000\nNegative line.\n\n'
-               '5\n99999999:00:00,000 --> 99999999:00:01,000\nHuge line.\n')
-before = meeting_ids()
-ctl('import', bad)
-wait(lambda: meeting_ids() - before, 5)
-time.sleep(1.5)
-check('A2 匯入時間碼有 inf、nan、負數、太大的 srt：app 還在', alive(pid))
-if alive(pid):
-    new = meeting_ids() - before
-    rows = query(f'SELECT start, "end", text FROM segments WHERE meeting_id IN ({",".join(map(str, new)) or "0"}) ORDER BY seq')
-    texts = [r[2] for r in rows]
-    check('A2 正常的句子照收、inf／nan／負的略過', texts == ['Normal line.', 'Huge line.'], f'{rows}')
-    huge = [r for r in rows if r[2] == 'Huge line.']
-    check('A2 太大的時間夾到 1e9', huge and huge[0][0] == 1e9 and huge[0][1] == 1e9, f'{huge}')
+# ---------- A2：字幕 ----------
+CUES_BAD = ('2\ninf --> inf\nInf line.\n\n'
+            '3\nnan:00:00{0}000 --> nan:00:01{0}000\nNaN line.\n\n'
+            '4\n00:-01:00{0}000 --> 00:00:02{0}000\nNegative line.\n\n'
+            '5\n99999999:00:00{0}000 --> 99999999:00:01{0}000\nHuge line.\n\n'
+            '6\n1e308:1e308:00{0}000 --> 1e308:1e308:01{0}000\nOverflow line.\n\n'
+            '7\n00:00:05{0}000 --> 00:00:04{0}000\nBackward line.\n\n'
+            '8\n00:00:07{0}000 --> 00:00:07{0}000\nZero line.\n')
+WANT = [(1.0, 3.0, 'Normal line.'), (MAX, MAX, 'Huge line.'), (MAX, MAX, 'Overflow line.'),
+        (5.0, 4.0, 'Backward line.'), (7.0, 7.0, 'Zero line.')]
+for ext, sep, head in (('srt', ',', ''), ('vtt', '.', 'WEBVTT\n\n')):
+    bad = OUT / f'bad-times.{ext}'
+    bad.write_text(head + f'1\n00:00:01{sep}000 --> 00:00:03{sep}000\nNormal line.\n\n' + CUES_BAD.format(sep))
+    new, ok = import_transcript(bad)
+    if not check(f'A2 匯入時間有 inf、nan、負數、太大、溢位的 {ext}：app 還在', alive()):
+        break
+    check(f'前置／A2 {ext}：有新會議', ok, f'{sorted(new)}')
+    rows = segments_of(new)
+    check(f'A2 {ext}：正常、倒退、零長度照收，inf／nan／負的略過，太大和溢位的飽和到 1e9', rows == WANT, f'{rows}')
 
-    new, err = import_and_wait(big_times, None)
-    rows = query(f'SELECT start, "end" FROM segments WHERE meeting_id IN ({",".join(map(str, new)) or "0"}) ORDER BY seq')
-    check('A2 封包的時間 1e300、-5 夾到 1e9、0', rows == [(1e9, 1e9), (0.0, 0.0)], f'{rows}')
+# ---------- A2：封包、紀錄的文字時間、舊資料、匯出 ----------
+if alive():
+    new, err, ok = import_package(big_times, False)
+    check('前置／A2 封包時間：有新會議', ok and len(new) == 1, f'{sorted(new)} {err[:60]}')
+    rows = query(f'SELECT start, "end" FROM segments WHERE meeting_id IN ({in_ids(new)}) ORDER BY seq')
+    check('A2 封包逐字稿的 1e300、-5 夾到 1e9、0', rows == [(MAX, MAX), (0.0, 0.0)], f'{rows}')
+    marks = query(f'SELECT time FROM bookmarks WHERE meeting_id IN ({in_ids(new)})')
+    check('A2 封包的重點標記 1e300 照存、選這場不當掉（只保證顯示安全，§F17.2）',
+          marks == [(1e300,)] and bool(new) and select_and_survive(max(new)), f'{marks}')
 
-    # 舊資料：直接把一句改成 1e300（模擬修正前、或別的路徑存進去的怪時間），匯出 srt
-    write_db(f'UPDATE segments SET start = 1e300, "end" = 1e300 WHERE meeting_id = {base} AND seq = 1;')
+    new, err, ok = import_package(notes_pkg, False)
+    check('前置／A2 紀錄時間：封包匯入、有新會議', ok and len(new) == 1, f'{sorted(new)} {err[:60]}')
+    stored = query(f'SELECT notes FROM meetings WHERE id IN ({in_ids(new)})')
+    check('前置／A2 紀錄時間：溢位的時間字串真的存進去了', bool(stored) and HUGE_TEXT in (stored[0][0] or ''))
+    check('A2 封包的紀錄時間會讓 Int 溢位：匯入、重讀、選回這場都不當掉', alive() and bool(new) and select_and_survive(max(new)))
+    cases = {'01:02:03': 3723.0, '03:15–05:20': 195.0, '[12：34]': 754.0, HUGE_TEXT: MAX, '99999999:00:00': MAX, 'abc': None}
+    got = {t: text_seconds(t, f'on-{i}') for i, t in enumerate(cases)}
+    check('A2 TimeFormat.seconds：一般格式、範圍、全形冒號照舊，溢位與太大的飽和到 1e9、不是時間的照舊回 nil', got == cases, f'{got}')
+
+    # 舊資料：直接把基準會議的紀錄改成溢位的時間、一句改成 1e300
+    write_db('UPDATE meetings SET notes = ? WHERE id = ?',
+             (json.dumps({'title': 'x', 'summary': [{'text': '舊', 'time': HUGE_TEXT}], 'reviewItems': [{'time': HUGE_TEXT, 'question': 'q'}]}), BASE))
+    write_db(f'UPDATE segments SET start = 1e300, "end" = 1e300 WHERE meeting_id = {BASE} AND seq = 1;')
+    check('A2 資料庫裡已經有溢位的紀錄時間：選這場不當掉', select_and_survive(BASE))
     out = OUT / 'export.srt'
     out.unlink(missing_ok=True)
-    ctl('exporttranscript', base, 'srt', out)
-    wait(lambda: (OUT / 'export.srt.result.json').exists() or not alive(pid), 10)
-    time.sleep(0.5)
-    check('A2 資料庫裡有 1e300 的句子時匯出 srt：app 還在、檔案寫出來', alive(pid) and out.exists(),
-          out.read_text()[:200].replace('\n', ' ') if out.exists() else '沒有檔案')
+    ctl('exporttranscript', BASE, 'srt', out)
+    receipt = read_json(OUT / 'export.srt.result.json', 10)
+    check('前置／A2 匯出 srt：回報完成', receipt is not None and receipt.get('result') == 'ok', f'{receipt}')
+    text = out.read_text() if out.exists() else ''
+    check('A2 資料庫裡有 1e300 的句子時匯出 srt：app 還在、第一句照原樣、1e300 那句是夾過的 1e9 秒',
+          alive() and '00:00:01,000 --> 00:00:03,000' in text and '277777:46:40,000 --> 277777:46:40,000' in text,
+          text[:200].replace('\n', ' '))
+
+# ---------- DF23：F4 議題篩選 ----------
+if alive():
+    timing = {}
+    for n in (100, 300, 600):
+        out = OUT / f'topics-{n}.json'
+        out.unlink(missing_ok=True)
+        ctl('maimport', 'topics', n, out)
+        r = read_json(out, 60)
+        check(f'前置／DF23 {n} 個議題：回報完成', r is not None and 'equal' in r, f'{r}')
+        if r and 'equal' in r:
+            timing[n] = r['forkMs']
+            check(f'DF23 {n} 個議題（含空標題、空重點）：F4 篩選跟上游 shownTopic 逐一相同、topicBranches 對得上',
+                  r['equal'] and r['branchesEqual'] and r['shown'] == n // 2,
+                  f'顯示 {r["shown"]}、fork {r["forkMs"]:.3f} ms、逐一問上游 {r["upstreamLoopMs"]:.1f} ms')
+    if len(timing) == 3:
+        check('DF23 F4 篩選是線性的：600 個不超過 100 個的 12 倍、不超過 50 ms',
+              timing[600] <= max(timing[100] * 12, 1.0) and timing[600] < 50, f'{timing}')
 
 # ---------- 失效對照 ----------
-# 不用會讓 app 當掉的案例當對照（當掉會在使用者的畫面上跳出系統的「意外結束」視窗）：A2 用封包和沒有 inf 的 srt
-if args.control and alive(pid):
-    say('--- 失效對照：maimport guard off（回到修正前），下面三條一定要 FAIL')
+hits, total = 0, 0
+
+
+def hit(pre, ok):
+    global hits, total
+    total += 1
+    if pre and not ok:
+        hits += 1
+
+
+if args.control and alive():
+    say('--- 失效對照：maimport guard off（回到修正前），下面五條一定要 FAIL（前置成立才算命中）')
+    # 先拿掉主案例留下的溢位紀錄時間：guard off 時重讀到它們就是修正前的當掉（由主案例守住），不是這裡要的對照
+    ctl('select', BASE); time.sleep(0.5)
+    write_db("UPDATE meetings SET notes = NULL WHERE notes LIKE ?", (f'%{HUGE_TEXT}%',))
+    left = query("SELECT count(*) FROM meetings WHERE notes LIKE ?", (f'%{HUGE_TEXT}%',))[0][0]
+    check('前置／失效對照：主案例的溢位紀錄時間已清掉', left == 0, f'剩 {left} 場')
+    ctl('select', BASE); time.sleep(1)
     ctl('maimport', 'guard', 'off')
-    hit = 0
-    if not case_a1('對照／'):
-        hit += 1
+    hit(*case_a1_plain('對照／'))
     AUDIO.mkdir(exist_ok=True); (AUDIO / 'recording').mkdir(exist_ok=True)
-    new, err = import_and_wait(big_times, None)
-    rows = query(f'SELECT start, "end" FROM segments WHERE meeting_id IN ({",".join(map(str, new)) or "0"}) ORDER BY seq')
-    if not check('對照／A2 封包的時間 1e300、-5 夾到 1e9、0', rows == [(1e9, 1e9), (0.0, 0.0)], f'{rows}'):
-        hit += 1
+    hit(*case_a1_collision('對照／'))
+
+    new, err, ok = import_package(big_times, False)
+    pre = check('對照／前置／A2 封包時間：有新會議', ok and len(new) == 1, f'{sorted(new)}')
+    rows = query(f'SELECT start, "end" FROM segments WHERE meeting_id IN ({in_ids(new)}) ORDER BY seq')
+    hit(pre, check('對照／A2 封包逐字稿的 1e300、-5 夾到 1e9、0', rows == [(MAX, MAX), (0.0, 0.0)], f'{rows}'))
+
     neg = OUT / 'control.srt'
     neg.write_text('1\n00:00:01,000 --> 00:00:03,000\nNormal line.\n\n'
                    '2\n00:-01:00,000 --> 00:00:02,000\nNegative line.\n\n'
                    '3\n99999999:00:00,000 --> 99999999:00:01,000\nHuge line.\n')
-    before = meeting_ids()
-    ctl('import', neg)
-    wait(lambda: meeting_ids() - before, 5)
-    time.sleep(1)
-    new = meeting_ids() - before
-    rows = query(f'SELECT start, "end", text FROM segments WHERE meeting_id IN ({",".join(map(str, new)) or "0"}) ORDER BY seq')
-    ok = alive(pid) and [r[2] for r in rows] == ['Normal line.', 'Huge line.'] and all(r[0] <= 1e9 for r in rows)
-    if not check('對照／A2 srt 負的略過、太大的夾住', ok, f'{rows}'):
-        hit += 1
+    new, ok = import_transcript(neg)
+    pre = check('對照／前置／A2 srt：有新會議、app 還在', ok and alive(), f'{sorted(new)}')
+    rows = segments_of(new)
+    hit(pre, check('對照／A2 srt 負的略過、太大的夾住', rows == [(1.0, 3.0, 'Normal line.'), (MAX, MAX, 'Huge line.')], f'{rows}'))
+
+    v = text_seconds('99999999:00:00', 'off')
+    pre = check('對照／前置／A2 文字時間：回報完成', v != 'missing', f'{v}')
+    hit(pre, check('對照／A2 文字時間太大的飽和到 1e9', v == MAX, f'{v}'))
+
     ctl('maimport', 'guard', 'on')
-    say(f'失效對照：逐條 {hit}/3')
-    # 對照裡的 FAIL 是預期的：結果只看主案例和對照命中數
+    say(f'失效對照：逐條 {hits}/{total}')
+    # 對照裡的 FAIL 是預期的：結果只看主案例和對照命中數（前置沒成立的不算命中，命中數就不夠）
     results[:] = [r for r in results if not r[0].startswith('對照／')]
-    check('失效對照：拿掉修正時 A1、A2 的斷言都 FAIL（3/3）', hit == 3, f'{hit}/3')
+    check(f'失效對照：拿掉修正時 A1、A2 的斷言都 FAIL（{hits}/{total}）', total == 5 and hits == 5, f'{hits}/{total}')
 elif args.control:
     check('失效對照：app 在主案例後就不在了，跑不了', False)
 
+check('最後 app 還在', alive())
 failed = [n for n, ok, _ in results if not ok]
 say(f'結果：{len(results) - len(failed)}/{len(results)} PASS' + (f'；FAIL：{failed}' if failed else ''))
 (OUT / 'summary.json').write_text(json.dumps([{'name': n, 'pass': ok, 'detail': d} for n, ok, d in results], ensure_ascii=False, indent=2))

@@ -47,10 +47,16 @@ extension NotesExporter {
 }
 
 extension MindMap {
-    /// 畫成分支的議題（同上游 private 的 `shownTopics`）：逐一問上游公開的 `shownTopic(_:branch:)`，
-    /// 哪些議題算數仍只由上游那一份決定（fork design §F0.7 第二次整併、DF23）
+    /// 畫成分支的議題（同上游 private 的 `shownTopics`）：一趟篩完（fork design §F0.7 第二次整併、DF23）。
+    /// 條件跟 `topicBranches` 共用 `forkIsShown`；跟上游的等價由 check.sh #19 的 `maimport topics` 逐一比對上游公開的
+    /// `shownTopic(_:branch:)`（含大量議題、空標題、空重點）
     static func forkShownTopics(_ notes: MeetingNotes) -> [MeetingNotes.Topic] {
-        (0..<notes.topics.count).compactMap { shownTopic(notes, branch: $0) }
+        notes.topics.filter(forkIsShown)
+    }
+
+    /// 這個議題畫不畫成分支：有標題或有重點（同上游 `shownTopics` 的條件，照 5.5.0〔MIT〕的寫法）
+    static func forkIsShown(_ topic: MeetingNotes.Topic) -> Bool {
+        !forkClean(topic.title).isEmpty || topic.points.contains { !forkClean($0.text).isEmpty }
     }
 
     /// 議題標題、重點的整理（同上游 private 的 `clean`：換行換成空白、去掉頭尾空白）
@@ -113,8 +119,7 @@ extension MindMap {
     static func topicBranches(_ notes: MeetingNotes) -> [Int: Int] {
         var map: [Int: Int] = [:]
         var branch = 0
-        for (i, topic) in notes.topics.enumerated()
-        where !forkClean(topic.title).isEmpty || topic.points.contains(where: { !forkClean($0.text).isEmpty }) {
+        for (i, topic) in notes.topics.enumerated() where forkIsShown(topic) {
             map[i] = branch
             branch += 1
         }
