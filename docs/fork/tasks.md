@@ -34,10 +34,10 @@
   - `onlyOutputChanged` 的重開不算次數、不拉長等待，一直變時會不停重開，每次少錄一點，選單列麥克風燈一直閃。
   - 做法：給這種重開上限和等待。
   - 驗證：要真的麥克風和換輸出裝置。
-- [ ] **UF3 整理工具留下背景程序時 app 一直等**：
+- [~] **UF3（5.5.3 第二項）整理工具留下背景程序時 app 一直等**（requirements F19、design §F19；進行中，分支 `fix/uf3-subprocess-wait`）：
   - `Subprocess.run` 等 stdout、stderr 都讀到底才回報；claude、codex 開的背景程序佔著管線時，失敗也要等到它結束（UPFIX 用假的 claude 重現：等 40 秒）；`run` 也沒有處理取消。
-  - 做法：子程序結束後最多再等管線幾秒；取消時結束子程序。
-  - 驗證：假的 claude（`-debugToolDirectory`）。
+  - 做法：CLI 結束後最多再等管線 2 秒；取消、逾時時結束 CLI 的整個程序群組。
+  - 驗證：check.sh #21（假的 claude，`-debugToolDirectory`）；剩複審、合併。
 - [ ] **UF4 待確認連續回答被擋**（上游 #41）：前一批還在依回答修正時送下一題，跳「還在處理中」，回答沒送出（`AppModel` 的 `readyForAction`）。
   - 做法：排成下一個修正工作。
 - [ ] **UF5 錄音中 app 自己出聲被錄進會議**（上游 #47）：

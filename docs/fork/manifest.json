@@ -560,7 +560,8 @@
         "Brand.names",
         "Brand.isListTitle",
         "Brand.short",
-        "Brand.shortName"
+        "Brand.shortName",
+        "Brand.releaseParagraph"
       ],
       "keywords": [
         "拾音",
@@ -576,13 +577,8 @@
       "markers": [
         {
           "file": "Sources/Shiyin/Services/ReleaseNotes.swift",
-          "line": 25,
-          "hook": "? paragraphs.first { p in Brand.names(\"Shiyin\").contains { p[0].lowercased().hasPrefix($0.lowercased()) } } ?? paragraphs[paragraphs.count - 1]"
-        },
-        {
-          "file": "Sources/Shiyin/Services/ReleaseNotes.swift",
-          "line": 26,
-          "hook": ": paragraphs.first { p in Brand.names(\"拾音\").contains { p[0].hasPrefix($0) } } ?? paragraphs[0]"
+          "line": 24,
+          "hook": "let picked = Brand.releaseParagraph(paragraphs, english: english)"
         },
         {
           "file": "Sources/Shiyin/Services/Reminders.swift",
@@ -1393,6 +1389,42 @@
         "python3 scripts/fork/f18-mic-downmix-check.py --offline",
         "python3 scripts/fork/f18-mic-downmix-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
         "scripts/fork/check.sh --only 7,12,20"
+      ]
+    },
+    "F19": {
+      "title": "外部程式結束後不再等背景程序（CLI 結束後最多再等管線 2 秒、取消與逾時結束整個程序群組）",
+      "requirements": "docs/fork/requirements.md F19",
+      "design": "docs/fork/design.md §F19、DF27",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Services/ForkSubprocess.swift",
+        "Sources/Shiyin/Fork/Services/SubprocessDebug.swift",
+        "scripts/fork/f19-subprocess-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Services/Subprocess.swift"
+      ],
+      "symbols": [
+        "ForkSubprocess",
+        "ForkSubprocess.run"
+      ],
+      "keywords": [],
+      "settingsKeys": [],
+      "debugCommands": [
+        "masubprocess"
+      ],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Services/Subprocess.swift",
+          "line": 48,
+          "hook": "if ForkSubprocess.enabled { return try await ForkSubprocess.run(self, input: input, timeout: timeout, onLine: onLine) }"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f19-subprocess-check.py --offline --control",
+        "python3 scripts/fork/f19-subprocess-check.py <SHIYIN_HOME> <shiyinctl> --tools <資料夾> --out <資料夾> --control",
+        "scripts/fork/check.sh --only 3,4,12,21"
       ]
     }
   },

@@ -19,8 +19,6 @@ Sources/Shiyin/Services/UsageStats.swift | Shiyin/\(Self.appVersion)
 Sources/Shiyin/Services/Updater.swift | Shiyin.app
 
 # 品牌接點本身：Brand.names 會加上 fork 名稱
-Sources/Shiyin/Services/ReleaseNotes.swift | Shiyin
-Sources/Shiyin/Services/ReleaseNotes.swift | 拾音
 Sources/Shiyin/Fork/Brand.swift | 拾音
 Sources/Shiyin/Fork/Brand.swift | Shiyin
 Sources/Shiyin/Services/Reminders.swift | 拾音
