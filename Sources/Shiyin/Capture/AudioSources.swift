@@ -88,6 +88,7 @@ final class StreamConverter {
     }
 
     func convert(_ buffer: AVAudioPCMBuffer) -> [Float] {
+        let buffer = ForkMicDownmix.monoIfNeeded(buffer, for: self)   // MA-FORK(F18)：3 聲道以上先降成單聲道（AVAudioConverter 的 downmix 會變成全 0；反相時用一條有聲聲道）
         if converter?.inputFormat != buffer.format { converter = Self.make(buffer.format) }
         guard let converter, buffer.format.sampleRate > 0 else { return [] }
         let ratio = CaptureFormat.sampleRate / buffer.format.sampleRate

@@ -92,7 +92,7 @@ extension AppDatabase {
         guard idx == nil, let name else { return try reassignSegments(meetingId, ids: ids, to: idx, label: label) }
         return try pool.write { db in
             try Self.forkSaveSpeakerUndo(db, meetingId: meetingId, label: label)
-            let target = try Self.forkAddSpeaker(db, meetingId: meetingId)
+            let target = try ForkSpeakerTags.addSpeaker(db, meetingId: meetingId)
             try ForkSpeakerTags.nameNewSpeaker(db, meetingId: meetingId, idx: target, name: name)
             // 跟上游 reassignSegments 的迴圈相同（DF8 的複本）
             for id in ids {

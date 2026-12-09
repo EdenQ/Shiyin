@@ -122,3 +122,17 @@ extension ExportBundle {
         ForkSpeakerTags.attach(self, db: db, meetingId: meetingId)
     }
 }
+
+extension ForkSpeakerTags {
+    /// 新增一位說話者（F2「只改這句」用）：上游 `AppDatabase.addSpeaker` 是 private，照 5.5.0（MIT）的寫法放在這裡
+    /// （fork design §F0.7 第四次整併、DF25）：下一個編號、會議語言的預設名稱、沿用這場第一位的 audio_source
+    static func addSpeaker(_ db: Database, meetingId: Int64) throws -> Int {
+        let target = (try Int.fetchOne(db, sql: "SELECT MAX(idx) FROM speakers WHERE meeting_id = ?", arguments: [meetingId]) ?? 0) + 1
+        let language = try Meeting.fetchOne(db, key: meetingId)?.meetingLanguage ?? .zh
+        var speaker = SpeakerName(meetingId: meetingId, idx: target, name: language.defaultSpeaker(target))
+        speaker.audioSource = try String.fetchOne(db, sql: "SELECT audio_source FROM speakers WHERE meeting_id = ? LIMIT 1",
+                                                  arguments: [meetingId]) ?? "mix"
+        try speaker.insert(db)
+        return target
+    }
+}

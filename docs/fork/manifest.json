@@ -196,10 +196,10 @@
         "forkSpeakerTagBar",
         "ForkMigrations",
         "forkSaveSpeakerUndo",
-        "forkAddSpeaker",
         "forkWithSpeakerTags",
         "forkPerformTags",
-        "forkReloadTags"
+        "forkReloadTags",
+        "ForkSpeakerTags.addSpeaker"
       ],
       "keywords": [
         "speaker_tags",
@@ -330,11 +330,6 @@
           "file": "Sources/Shiyin/Store/SpeakerEdits.swift",
           "line": 244,
           "hook": "static func forkSaveSpeakerUndo(_ db: Database, meetingId: Int64, label: String) throws { try saveSpeakerUndo(db, meetingId: meetingId, label: label) }"
-        },
-        {
-          "file": "Sources/Shiyin/Store/SpeakerEdits.swift",
-          "line": 245,
-          "hook": "static func forkAddSpeaker(_ db: Database, meetingId: Int64) throws -> Int { try addSpeaker(db, meetingId: meetingId) }"
         },
         {
           "file": "Sources/Shiyin/Store/Voiceprints.swift",
@@ -706,37 +701,37 @@
       "markers": [
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 120,
+          "line": 121,
           "hook": "private let uidState: LockedValue<String>, currentState = LockedValue<AudioDevices.Device?>(nil)"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 121,
+          "line": 122,
           "hook": "var deviceUID: String { get { uidState.value } set { uidState.value = newValue } }"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 122,
+          "line": 123,
           "hook": "private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 125,
+          "line": 126,
           "hook": "uidState = LockedValue(deviceUID)"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 346,
+          "line": 347,
           "hook": "private let uidState = LockedValue(\"\"), currentState = LockedValue<AudioDevices.Device?>(nil)"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 347,
+          "line": 348,
           "hook": "var deviceUID: String { get { uidState.value } set { uidState.value = newValue } }"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 348,
+          "line": 349,
           "hook": "private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }"
         }
       ],
@@ -1363,6 +1358,42 @@
         "python3 scripts/fork/f17-import-guard-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾>",
         "scripts/fork/check.sh --only 12,19"
       ]
+    },
+    "F18": {
+      "title": "多聲道麥克風正確降成單聲道（3 聲道以上把有聲音的聲道平均，1、2 聲道照舊）",
+      "requirements": "docs/fork/requirements.md F18",
+      "design": "docs/fork/design.md §F18、DF25",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Capture/ForkMicDownmix.swift",
+        "Sources/Shiyin/Fork/Capture/MicDownmixDebug.swift",
+        "scripts/fork/f18-mic-downmix-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Capture/AudioSources.swift"
+      ],
+      "symbols": [
+        "ForkMicDownmix",
+        "ForkMicDownmix.monoIfNeeded"
+      ],
+      "keywords": [],
+      "settingsKeys": [],
+      "debugCommands": [
+        "maaudio"
+      ],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Capture/AudioSources.swift",
+          "line": 91,
+          "hook": "let buffer = ForkMicDownmix.monoIfNeeded(buffer, for: self)"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f18-mic-downmix-check.py --offline",
+        "python3 scripts/fork/f18-mic-downmix-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
+        "scripts/fork/check.sh --only 7,12,20"
+      ]
     }
   },
   "highRisk": [
@@ -1378,7 +1409,7 @@
     },
     {
       "what": "「只改這句」的交易（F2.12，DF8）",
-      "where": "Sources/Shiyin/Fork/SpeakerTags/SpeakerTagStore.swift reassignSegments(…naming:…)；Sources/Shiyin/Store/SpeakerEdits.swift 的 forkSaveSpeakerUndo、forkAddSpeaker",
+      "where": "Sources/Shiyin/Fork/SpeakerTags/SpeakerTagStore.swift reassignSegments(…naming:…)；Sources/Shiyin/Store/SpeakerEdits.swift 的 forkSaveSpeakerUndo；新增說話者用 ForkSpeakerTags.addSpeaker（5.5.0 的複本，fork design §F0.7 第四次整併）",
       "why": "重用上游 private 的 saveSpeakerUndo、addSpeaker、removeEmptySpeakers 在同一筆 pool.write 做完，改句子說話者的迴圈是上游 reassignSegments 的複本；上游改 reassignSegments、復原快照或新增說話者時要比對，跑 scripts/fork/f2-atomic-check.py"
     },
     {
