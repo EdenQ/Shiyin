@@ -10,6 +10,8 @@ extension ForkDebug {
         switch args[2] {
         case "off", "on":   // maaudio downmix off|on：off 是失效對照，多聲道原樣交給 AVAudioConverter（修正前）
             ForkMicDownmix.disabled.value = args[2] == "off"
+        case "nocancel", "cancel":   // maaudio downmix nocancel|cancel：nocancel 是抵消保護的失效對照，一律平均（REV-B1）
+            ForkMicDownmix.cancelGuardDisabled.value = args[2] == "nocancel"
         default:   // maaudio downmix <音檔> <輸出.json>：把多聲道音檔一段一段交給真的 StreamConverter，回報輸出
             guard args.count > 3 else { break }
             write(downmixFile(URL(fileURLWithPath: args[2])), to: args[3])
@@ -30,7 +32,9 @@ extension ForkDebug {
         let format = file.processingFormat
         return ["channels": format.channelCount, "sampleRate": format.sampleRate, "interleaved": format.isInterleaved,
                 "layout": format.channelLayout.map { Int($0.layoutTag) } ?? -1, "frames": file.length,
-                "samples": count, "peak": peak, "disabled": ForkMicDownmix.disabled.value]
+                "samples": count, "peak": peak, "disabled": ForkMicDownmix.disabled.value,
+                "cancelGuardDisabled": ForkMicDownmix.cancelGuardDisabled.value,
+                "switches": ForkMicDownmix.debugState(for: converter).switches]
     }
 }
 #endif

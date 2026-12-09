@@ -1386,7 +1386,7 @@
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
           "line": 91,
-          "hook": "let buffer = ForkMicDownmix.monoIfNeeded(buffer)"
+          "hook": "let buffer = ForkMicDownmix.monoIfNeeded(buffer, for: self)"
         }
       ],
       "checks": [
