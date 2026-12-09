@@ -2132,25 +2132,28 @@ requirements F18。上游 5.5.2（AGPL）把收音改寫成 Core Audio IO proc �
 
 ### F18.2 做法
 
-- `StreamConverter.convert` 開頭加一行接點：`let buffer = ForkMicDownmix.monoIfNeeded(buffer, for: self)`（`// MA-FORK(F18)`）。`for: self` 讓每個 `StreamConverter`（麥克風、電腦聲音各一個）有自己的狀態。狀態放在 fork 的弱參照表（`NSMapTable` weak key），`StreamConverter` 釋放時跟著消失，不另外加接點。
+- `StreamConverter.convert` 開頭加一行接點：`let buffer = ForkMicDownmix.monoIfNeeded(buffer, for: self)`（`// MA-FORK(F18)`）。`for: self` 讓每個 `StreamConverter`（麥克風、電腦聲音各一個）有自己的狀態。狀態用 Objective-C 的 associated object 掛在那個 `StreamConverter` 上（retain），`StreamConverter` 釋放時狀態跟著釋放（REV2-B1 P3：上一版的 `NSMapTable` weak key，key 清空後 value 可能留到表重新調整大小）。不另外加接點。
 - `monoIfNeeded`：
   - 聲道數 ≤ 2：回傳原本的 buffer（同一個物件），後面照舊，結果逐位元組相同。
   - 聲道數 > 2：先算每個聲道的平均能量；能量大於門檻（1e-10，約 -100 dB）的聲道算有聲音。沒有一個聲道有聲音就是全 0（本來就是靜音）。有聲音的聲道照下面的規則變成同取樣率的 Float32 單聲道 non-interleaved buffer，再交給後面的轉換。
   - **平均或單一聲道**（REV-B1 P2：有聲音的聲道反相時平均會抵消）：
-    - 先算有聲音的聲道逐樣本平均（mix），比較 mix 的平均能量和有聲音聲道的平均能量。
-    - 比值小於 0.2（約 −7 dB，明顯抵消）：改用單一聲道。比值大於 0.3：回到平均。0.2～0.3 之間照上一個 buffer 的模式（滯後，避免在門檻附近來回換）。
-    - 同相的聲音比值約 1，兩個不相關的聲音約 0.5，都照樣平均；完全反相是 0，接近反相（例如 `[x, -0.9x]`）約 0.003，都改用單一聲道。
+    - 先算有聲音的聲道逐樣本平均（mix），跟「這些聲道互不相關時 mix 該有的能量」比：q = mix 的平均能量 ÷（有聲聲道的平均能量 ÷ 有聲聲道數 N）（REV2-B1 P2-1：上一版沒有乘 N，N 條互不相關時比值是 1/N，6 條不同的聲音 0.167 被當成抵消）。
+    - q 只看聲道之間的相關：互不相關約 1（不管 N 是多少），完全同相是 N，有負相關（反相）才會小於 1。
+    - q 小於 0.4：改用單一聲道。q 大於 0.6：回到平均。0.4～0.6 之間照上一個 buffer 的模式（滯後）。
+    - 例：同相 q = N；兩個或六個不同的聲音約 1，照樣平均；等幅反相 `[x, -x]` 是 0、`[x, -0.9x]` 約 0.006、`[x, -x, y]` 約 0.33（平均後只剩 1/3 的音量），都改用單一聲道；`[x, -x, y, z]` 是 0.5，在滯後區間。
     - 單一聲道選哪條：上一個 buffer 用的聲道如果還有聲音、能量至少是最大聲那條的 1/4，就繼續用（穩定）；否則換成最大聲的那條（同樣大聲時取編號小的）。
     - 模式或聲道換了時，這個 buffer 的前 256 個樣本從「上一個模式算出的值」線性淡入到「新模式的值」，不會有爆音。
+    - **格式改變時重新開始**（REV2-B1 P2-2）：每個 buffer 比對格式（聲道數、取樣率、樣本格式、interleaved、layout），跟上一個 buffer 不同就把模式重設成平均、不淡入（舊格式的值不能拿來淡入）、重記格式的 log。收到 1、2 聲道（不走降聲道）時也清掉這個 converter 的格式紀錄（只查、不建立狀態），之後回到多聲道一律重新判斷，不沿用之前選的聲道編號。
   - 只平均有聲音的聲道：語音處理的多出來的聲道可能是空的，全部平均會讓音量掉成 1/N。
   - 支援 Float32、Int16、Int32 的 interleaved 和 non-interleaved（整數換算成 -1～1）；其他格式（例如 Float64）照原樣交給後面（不比修改前差）。
   - 每個 buffer 照它自己的格式處理；聲道數中途改變時，後面的 `StreamConverter` 照舊看到格式不同就重建。
   - **效能**（REV-B1 P3）：單聲道的 `AVAudioFormat`、輸出 buffer 依取樣率在狀態裡重用，不在每個 buffer 配置（輸出 buffer 在 `convert` 裡同步用完，下一個 buffer 才會覆寫）。離線量 3、6 聲道每個 4096 樣本的 buffer 處理時間。
-  - **log**（F18.6）：每個 `StreamConverter` 第一次收到 3 聲道以上、或聲道數、取樣率改變時，`log.info` 記「downmix N channels at R Hz」（只有數字，沒有音訊內容），切換成單一聲道時記一行。正式版也看得到（`log stream --predicate 'subsystem == "com.weiwei.shiyin"'`）。
+  - **log**（F18.6）：每個 `StreamConverter` 第一次收到 3 聲道以上、或格式改變（含從 1、2 聲道回到多聲道）時，`log.info` 記「downmix N channels at R Hz」（只有數字，沒有音訊內容）；切換成單一聲道時記一行，同一個 converter 5 秒內最多一行（REV2-B1 P3：模式在門檻附近反覆時不洗 log）。正式版也看得到（`log stream --predicate 'subsystem == "com.weiwei.shiyin"'`）。
 - 電腦聲音（process tap）也經過同一個 `StreamConverter`：3 聲道以上同樣受惠，1、2 聲道不變（現在的 tap 是雙聲道）。
 - DEBUG：
   - `maaudio downmix off|on`：off 時 `monoIfNeeded` 原樣回傳（失效對照，回到修正前）；
-  - `maaudio downmix nocancel|cancel`：nocancel 時一律平均、不檢查抵消（抵消保護的失效對照）。
+  - `maaudio downmix nocancel|cancel`：nocancel 時一律平均、不檢查抵消（抵消保護的失效對照）；
+  - 離線測試另有拿掉 N 校正、拿掉格式重設的失效對照開關（只在 DEBUG）。
 
 ### F18.3 驗證（check.sh 第 20 項，`scripts/fork/f18-mic-downmix-check.py`）
 
@@ -2160,6 +2163,8 @@ requirements F18。上游 5.5.2（AGPL）把收音改寫成 Core Audio IO proc �
   - 1、2 聲道：輸出跟修改前的 `StreamConverter` 逐位元組相同；
   - 失效對照：拿掉降聲道（off）時 3 聲道以上的峰值是 0。
   - 抵消（REV-B1）：等幅反相 `[x, -x, 0]`、接近反相 `[x, -0.9x, 0]` 的峰值在 0.45～0.55；失效對照（nocancel）時等幅反相是 0；
+  - 多條不相關（REV2-B1）：6 條 220～770 Hz、4 條不同頻率（各自在 buffer 裡整數週期）照樣平均，輸出等於「預期的平均先做成單聲道交給修改前的 `StreamConverter`」；失效對照（拿掉 N 校正）時 6 條的案例 FAIL；
+  - 格式轉移（REV2-B1）：同一個 converter 先 `[x, -x, 0]` 進入單一聲道，再 2 聲道、再 4 聲道 `[x, -x, y, z]`（q = 0.5，在滯後區間）並換取樣率；或直接 3 → 4 聲道：4 聲道那一段的模式是平均、輸出跟全新 converter 逐位元組相同；失效對照（拿掉格式重設）時沿用第 0 聲道、FAIL；
   - 第 0 聲道是空的 `[0, x, x]`；兩個不同的聲音 `[440 Hz, 660 Hz, 0]`：輸出跟「把預期的平均先做成單聲道再交給修改前的 `StreamConverter`」相同（加權的預期）；
   - Int32 的 interleaved／non-interleaved；
   - 同一個 converter 依序收 2 → 3 → 2 聲道、48 kHz → 44.1 kHz：每段都有聲音，2 聲道那兩段跟修改前逐位元組相同；
@@ -2291,4 +2296,4 @@ requirements F18。上游 5.5.2（AGPL）把收音改寫成 Core Audio IO proc �
 | DF23 | 接點的第二次、第三次整併（A12、REV2-A12，2026-12-08 使用者決定「先整併再修 A1、A2」，不用第 100 個）：第三次把 `reloadDetail` 的 `.speakerTags` 那一行還原，F2 的標記改由 `forkPerformTags` 在 `perform` 後自己設 `detail.speakerTags`；第二次：MindMap 的兩個 private → internal 還原，F4 改用自己一趟篩完的 `forkShownTopics`（條件 `forkIsShown` 跟 `topicBranches` 共用，跟上游的等價由 #19 的 `maimport topics` 逐一比對上游 `shownTopic`）和 `forkClean`；`exportBundle` 的 `attach` 只留結尾那一行（`.forkWithSpeakerTags`）；`reloadDetail` 的 `.speakerTags` 還原，改由 fork 的 `speakerTags` setter 重算標記的對應；RecordingWriter 暫停麥克風的兩行併成 `else if` 的一行。99 → 94（§F0.7） | 直接用第 100 個接點修 A1：使用者不要，留給之後必要時。逐一問上游公開的 `shownTopic`（第一版）：每問一次上游都重篩整份，平方時間（REV-A12 P2-3），改成一趟篩完、用測試守住等價。ReleaseNotes 兩行併一行：要改上游的三元運算加括號。`fork…` 包裝擠成一行：同 DF10，不算真的減少 |
 | DF24 | 匯入的防護（F17）由 fork 依 UPFIX 的問題描述自己寫：A1 錄音先複製到獨占的暫存檔，改名之前從開著的描述子取 dev／inode 當證明並開著到匯入結束，`renamex_np(RENAME_EXCL)` 不覆寫地裝到目的檔；清理只動有這次安裝證明、身分對得上的檔（先原子地移開再比對，`unlink` 不遞迴，移不回去留在 hold 並寫 log）；證明用上游解開資料夾的刪除當作匯入結束、成功失敗都放掉（REV2-A12、REV3-A12）；A2 外面來的時間用 `TimeFormat.stamp` 同樣的夾法（非有限、負的當 0，上限 1e9，溢位飽和到上限），字幕時間碼 inf／NaN／負的整句略過，封包時間夾住，匯出字幕再夾一次，會議紀錄的文字時間飽和累加；倒退、零長度的 cue 照收（§F17） | 照上游 5.5.1 以後的修法（AGPL）：授權不合，不看也不抄。A1 改 `Meeting.audioURL`（空的 `audioFile` 回不存在的路徑）：一行修掉一整類，但所有用到 `audioURL` 的地方行為都變，風險比 1 行大。A1 用失敗的錯誤碼推斷所有權（516 不刪、其他刪）：來源不可讀（513）、消失（260）時目的檔本來就在也會被刪（REV2-A12）。A1 改名之後再從目的路徑 `lstat` 取身分：改名和讀身分之間目的路徑被換檔，證明會記到替代檔、清理時刪掉它（REV3-A12）。在上游成功的路徑加接點放掉證明：會到 100，改用解開資料夾的刪除。`insertMeeting` 避開已存在的檔名：改檔名規則，也證明不了安裝後沒被換掉。A2 只在匯入時夾、不夾匯出：資料庫裡已經有的怪時間（舊資料、轉錄引擎、伺服器）照樣讓匯出字幕當掉。字幕的 inf 當成 0 收下：那一句的時間是錯的、會排到最前面，不如略過 |
 | DF25 | 多聲道麥克風（F18）在 `StreamConverter.convert` 前由 fork 自己降聲道：3 聲道以上把有聲音的聲道平均成單聲道，1、2 聲道原樣（同一個 buffer）；接點從第四次整併騰出（`forkAddSpeaker` 改成 fork 的 5.5.0 複本），維持 99（B1，2026-12-09） | 照上游 5.5.2 改寫成 Core Audio IO proc（AGPL）：授權不合、改動大。用 AVAudioConverter 的 `channelMap` 只取第 0 聲道：語音處理的第 0 聲道不一定有聲音。全部聲道平均：多出來的空聲道讓音量掉成 1/N。只取最大聲的一個：聲道間切換時會跳動。用第 100 個接點：使用者不要 |
-| DF26 | F18 的降聲道遇到有聲音的聲道互相抵消時（混音能量 / 有聲聲道平均能量 < 0.2，回到平均要 > 0.3），改用一條穩定的有聲聲道（還夠大聲就不換，否則換最大聲的），模式或聲道換了時前 256 個樣本淡入；狀態依 `StreamConverter` 放在弱參照表（REV-B1，2026-12-09） | 一律取最大聲的一條：兩個人各一個聲道時會丟掉另一個人。依相位翻轉後再平均：要估相位、對語音不穩定。在 `StreamConverter` 加屬性存狀態：多一個接點，會到 100 |
+| DF26 | F18 的降聲道遇到有聲音的聲道互相抵消時（混音能量 ÷（有聲聲道平均能量 ÷ 有聲聲道數）< 0.4，回到平均要 > 0.6；REV2-B1 改成依聲道數校正，互不相關時約 1），改用一條穩定的有聲聲道（還夠大聲就不換，否則換最大聲的），模式或聲道換了時前 256 個樣本淡入；格式改變或回到 1、2 聲道時重新判斷；狀態用 associated object 掛在 `StreamConverter` 上（REV-B1、REV2-B1，2026-12-09） | 一律取最大聲的一條：兩個人各一個聲道時會丟掉另一個人。依相位翻轉後再平均：要估相位、對語音不穩定。在 `StreamConverter` 加屬性存狀態：多一個接點，會到 100。能量比不乘聲道數：N 條互不相關時是 1/N，多條不同的聲音被當成抵消（REV2-B1）。用 `NSMapTable` weak key 存狀態：key 清空後 value 可能留到表重新調整大小 |
