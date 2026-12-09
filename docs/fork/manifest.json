@@ -1436,7 +1436,9 @@
       "symbols": [
         "ForkQuietRecording",
         "ForkQuietRecording.notification",
-        "ForkQuietRecording.install"
+        "ForkQuietRecording.submitting",
+        "ForkQuietRecording.install",
+        "ForkQuietFakeCenter"
       ],
       "keywords": [],
       "settingsKeys": [],
@@ -1459,6 +1461,11 @@
     }
   },
   "highRisk": [
+    {
+      "what": "F20 的實作交換（method swizzling）",
+      "where": "Sources/Shiyin/Fork/Quiet/ForkQuietRecording.swift：NSSound 的 play、UNUserNotificationCenter 的 addNotificationRequest:withCompletionHandler:",
+      "why": "作用於本程序所有經過這兩個方法的聲音、通知（fork design §F20.2）；上游新增提示音、發通知的地方或改用別的 API 發通知時要確認還經過這兩個方法，跑 check.sh #22"
+    },
     {
       "what": "fork 的 migration 順序",
       "where": "Sources/Shiyin/Store/AppDatabase.swift ForkMigrations.register",

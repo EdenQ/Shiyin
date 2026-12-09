@@ -8,7 +8,9 @@
     hotkey mic（繼續，Pop）、notify → 都沒有聲音；選單列星號、暫停狀態照舊；
   - record-sim 單聲道錄音中：hotkey mic → 錯誤提示音沒有聲音、沒有暫停；第一段錄音的轉錄在這段錄音中完成時，那則通知沒有聲音；
   - 停止後：又有聲音；
-  - --control：maquiet off 時錄音中的 Tink、Pop、通知、錯誤提示音都有聲音（試跑，只記下）；
+  - 跨錄音邊界（假通知中心 maquiet center，不碰系統）：通知卡在查權限（或第一次授權）時開始／停止錄音，放行後交給系統時照當下狀態；
+  - --control：maquiet off 時錄音中的 Tink、Pop、通知、錯誤提示音都有聲音（試跑，只記下）；maquiet early on（修正前在 post 開頭判斷）
+    時跨錄音邊界的兩個方向都判錯；
   - 整個過程沒有一筆真的播出聲音。
 用法：python3 scripts/fork/f20-quiet-recording-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> [--control] [--fixtures <fixtures.json>]
 exit 0 通過、1 不符、2 沒辦法跑。
@@ -116,6 +118,53 @@ def fmt(evs):
     return [f'{e["kind"]}:{e["name"]}:{"有聲" if e["sound"] else "無聲"}{"（暫停中）" if e.get("micPaused") else ""}' for e in evs]
 
 
+def quiet_info():
+    return read_json(['maquiet', 'events'], 'events') or {}
+
+
+def boundary(M, wav, recording_first, auth):
+    """假通知中心卡住等待，等待中切換錄音狀態，放行後回傳交給系統的那一筆（stage add）和經過的等待"""
+    ctl('maquiet', 'center', 'fake', auth)
+    ctl('maquiet', 'center', 'hold', 'on')
+    if recording_first and not start(wav, True):
+        return None, 'record-sim 開始錄音失敗'
+    ctl('maquiet', 'clear')
+    ctl('maquiet', 'notify', M)
+    if not wait(lambda: quiet_info().get('pending', 0) >= 1, 15):
+        return None, '沒有卡在查權限'
+    before = recording()
+    ok = stop() if recording_first else start(wav, True)
+    if not ok:
+        return None, '切換錄音狀態失敗'
+    after = recording()
+    if auth == 'notDetermined':
+        ctl('maquiet', 'center', 'release')   # 放行查權限，接著卡在授權詢問
+        if not wait(lambda: any(e['kind'] == 'center' and e['name'] == 'request' for e in events()), 15):
+            return None, '沒有走到授權詢問'
+    ctl('maquiet', 'center', 'hold', 'off')
+    ctl('maquiet', 'center', 'release')
+    want = f'#{M}'
+    wait(lambda: any(e['kind'] == 'notification' and e.get('stage') == 'add' and e['name'].endswith(want) for e in events()), 15)
+    evs = events()
+    adds = [e for e in evs if e['kind'] == 'notification' and e.get('stage') == 'add' and e['name'].endswith(want)]
+    steps = [f'{e["name"]}({e["stage"]})' for e in evs if e['kind'] == 'center']
+    if not recording_first:
+        stop()
+    ctl('maquiet', 'center', 'real')
+    if len(adds) != 1:
+        return None, f'交出 {len(adds)} 筆；等待 {steps}'
+    return adds[0], f'post 時錄音 {before}→交出時 {after}；交出時{"有聲" if adds[0]["sound"] else "無聲"}；等待 {steps}'
+
+
+def boundaries(M, wav, label):
+    out = {}
+    for key, first, auth in (('start', False, 'authorized'), ('stop', True, 'authorized'), ('first-auth', False, 'notDetermined')):
+        add, detail = boundary(M, wav, first, auth)
+        out[key] = (add, detail)
+        say(f'{label} {key}：{detail}')
+    return out
+
+
 def main():
     if not (args.home / 'shiyin.sqlite').exists():
         sys.exit('DEBUG 版要先用這個 SHIYIN_HOME 開著')
@@ -199,7 +248,26 @@ def main():
     evs = [e for e in events() if e['name'] in ('Tink', '轉錄完成') and not e['recording']]
     check('停止後：提示音、通知又有聲音', len(evs) >= 2 and all(e['sound'] for e in evs), f'{fmt(evs)}')
 
+    # 跨錄音邊界（REV-UF5）：交給系統的那一刻才判斷
+    b = boundaries(M, both_wav, '跨錄音邊界')
+    add, detail = b['start']
+    check('跨錄音邊界：不在錄音時發出、等查權限時開始錄音 → 交出時沒有聲音（F20.2）',
+          add is not None and not add['sound'] and add['recording'], detail)
+    add, detail = b['stop']
+    check('跨錄音邊界：錄音中發出、等查權限時停止錄音 → 交出時有聲音（F20.2、F20.4）',
+          add is not None and add['sound'] and not add['recording'], detail)
+    add, detail = b['first-auth']
+    check('跨錄音邊界：第一次授權（查權限、授權詢問都等過），等待中開始錄音 → 交出時沒有聲音（F20.2）',
+          add is not None and not add['sound'] and add['recording'] and 'request(held)' in detail, detail)
+
     if args.control:
+        say('--- 失效對照：maquiet early on（修正前在 post 開頭判斷）時跨錄音邊界判錯')
+        ctl('maquiet', 'early', 'on')
+        b = boundaries(M, both_wav, '對照')
+        ctl('maquiet', 'early', 'off')
+        (a1, d1), (a2, d2) = b['start'], b['stop']
+        check('失效對照：判斷時間退回 post 開頭時，開始錄音的方向交出時有聲音、停止錄音的方向沒有聲音（新測試會判成不符）',
+              a1 is not None and a1['sound'] and a2 is not None and not a2['sound'], f'{d1}；{d2}')
         say('--- 失效對照：maquiet off（修正前）時錄音中照舊有聲音（試跑，只記下）')
         ctl('maquiet', 'off')
         if check('對照／前置：record-sim 雙聲道開始錄音', start(both_wav, True)):

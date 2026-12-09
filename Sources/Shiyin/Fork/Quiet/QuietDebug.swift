@@ -19,10 +19,23 @@ extension ForkDebug {
                 let job = Job(meetingId: id, kind: .transcribe, status: .done)
                 model.notifier.jobFinished(job, meeting: meeting, error: nil)
             }
+        case "early":   // maquiet early on|off：失效對照，改回修正前在 post 開頭判斷通知的聲音
+            ForkQuietRecording.earlyDecision.value = args.count > 2 && args[2] == "on"
+        case "center":   // maquiet center fake <authorized|notDetermined>|real|hold on|off|release：假通知中心（§F20.2）
+            let op = args.count > 2 ? args[2] : ""
+            switch op {
+            case "fake": ForkQuietFakeCenter.set(args.count > 3 && args[3] == "notDetermined" ? .notDetermined : .authorized)
+            case "real": ForkQuietFakeCenter.set(nil)
+            case "hold": ForkQuietFakeCenter.hold = args.count > 3 && args[3] == "on"
+            case "release": ForkQuietFakeCenter.release()
+            default: log.error("unknown maquiet center command")
+            }
         case "events":   // maquiet events <輸出.json>
             if args.count > 2 {
                 write(["events": ForkQuietRecording.events, "dryRun": ForkQuietRecording.dryRun,
-                       "disabled": ForkQuietRecording.disabled.value], to: args[2])
+                       "disabled": ForkQuietRecording.disabled.value, "early": ForkQuietRecording.earlyDecision.value,
+                       "fake": ForkQuietFakeCenter.status.value ?? -1, "hold": ForkQuietFakeCenter.hold,
+                       "pending": ForkQuietFakeCenter.pendingCount], to: args[2])
             }
         case "clear":
             ForkQuietRecording.clearEvents()
@@ -30,6 +43,98 @@ extension ForkDebug {
             log.error("unknown maquiet command")
         }
         return true
+    }
+}
+#endif
+
+#if DEBUG
+import UserNotifications
+import ObjectiveC
+
+/// F20 的假通知中心（DEBUG，fork design §F20.2）：通知走完 `Notifier.post` 的整條路（查權限、第一次授權、`add`），但都不碰系統。
+/// 查權限照樣呼叫系統（不跳畫面）、權限狀態換成假的；`requestAuthorization` 不呼叫系統；`add` 只記下（`ForkQuietRecording` 的交換版本判斷）。
+/// `hold` 開著時查權限、授權詢問的回覆先卡住，`release` 才放行，用來在等待中切換錄音狀態
+@MainActor
+enum ForkQuietFakeCenter {
+    /// 假的權限狀態（`UNAuthorizationStatus` 的 rawValue）；nil 是沒開假通知中心
+    nonisolated static let status = LockedValue<Int?>(nil)
+    static var active: Bool { status.value != nil }
+    static var hold = false
+    private static var pending: [() -> Void] = []
+    static var pendingCount: Int { pending.count }
+    private static var installed = false
+
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        let pairs: [(AnyClass, Selector, Selector)] = [
+            (UNUserNotificationCenter.self, #selector(UNUserNotificationCenter.getNotificationSettings(completionHandler:)),
+             #selector(UNUserNotificationCenter.ma_fakeGetSettings(completionHandler:))),
+            (UNUserNotificationCenter.self, #selector(UNUserNotificationCenter.requestAuthorization(options:completionHandler:)),
+             #selector(UNUserNotificationCenter.ma_fakeRequestAuthorization(options:completionHandler:))),
+            (UNNotificationSettings.self, #selector(getter: UNNotificationSettings.authorizationStatus),
+             #selector(UNNotificationSettings.ma_fakeAuthorizationStatus)),
+        ]
+        for (cls, a, b): (AnyClass, Selector, Selector) in pairs {
+            guard let m = class_getInstanceMethod(cls, a), let r = class_getInstanceMethod(cls, b) else {
+                log.error("F20 fake center: \(NSStringFromSelector(a), privacy: .public) not found"); continue
+            }
+            method_exchangeImplementations(m, r)
+        }
+    }
+
+    static func set(_ value: UNAuthorizationStatus?) {
+        status.value = value?.rawValue
+        if value == nil { hold = false; pending.removeAll() }   // 關掉時丟掉卡住的（不放行，免得交給真的系統）
+    }
+
+    static func gate(_ step: String, _ fire: @escaping () -> Void) {
+        ForkQuietRecording.record(kind: "center", name: step, sound: false, stage: hold ? "held" : "pass")
+        if hold { pending.append(fire) } else { fire() }
+    }
+
+    static func release() {
+        let fire = pending
+        pending.removeAll()
+        fire.forEach { $0() }
+    }
+
+    static func added(_ request: UNNotificationRequest, _ completion: ((Error?) -> Void)?) {
+        completion?(nil)
+    }
+}
+
+extension UNUserNotificationCenter {
+    @objc func ma_fakeGetSettings(completionHandler: @escaping (UNNotificationSettings) -> Void) {
+        guard ForkQuietFakeCenter.status.value != nil else { return ma_fakeGetSettings(completionHandler: completionHandler) }
+        ma_fakeGetSettings { settings in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    ForkQuietFakeCenter.gate("settings:\(settings.authorizationStatus.rawValue)") { completionHandler(settings) }
+                }
+            }
+        }
+    }
+
+    @objc func ma_fakeRequestAuthorization(options: UNAuthorizationOptions, completionHandler: @escaping (Bool, Error?) -> Void) {
+        guard ForkQuietFakeCenter.status.value != nil else {
+            return ma_fakeRequestAuthorization(options: options, completionHandler: completionHandler)
+        }
+        DispatchQueue.main.async {   // 不呼叫系統、不跳詢問：回答允許
+            MainActor.assumeIsolated {
+                ForkQuietFakeCenter.gate("request") {
+                    ForkQuietFakeCenter.status.value = UNAuthorizationStatus.authorized.rawValue
+                    completionHandler(true, nil)
+                }
+            }
+        }
+    }
+}
+
+extension UNNotificationSettings {
+    @objc func ma_fakeAuthorizationStatus() -> UNAuthorizationStatus {
+        if let raw = ForkQuietFakeCenter.status.value, let fake = UNAuthorizationStatus(rawValue: raw) { return fake }
+        return ma_fakeAuthorizationStatus()
     }
 }
 #endif
