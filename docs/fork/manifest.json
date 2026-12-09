@@ -814,11 +814,6 @@
           "hook": "ForkDebug.augmentState(&out, model: model)"
         },
         {
-          "file": "Sources/Shiyin/Services/Notifier.swift",
-          "line": 204,
-          "hook": "if ForkDebugPrompts.quiet { return }"
-        },
-        {
           "file": "Sources/Shiyin/Store/AppModel.swift",
           "line": 322,
           "hook": "let fork = ForkAppState()"
@@ -842,7 +837,6 @@
       "upstreamFiles": [
         "Sources/Shiyin/App/ShiyinApp.swift",
         "Sources/Shiyin/Debug/DebugControl.swift",
-        "Sources/Shiyin/Services/Notifier.swift",
         "Sources/Shiyin/Store/AppModel.swift",
         "Sources/Shiyin/Views/MeetingDetailView.swift",
         "Sources/Shiyin/Views/SettingsView.swift"
@@ -1425,6 +1419,42 @@
         "python3 scripts/fork/f19-subprocess-check.py --offline --control",
         "python3 scripts/fork/f19-subprocess-check.py <SHIYIN_HOME> <shiyinctl> --tools <資料夾> --out <資料夾> --control",
         "scripts/fork/check.sh --only 3,4,12,21"
+      ]
+    },
+    "F20": {
+      "title": "錄音中 app 不出聲（提示音、通知的聲音；含暫停麥克風；畫面回饋保留）",
+      "requirements": "docs/fork/requirements.md F20",
+      "design": "docs/fork/design.md §F20、DF28",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Quiet/ForkQuietRecording.swift",
+        "Sources/Shiyin/Fork/Quiet/QuietDebug.swift",
+        "scripts/fork/f20-quiet-recording-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Services/Notifier.swift"
+      ],
+      "symbols": [
+        "ForkQuietRecording",
+        "ForkQuietRecording.notification",
+        "ForkQuietRecording.install"
+      ],
+      "keywords": [],
+      "settingsKeys": [],
+      "debugCommands": [
+        "maquiet"
+      ],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Services/Notifier.swift",
+          "line": 204,
+          "hook": "guard let content = ForkQuietRecording.notification(content) else { return }"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f20-quiet-recording-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
+        "scripts/fork/check.sh --only 7,12,22"
       ]
     }
   },

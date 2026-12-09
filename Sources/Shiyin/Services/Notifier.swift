@@ -201,7 +201,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func post(_ content: UNNotificationContent) {
-        if ForkDebugPrompts.quiet { return }   // MA-FORK(F0)：DEBUG 的 -debugQuietPrompts
+        guard let content = ForkQuietRecording.notification(content) else { return }   // MA-FORK(F20)：錄音中不帶聲音（fork design §F20）；DEBUG 的 -debugQuietPrompts 不發
         let center = UNUserNotificationCenter.current()
         Task {
             var settings = await center.notificationSettings()

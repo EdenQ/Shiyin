@@ -10,6 +10,7 @@ enum ForkStartup {
         ForkIsland.install(model)   // F11：記下主視窗所在的螢幕（錄音島放在哪個螢幕）
         ForkVoiceScores.install(model)   // F12：聲紋的分數、來源紀錄用的資料庫
         ForkUndoNotice.install(model)    // F16：復原合併時的提示多一句「合併時刪掉的聲音樣本不會回來」
+        ForkQuietRecording.install(model)   // F20：錄音中不播提示音（通知的聲音在 Notifier.post 的接點）
     }
 }
 
