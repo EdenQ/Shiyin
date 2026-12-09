@@ -17,7 +17,7 @@ extension ForkDebug {
                 guard let index = Int(args[2]), lines.indices.contains(index) else { break }
                 if args[3] == "-" { model.clearLiveLineTag(lines[index]) } else { model.tagLiveLine(lines[index], as: args[3]) }
             case "add":
-                model.perform(.detail([.speakerTags])) {
+                model.forkPerformTags {
                     try model.db.addSpeakerTag(Int64(args[2]) ?? 0, start: Double(args[3]) ?? 0, end: Double(args[4]) ?? 0, name: args[5])
                 }
             case "only":   // 沒套用的標記按「只改這句」（F2.12）；only <會議 id> <標記 id> [<錯誤輸出.json>]
@@ -76,6 +76,9 @@ extension ForkDebug {
             out["recorder"] = recorder
         }
         out["unappliedTags"] = detail.unappliedTags.map(\.name)
+        // 畫面上 detail 的會議和標記（fork design §F0.7 第三次整併的回歸、§F17.4 選回會議的核對）
+        out["detailMeetingId"] = detail.meeting.id ?? -1
+        out["speakerTags"] = detail.speakerTags.map(\.name)
     }
 
     /// speakertags：每個標記對上的說話者、重疊比例、逐字稿上的位置、是不是沒套用；說話者的名字和來源

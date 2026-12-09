@@ -36,13 +36,13 @@ enum MindMap {
 
     // MARK: 樹（§42.1）
 
-    static func clean(_ s: String) -> String {   // MA-FORK(F4)：議題帶切段（fork）也用（private → internal）
+    private static func clean(_ s: String) -> String {
         s.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 畫成分支的議題：有標題或有重點的（心智圖的前幾支，議題時間軸也用這一份）
-    static func shownTopics(_ notes: MeetingNotes) -> [MeetingNotes.Topic] {   // MA-FORK(F4)
+    private static func shownTopics(_ notes: MeetingNotes) -> [MeetingNotes.Topic] {
         notes.topics.filter { !clean($0.title).isEmpty || $0.points.contains { !clean($0.text).isEmpty } }
     }
 

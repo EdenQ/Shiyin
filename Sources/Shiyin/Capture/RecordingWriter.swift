@@ -194,10 +194,9 @@ final class RecordingWriter: @unchecked Sendable {
             lock.withLock { failed = true }
         }
         // 即時轉錄用的單聲道混音
-        let micPaused = lock.withLock { micMuted }   // MA-FORK(F15)：暫停麥克風時只用電腦聲音，不跟 0 平均（F15.2）
         if channels == 1 {
             onMix?(frames[0])
-        } else if micPaused { onMix?(frames[1])   // MA-FORK(F15)
+        } else if lock.withLock({ micMuted }) { onMix?(frames[1])   // MA-FORK(F15)：暫停麥克風時只用電腦聲音，不跟 0 平均（F15.2）
         } else {
             var mix = [Float](repeating: 0, count: count)
             for i in 0..<count { mix[i] = (frames[0][i] + frames[1][i]) * 0.5 }

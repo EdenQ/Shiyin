@@ -196,7 +196,10 @@
         "forkSpeakerTagBar",
         "ForkMigrations",
         "forkSaveSpeakerUndo",
-        "forkAddSpeaker"
+        "forkAddSpeaker",
+        "forkWithSpeakerTags",
+        "forkPerformTags",
+        "forkReloadTags"
       ],
       "keywords": [
         "speaker_tags",
@@ -300,23 +303,8 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2311,
-          "hook": "return ForkSpeakerTags.attach(ExportBundle(meeting: meeting, segments: try db.segments(meetingId),"
-        },
-        {
-          "file": "Sources/Shiyin/Store/AppModel.swift",
           "line": 2314,
-          "hook": "screens: try db.screens(meetingId), folderName: folderName(meeting.folderId)), db: db, meetingId: meetingId)"
-        },
-        {
-          "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2572,
-          "hook": "if parts.contains(.speakerTags) { updated.speakerTags = (try? db.speakerTags(id)) ?? [] }"
-        },
-        {
-          "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2583,
-          "hook": "if !parts.isDisjoint(with: [.segments, .corrections, .speakerTags]) || !segmentIds.isEmpty { updated.buildIndexes() }"
+          "hook": "screens: try db.screens(meetingId), folderName: folderName(meeting.folderId)).forkWithSpeakerTags(db: db, meetingId: meetingId)"
         },
         {
           "file": "Sources/Shiyin/Store/MeetingEdits.swift",
@@ -441,7 +429,6 @@
         "scripts/dev/f4-check.py"
       ],
       "upstreamFiles": [
-        "Sources/Shiyin/Notes/MindMap.swift",
         "Sources/Shiyin/Store/AppModel.swift",
         "Sources/Shiyin/Views/NotesTabs.swift",
         "Sources/Shiyin/Views/PlayerBar.swift"
@@ -466,7 +453,10 @@
         "forkTrackTopic",
         "slate",
         "actionBlue",
-        "TopicRange"
+        "TopicRange",
+        "forkShownTopics",
+        "forkClean",
+        "forkIsShown"
       ],
       "keywords": [
         "複製這一段",
@@ -484,16 +474,6 @@
       "migrations": [],
       "tables": [],
       "markers": [
-        {
-          "file": "Sources/Shiyin/Notes/MindMap.swift",
-          "line": 39,
-          "hook": "static func clean(_ s: String) -> String {"
-        },
-        {
-          "file": "Sources/Shiyin/Notes/MindMap.swift",
-          "line": 45,
-          "hook": "static func shownTopics(_ notes: MeetingNotes) -> [MeetingNotes.Topic] {"
-        },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
           "line": 259,
@@ -1132,13 +1112,8 @@
       "markers": [
         {
           "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
-          "line": 197,
-          "hook": "let micPaused = lock.withLock { micMuted }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/RecordingWriter.swift",
-          "line": 200,
-          "hook": "} else if micPaused { onMix?(frames[1])"
+          "line": 199,
+          "hook": "} else if lock.withLock({ micMuted }) { onMix?(frames[1])"
         },
         {
           "file": "Sources/Shiyin/IO/ShareMailText.swift",
@@ -1147,7 +1122,7 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2664,
+          "line": 2663,
           "hook": "guard !ForkCloud.hidden else { return }"
         },
         {
@@ -1321,6 +1296,72 @@
         "python3 scripts/fork/f16-scope-check.py [--rev <修正前的版本>]",
         "python3 scripts/fork/f16-voice-learn-check-test.py",
         "python3 scripts/fork/f16-undo-notice-probe.py [--scratch-path <swift build 的暫存>]"
+      ]
+    },
+    "F17": {
+      "title": "匯入的防護（A1 封包匯入失敗不刪錄音資料夾、A2 外面來的時間不讓 app 當掉）",
+      "requirements": "docs/fork/requirements.md F17",
+      "design": "docs/fork/design.md §F17、DF23、DF24",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/ImportGuard/ForkImportGuard.swift",
+        "Sources/Shiyin/Fork/ImportGuard/ImportGuardDebug.swift",
+        "scripts/fork/f17-import-guard-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/IO/Package.swift",
+        "Sources/Shiyin/Model/MeetingNotes.swift"
+      ],
+      "symbols": [
+        "ForkImportGuard",
+        "ForkImportGuard.removeImportedAudio",
+        "ForkImportGuard.clamp",
+        "ForkImportGuard.seconds",
+        "ForkImportGuard.subtitle",
+        "ForkImportGuard.textSeconds",
+        "ForkImportGuard.installAudio"
+      ],
+      "keywords": [],
+      "settingsKeys": [],
+      "debugCommands": [
+        "maimport"
+      ],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/IO/Package.swift",
+          "line": 171,
+          "hook": "try ForkImportGuard.installAudio(from: dir.appendingPathComponent(audioName), to: meeting)"
+        },
+        {
+          "file": "Sources/Shiyin/IO/Package.swift",
+          "line": 175,
+          "hook": "Segment(meetingId: id, seq: i, start: ForkImportGuard.clamp(s.start), end: ForkImportGuard.clamp(s.end), text: s.text, lowConfidence: s.lowConfidence,"
+        },
+        {
+          "file": "Sources/Shiyin/IO/Package.swift",
+          "line": 199,
+          "hook": "ForkImportGuard.removeImportedAudio(meeting)"
+        },
+        {
+          "file": "Sources/Shiyin/IO/Package.swift",
+          "line": 262,
+          "hook": "return ForkImportGuard.seconds(parts.compactMap { $0 })"
+        },
+        {
+          "file": "Sources/Shiyin/Model/MeetingNotes.swift",
+          "line": 390,
+          "hook": "return ForkImportGuard.textSeconds(parts.compactMap { $0 })"
+        },
+        {
+          "file": "Sources/Shiyin/Model/MeetingNotes.swift",
+          "line": 412,
+          "hook": "let ms = Int((ForkImportGuard.subtitle(seconds) * 1000).rounded())"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f17-import-guard-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾>",
+        "scripts/fork/check.sh --only 12,19"
       ]
     }
   },

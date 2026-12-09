@@ -23,12 +23,14 @@ extension ForkSpeakerTags {
 
 extension MeetingDetail {
     /// 錄音中標記的說話者（fork design §F2），依標記的先後
+    /// 設定時就用當下的段落重算對應：只換標記時（`forkReloadTags`、完整載入）不必再把 `.speakerTags` 加進上游
+    /// 重建索引的條件（fork design §F0.7 第二次、第三次整併，DF23）
     var speakerTags: [SpeakerTag] {
         get { forkTags.tags }
-        set { forkTags.tags = newValue }
+        set { forkTags.tags = newValue; forkTags.rebuild(segments) }
     }
 
-    /// 每個標記對上的說話者、逐字稿上的位置（buildIndexes 算）
+    /// 每個標記對上的說話者、逐字稿上的位置（設定標記時、buildIndexes 時算）
     var tagMatches: [Int64: SpeakerTagging.Match] { forkTags.matches }
 
     /// 「正在說話」的名單：與會者，接著是標過的名字（fork design §F2.2）
@@ -81,6 +83,21 @@ extension AppModel {
         set { fork.knownPeople = newValue }
     }
 
+    /// 改了標記之後的重讀（fork design §F0.7 第三次整併）：照舊走 `perform(.detail([.speakerTags]))`（上游 `reloadDetail`
+    /// 對 `.speakerTags` 不做事，只換 detail、同步待確認）；走局部重讀時再自己設 `detail.speakerTags`（setter 用當下的段落重算對應）
+    func forkPerformTags(_ work: () throws -> Void) {
+        // reloadDetail 開頭的同一個條件：不成立時它整份重讀（完整載入時已經讀了標記），不必再讀第二次（REV3-A12 P3-3）
+        let partial = selection != nil && detail?.meeting.id == selection
+        perform(.detail([.speakerTags]), work)
+        if partial { forkReloadTags() }
+    }
+
+    /// 選取的會議就是 detail 那一場時換上資料庫的標記；不是的話 `reloadDetail` 已經整份重讀（含標記），不用再做
+    func forkReloadTags() {
+        guard let id = selection, detail?.meeting.id == id else { return }
+        detail?.speakerTags = (try? db.speakerTags(id)) ?? []
+    }
+
     func refreshKnownPeople() {
         knownPeople = (try? db.peopleNames()) ?? []
     }
@@ -90,7 +107,7 @@ extension AppModel {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let id = recorder.meetingId, !recorder.isPaused, !name.isEmpty else { return }
         let time = recorder.elapsed
-        perform(.detail([.speakerTags])) { try db.tagNow(id, at: time, name: name) }
+        forkPerformTags { try db.tagNow(id, at: time, name: name) }
         noticeMessage = String(localized: "已標記 \(TimeFormat.string(time)) 是\(name)在說話")
     }
 
@@ -98,12 +115,12 @@ extension AppModel {
     func tagLiveLine(_ line: Recorder.LiveLine, as name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let id = recorder.meetingId, !name.isEmpty else { return }
-        perform(.detail([.speakerTags])) { try db.tagLine(id, start: line.start, end: line.end, name: name) }
+        forkPerformTags { try db.tagLine(id, start: line.start, end: line.end, name: name) }
     }
 
     func clearLiveLineTag(_ line: Recorder.LiveLine) {
         guard let id = recorder.meetingId else { return }
-        perform(.detail([.speakerTags])) { try db.clearLineTags(id, start: line.start, end: line.end) }
+        forkPerformTags { try db.clearLineTags(id, start: line.start, end: line.end) }
     }
 
     /// 「正在說話」那一排的 ＋：加進與會者
@@ -114,7 +131,7 @@ extension AppModel {
 
     /// 錄完：刪掉沒套用的標記（fork design §F2.4）
     func deleteSpeakerTag(_ id: Int64) {
-        perform(.detail([.speakerTags])) { try db.deleteSpeakerTag(id) }
+        forkPerformTags { try db.deleteSpeakerTag(id) }
     }
 
     /// 沒套用的標記「只改這句」（F2.12，fork design §F2.4）：標記蓋到的句子改給叫這個名字的說話者，沒有就新增一位
