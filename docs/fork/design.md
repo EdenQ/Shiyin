@@ -2207,7 +2207,7 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
 - **程序群組**（REV-UF3 P2-2）：上一版用 `Process` 啟動、`run()` 之後才 `getpgid(pid) == pid` 確認群組；CLI 啟動後馬上結束時，查詢時它已經是殭屍或被 Foundation 回收，`getpgid` 回 `ESRCH`（實測：子程序結束、還沒回收時 `getpgid` 就是 `ESRCH`），群組裡的背景程序就送不到。改成：
   - 用 `posix_spawn` 加 `POSIX_SPAWN_SETPGROUP`（pgroup 0）啟動：子程序一開始就是新群組的組長，群組編號就是 `posix_spawn` 回傳的 pid，不用事後查。送訊號前再確認這個編號大於 1、不等於 app 自己的 `getpgrp()`，絕不會送到 app 自己的群組。
   - **延後回收**：CLI 結束時用 `waitid(…, WEXITED | WNOWAIT)` 取結束狀態、不回收；等這次 `run` 不會再送訊號了（回報時沒有取消、逾時；或取消、逾時後 3 秒的 SIGKILL 送完）才 `waitpid` 回收。殭屍還在，它的 pid（也就是群組編號）就不會被別的程序拿去用，所以 `killpg` 不可能打到不相干的群組。實測組長是殭屍時 `killpg` 照樣送到群組裡的背景程序。
-  - 結束偵測：`DispatchSource.makeProcessSource(.exit)`，啟動後再用 `WNOHANG` 查一次（已經結束的也接得到，實測殭屍也會觸發）。結束狀態照 `Process` 的意思換算：正常結束是 `.exit` 加結束代碼，被訊號結束是 `.uncaughtSignal` 加訊號編號。
+  - 結束偵測：`DispatchSource.makeProcessSource(.exit)`，啟動後再用 `WNOHANG` 查一次（已經結束的也接得到，實測殭屍也會觸發）；註冊完成時（registration handler）再查一次，CLI 結束前另外每 0.5 秒查一次當保險：CLI 正在結束（剛收到 SIGTERM）時 kqueue 的註冊可能不成功、事件不會來（FIX2-UF3 實測：啟動前取消、一啟動就送 SIGTERM 時偶爾卡住）。結束狀態照 `Process` 的意思換算：正常結束是 `.exit` 加結束代碼，被訊號結束是 `.uncaughtSignal` 加訊號編號。
   - `posix_spawn` 的設定：參數陣列（`argv[0]` 是執行檔路徑，同 `Process`）、環境變數照 `process.environment`（呼叫端給的；沒有時用 app 的）、工作目錄照 `process.currentDirectoryURL`（`posix_spawn_file_actions_addchdir_np`）；stdin（沒有輸入時是 `/dev/null`）、stdout、stderr 用 `dup2` 接上；`POSIX_SPAWN_CLOEXEC_DEFAULT` 讓子程序只拿到這三個描述子（同時跑的其他子程序的管線不會漏進來，否則別的 CLI 會佔著這次的管線）；`POSIX_SPAWN_SETSIGDEF`（所有訊號回到預設）、`POSIX_SPAWN_SETSIGMASK`（不擋任何訊號），app 忽略的 SIGPIPE 不會傳給 CLI。
   - 啟動失敗（找不到執行檔、沒有權限）丟 `NSPOSIXErrorDomain` 的錯誤（上游是 `Process.run()` 的錯誤），呼叫端照舊當成失敗；claude、codex 在呼叫前就檢查過裝了沒有。
   - CLI 的一般背景程序（shell 的 `&`、Node 的 `spawn` 沒有 `detached`）留在這個群組裡，會一起結束；自己 `setsid`／`setpgid` 出去的不在裡面（requirements F19.3 的限制）。

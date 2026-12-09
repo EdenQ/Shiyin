@@ -9,7 +9,8 @@
   - 逾時、啟動失敗、同時 40 個；TSan 再編一次跑 (a)(b)(c)；
   - 持續寫入的背景程序（每 10 ms、寫得比讀快）、CLI 馬上結束後取消（20 次）、跨讀取段落的 UTF-8（REV-UF3）；
   - 失效對照（--disabled，上游的寫法）：(a)、CLI 結束後才取消，都要等到背景程序結束；
-    unboundedDrain：寫得比讀快的案例超過期限；lateGroupLookup：快速退出後取消，背景程序活下來。
+    unboundedDrain：寫得比讀快的案例超過期限；lateGroupLookup：快速退出後取消，背景程序活下來；
+    lateCancelOnLaunch＋exitBeforeWatch：啟動前取消＋CLI 馬上結束，背景程序活下來（REV2-UF3）。
 <SHIYIN_HOME> <shiyinctl> --tools <資料夾>：對一個用 -debugToolDirectory <資料夾> 開著的 DEBUG 版（暫存 SHIYIN_HOME、測試 bundle id），
   資料夾裡放假的 claude，`llmprovider claude`，示範會議 resummarize：(a) 失敗、(b) 大量輸出成功、(c) 取消；
   --control 時 `masubprocess off` 做 (a) 的失效對照（再 on 回來）。
@@ -70,6 +71,7 @@ let hold = argv.count > 4 ? argv[4] : "40"   // 背景程序佔著管線幾秒
 ForkSubprocess.disabled.value = argv.contains("--disabled")
 ForkSubprocess.unboundedDrain.value = argv.contains("--unbounded")
 ForkSubprocess.lateGroupLookup.value = argv.contains("--late-group")
+ForkSubprocess.lateCancelOnLaunch.value = argv.contains("--late-cancel")
 
 nonisolated(unsafe) var results: [[String: Any]] = []
 func want(_ name: String) -> Bool { only.isEmpty || only.contains(name) }
@@ -241,6 +243,35 @@ if want("fastexit-cancel") {
     }
     record("fastexit-cancel", ["runs": 20, "bgSurvived": survived, "slowReturns": slow])
 }
+// 啟動前就取消＋CLI 開背景程序後馬上結束（REV2-UF3 P2），20 次；stress 時先等 CLI 結束才開始監看
+func cancelBeforeFastExit(_ name: String, stress: Bool) async {
+    ForkSubprocess.exitBeforeWatch.value = stress
+    defer { ForkSubprocess.exitBeforeWatch.value = false }
+    var survived = 0, slow = 0, errors = 0, exited4 = 0, signaled = 0, bgStarted = 0
+    for _ in 0..<20 {
+        cleanup(["bg.pid"])
+        let sub = sh("sleep 30 & echo $! > bg.pid; exit 4")
+        let start = Date()
+        let task = Task { () -> SubprocessResult in
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+            return try await sub.run()
+        }
+        task.cancel()
+        do {
+            let r = try await task.value
+            if r.reason == .exit && r.status == 4 { exited4 += 1 } else if r.reason == .uncaughtSignal { signaled += 1 }
+        } catch { errors += 1 }
+        if Date().timeIntervalSince(start) > 3 { slow += 1 }
+        try? await Task.sleep(for: .milliseconds(400))
+        if pidIn("bg.pid") != nil { bgStarted += 1 }
+        if alive("bg.pid") { survived += 1 }
+        cleanup(["bg.pid"])
+    }
+    record(name, ["runs": 20, "bgSurvived": survived, "bgStarted": bgStarted, "slowReturns": slow, "errors": errors,
+                  "exited4": exited4, "signaled": signaled])
+}
+if want("cancel-before-fastexit") { await cancelBeforeFastExit("cancel-before-fastexit", stress: false) }
+if want("cancel-before-fastexit-stress") { await cancelBeforeFastExit("cancel-before-fastexit-stress", stress: true) }
 // UTF-8 多位元組字元跨讀取段落：很長的中文行（3 位元組的字，64 KB 一定切在字中間）
 if want("utf8") {
     let lines = Lines()
@@ -358,15 +389,21 @@ def offline():
         fc = rows['fastexit-cancel']
         check('CLI 開背景程序後馬上結束、在 2 秒等待裡取消（20 次）：背景程序每次都結束、馬上回報（REV-UF3 P2-2）',
               fc['bgSurvived'] == 0 and fc['slowReturns'] == 0, f'{fc}')
+        for name, what in (('cancel-before-fastexit', '一般時序'), ('cancel-before-fastexit-stress', 'exitBeforeWatch：CLI 一定比監看早結束')):
+            cb = rows[name]
+            ok = cb['bgSurvived'] == 0 and cb['slowReturns'] == 0 and cb['errors'] == 0 and cb['exited4'] + cb['signaled'] == 20
+            if name.endswith('stress'):
+                ok = ok and cb['bgStarted'] == 20 and cb['exited4'] == 20
+            check(f'啟動前就取消＋CLI 馬上結束、有同群組背景程序（{what}，20 次）：背景程序都結束、回報正確（REV2-UF3 P2）', ok, f'{cb}')
         u = rows['utf8']
         check('UTF-8：很長的中文行跨讀取段落，onLine 每行、stdout、stderr 都跟原文一樣', u['linesSame'] and u['stdoutSame'] and u['stderrSame'] and u['lines'] == 6, f'{u}')
         m = rows['many']
         check('同時 40 個：結果都對、描述子沒有漏', m['allOk'] and m['fdBefore'] == m['fdAfter'], f'{m}')
     texe = build(work, sanitize=True)
     if texe:
-        rows, err = harness(texe, run_dir, 'tsan', 'fail-held,big-held,cancel-running,cancel-held,timeout,many,persist-10ms,fastexit-cancel,utf8', '3',
+        rows, err = harness(texe, run_dir, 'tsan', 'fail-held,big-held,cancel-running,cancel-held,timeout,many,persist-10ms,fastexit-cancel,cancel-before-fastexit,cancel-before-fastexit-stress,utf8', '3',
                             env={**os.environ, 'TSAN_OPTIONS': 'halt_on_error=0'})
-        check('TSan：(a)(b)(c)、逾時、同時 40 個、持續寫入、快速退出取消、UTF-8 沒有 data race 的報告', rows is not None and 'ThreadSanitizer' not in err and all(
+        check('TSan：(a)(b)(c)、逾時、同時 40 個、持續寫入、快速退出取消、啟動前取消、UTF-8 沒有 data race 的報告', rows is not None and 'ThreadSanitizer' not in err and all(
             r.get('status', 0) is not None for r in (rows or {}).values()), f'報告 {err.count("WARNING: ThreadSanitizer")} 則')
     if args.control:
         say('--- 失效對照：上游的寫法（ForkSubprocess.disabled）一定要等到背景程序（sleep 8）結束')
@@ -381,6 +418,11 @@ def offline():
         if rows:
             s = rows['persist-fast']
             check('失效對照：最後排空讀到 EAGAIN 時，持續寫入的案例超過期限（≥ 5.5 秒）', s['elapsed'] >= 5.5, f'{s["elapsed"]:.2f} 秒')
+        say('--- 失效對照：啟動前的取消排在監看之後（lateCancelOnLaunch，FIX-UF3 的順序）＋exitBeforeWatch')
+        rows, _ = harness(exe, run_dir, 'control-latecancel', 'cancel-before-fastexit-stress', '40', extra=['--late-cancel'])
+        if rows:
+            cb = rows['cancel-before-fastexit-stress']
+            check('失效對照：FIX-UF3 的順序時，CLI 先被回收、群組訊號被擋，背景程序活下來（20 次都是）', cb['bgSurvived'] == 20 and cb['bgStarted'] == 20, f'{cb}')
         say('--- 失效對照：拿掉啟動時的群組（lateGroupLookup：結束時馬上回收、送訊號時才 getpgid，上一版的時序）')
         rows, _ = harness(exe, run_dir, 'control-lategroup', 'fastexit-cancel', '40', extra=['--late-group'])
         if rows:

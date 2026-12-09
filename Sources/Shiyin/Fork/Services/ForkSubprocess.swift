@@ -15,6 +15,10 @@ enum ForkSubprocess {
     static let unboundedDrain = LockedValue(false)
     /// 離線測試的失效對照（§F19.3）：結束時馬上回收、送訊號時才用 getpgid 查群組（上一版的時序）
     static let lateGroupLookup = LockedValue(false)
+    /// 離線測試的失效對照（§F19.3）：啟動前的取消排在監看之後才送（FIX-UF3 的順序）
+    static let lateCancelOnLaunch = LockedValue(false)
+    /// 離線壓力測試（§F19.3）：啟動後先等 CLI 結束才開始監看，讓「CLI 比監看早結束」每次都發生
+    static let exitBeforeWatch = LockedValue(false)
     static var enabled: Bool { !disabled.value }
 
     static func run(_ subprocess: Subprocess, input: Data?, timeout: TimeInterval?,
@@ -73,8 +77,9 @@ enum ForkSubprocess {
         private var timeout: TimeInterval?
         private var timeoutWork: DispatchWorkItem?
         private var exitSource: DispatchSourceProcess?
+        private var exitPoll: DispatchSourceTimer?
         private var launched = false, exited = false, finished = false, timedOut = false, cancelled = false
-        private var reaped = false, signaling = false
+        private var reaped = false, signaling = false, signaled = false
         private var status: Int32 = 0
         private var reason: Process.TerminationReason = .exit
         /// 子程序的 pid，也是它的程序群組編號（POSIX_SPAWN_SETPGROUP）；回收之前不會被別的程序拿去用
@@ -120,38 +125,45 @@ enum ForkSubprocess {
                 return fail(error, closing: opened)
             }
 
+            // 啟動設定：每一步的回傳碼都檢查，失敗就關掉已開的描述子、丟 POSIX 錯誤（REV2-UF3 P3）
             var actions: posix_spawn_file_actions_t?
             var attributes: posix_spawnattr_t?
-            posix_spawn_file_actions_init(&actions)
-            posix_spawnattr_init(&attributes)
-            defer {
-                posix_spawn_file_actions_destroy(&actions)
-                posix_spawnattr_destroy(&attributes)
-            }
+            let actionsReady = posix_spawn_file_actions_init(&actions)
+            guard actionsReady == 0 else { return fail(posixError(actionsReady), closing: opened) }
+            defer { posix_spawn_file_actions_destroy(&actions) }
+            let attributesReady = posix_spawnattr_init(&attributes)
+            guard attributesReady == 0 else { return fail(posixError(attributesReady), closing: opened) }
+            defer { posix_spawnattr_destroy(&attributes) }
+            var setup: Int32 = 0
+            func step(_ result: Int32) { if setup == 0 && result != 0 { setup = result } }
             if let inPipe {
-                posix_spawn_file_actions_adddup2(&actions, inPipe.read, 0)
+                step(posix_spawn_file_actions_adddup2(&actions, inPipe.read, 0))
             } else {
-                posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+                step(posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0))
             }
-            posix_spawn_file_actions_adddup2(&actions, outPipe.write, 1)
-            posix_spawn_file_actions_adddup2(&actions, errPipe.write, 2)
+            step(posix_spawn_file_actions_adddup2(&actions, outPipe.write, 1))
+            step(posix_spawn_file_actions_adddup2(&actions, errPipe.write, 2))
             if let directory = process.currentDirectoryURL?.path {
-                posix_spawn_file_actions_addchdir(&actions, directory)
+                step(posix_spawn_file_actions_addchdir(&actions, directory))
             }
             // 新的程序群組、子程序只拿到 0／1／2、訊號回到預設（app 忽略的 SIGPIPE 不傳下去）、不擋訊號
-            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
-                                                        | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
-            posix_spawnattr_setpgroup(&attributes, 0)
+            step(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                             | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)))
+            step(posix_spawnattr_setpgroup(&attributes, 0))
             var all = sigset_t(), none = sigset_t()
             sigfillset(&all); sigemptyset(&none)
-            posix_spawnattr_setsigdefault(&attributes, &all)
-            posix_spawnattr_setsigmask(&attributes, &none)
+            step(posix_spawnattr_setsigdefault(&attributes, &all))
+            step(posix_spawnattr_setsigmask(&attributes, &none))
+            guard setup == 0 else { return fail(posixError(setup), closing: opened) }
 
             let argv = [executable] + (process.arguments ?? [])
             let env = (process.environment ?? ProcessInfo.processInfo.environment).map { "\($0.key)=\($0.value)" }
             var cArgv = argv.map { strdup($0) } + [nil]
             var cEnv = env.map { strdup($0) } + [nil]
             defer { (cArgv + cEnv).forEach { free($0) } }
+            guard cArgv.dropLast().allSatisfy({ $0 != nil }), cEnv.dropLast().allSatisfy({ $0 != nil }) else {
+                return fail(posixError(ENOMEM), closing: opened)
+            }
             var child: pid_t = 0
             let spawned = posix_spawn(&child, executable, &actions, &attributes, &cArgv, &cEnv)
             guard spawned == 0 else { return fail(posixError(spawned), closing: opened) }
@@ -164,6 +176,9 @@ enum ForkSubprocess {
             out = Stream(fd: outPipe.read)
             err = Stream(fd: errPipe.read)
             for stream in [out!, err!] { watch(stream) }
+            if ForkSubprocess.exitBeforeWatch.value { waitForExitWithoutReaping() }   // 壓力測試：CLI 比監看早結束
+            // 還沒啟動就取消了：在第一次查結束狀態（可能馬上回收）之前送給群組（REV2-UF3 P2）
+            if cancelled && !ForkSubprocess.lateCancelOnLaunch.value { stopGroup() }
             watchExit()
             if let input, let inPipe {
                 // 子程序先結束時寫入只回傳錯誤，不送 SIGPIPE（同上游，design §20.1）
@@ -183,14 +198,31 @@ enum ForkSubprocess {
                 timeoutWork = work
                 queue.asyncAfter(deadline: .now() + timeout, execute: work)
             }
-            if cancelled { stopGroup() }   // 還沒啟動就取消了
+            if cancelled && ForkSubprocess.lateCancelOnLaunch.value { stopGroup() }   // 失效對照：FIX-UF3 的順序（監看之後才送）
         }
 
+        /// 離線壓力測試用：等 CLI 結束（不回收）再開始監看，最多 2 秒
+        private func waitForExitWithoutReaping() {
+            for _ in 0..<200 {
+                var info = siginfo_t()
+                if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid != 0 { return }
+                usleep(10_000)
+            }
+        }
+
+        /// 結束偵測：kqueue 的程序結束事件。CLI 正在結束（例如剛收到 SIGTERM）時註冊可能失敗、事件不會來（實測：啟動前取消時偶爾卡住），
+        /// 所以註冊完成後再查一次，CLI 結束前另外每 0.5 秒查一次當保險（§F19.2）
         private func watchExit() {
             let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
             source.setEventHandler { [weak self] in self?.checkExit() }
+            source.setRegistrationHandler { [weak self] in self?.checkExit() }
             exitSource = source
             source.resume()
+            let poll = DispatchSource.makeTimerSource(queue: queue)
+            poll.schedule(deadline: .now() + 0.5, repeating: 0.5)
+            poll.setEventHandler { [weak self] in self?.checkExit() }
+            exitPoll = poll
+            poll.resume()
             checkExit()   // 已經結束的也接得到
         }
 
@@ -253,7 +285,13 @@ enum ForkSubprocess {
             guard stream.open else { return }
             if ForkSubprocess.unboundedDrain.value { return readAvailable(stream, limit: nil) }   // 失效對照：上一版
             var pending: Int32 = 0
-            var left = ioctl(stream.fd, ForkSubprocess.fionread, &pending) == 0 ? Int(pending) : 0
+            var queried: Int32
+            repeat { queried = ioctl(stream.fd, ForkSubprocess.fionread, &pending) } while queried == -1 && errno == EINTR
+            if queried != 0 {
+                log.error("subprocess FIONREAD failed: errno \(errno)")
+                pending = 0
+            }
+            var left = Int(pending)
             var buffer = [UInt8](repeating: 0, count: 65536)
             while left > 0 {
                 let count = buffer.withUnsafeMutableBytes { read(stream.fd, $0.baseAddress, min(left, $0.count)) }
@@ -292,6 +330,8 @@ enum ForkSubprocess {
             exited = true
             exitSource?.cancel()
             exitSource = nil
+            exitPoll?.cancel()
+            exitPoll = nil
             if cancelled {   // 取消時不再等背景程序
                 abandonPipes()
                 return
@@ -326,6 +366,7 @@ enum ForkSubprocess {
                 lineBuffer.removeAll()
                 onLine?(rest)
             }
+            if (cancelled || timedOut) && !signaled && !ForkSubprocess.lateCancelOnLaunch.value { stopGroup() }   // 取消、逾時卻還沒送過：先送再回收（REV2-UF3 P2；對照時不補）
             if !signaling { reap() }
             if timedOut, let timeout {
                 continuation.resume(throwing: SubprocessError.timeout(Int(timeout / 60)))
@@ -354,7 +395,8 @@ enum ForkSubprocess {
 
         /// SIGTERM 給 CLI 的程序群組，killGrace 秒後再 SIGKILL，送完才回收
         private func stopGroup() {
-            guard launched, !signaling else { return }
+            guard launched, !signaled else { return }   // 只送一輪
+            signaled = true
             signaling = true
             send(SIGTERM)
             queue.asyncAfter(deadline: .now() + ForkSubprocess.killGrace) { [self] in
