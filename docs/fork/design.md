@@ -59,7 +59,7 @@ scripts/fork/check.sh --clean-cache   # 結束時連建置快取、基準版也�
 
 exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒開始（使用者正在錄音、有別的 DEBUG 版在跑、拿不到開始時的設定快照、參數錯，含 `--only` 有不認得的項目或一項都沒選到）。
 
-`--only` 只收 `1`～`19`、`I1`、`I2`、`L`、`T`、`W`、`S`（逗號分隔），有一個不認得就 exit 2。跟 `--quick` 合用時：`--only` 決定跑哪幾項，`--quick` 只讓 3、4 停在靜態的部分（不建 app）；`--only` 選到的非 Q 項目（1、2、5～10、14～16、S）照常建置、開 DEBUG 版，所以 `--quick --only 5` 還是會建 app。摘要是輸出資料夾的 `summary.md`，最後也印在終端機。每一項一列：狀態（PASS／FAIL／SKIP／需人工）、耗時、證據路徑（log、JSON、截圖），細項寫在下面。
+`--only` 只收 `1`～`20`、`I1`、`I2`、`L`、`T`、`W`、`S`（逗號分隔），有一個不認得就 exit 2。跟 `--quick` 合用時：`--only` 決定跑哪幾項，`--quick` 只讓 3、4 停在靜態的部分（不建 app）；`--only` 選到的非 Q 項目（1、2、5～10、14～16、S）照常建置、開 DEBUG 版，所以 `--quick --only 5` 還是會建 app。摘要是輸出資料夾的 `summary.md`，最後也印在終端機。每一項一列：狀態（PASS／FAIL／SKIP／需人工）、耗時、證據路徑（log、JSON、截圖），細項寫在下面。
 
 **項目**（編號照 PLAN §8.1；`--quick` 只跑標 Q 的）
 
@@ -79,6 +79,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 15 | F11 錄音島的螢幕 | `scripts/fork/f11-island-check.py`（§F11.6 的自動化）。這一項要錄音島開著、放在桌面層：先結束這次的 DEBUG 版，用同一個測試複本、新的暫存 `SHIYIN_HOME` 加 `-recordingIsland YES -debugIslandBehind YES` 重開（其他參數照舊，`-debugQuietPrompts YES`），跑完結束；排在 S 後面 |
 | 16 | F12 聲紋 | `scripts/fork/f12-voiceprint-check.py`（§F12.8 的自動化：分數的文字、防呆和三個選項、全部套用、來源紀錄、人物頁的資料和刪單份、§F-DB；`windowshot` 拍會議頁、防呆視窗、人物頁）。會刪會議、刪人，所以另外開一次 DEBUG 版（同一個測試複本、新的暫存 `SHIYIN_HOME`、`-recordingIsland NO`），自己 `seedfixtures`；跑完再真的結束、重開同一個 `SHIYIN_HOME` 兩次，測 F12.15 的建議不因重啟遺失或復活（`--phase restart-*`，`start_debug` 加 `KEEP_HOME=1`）；排在 S 之後、#15 之前 |
 | 19 | F17 匯入的防護 | `scripts/fork/f17-import-guard-check.py --control`（§F17.4）：在暫存資料庫加觸發器讓封包匯入失敗、匯入怪時間的 srt 和封包、匯出 srt，最後用 `maimport guard off` 做失效對照（6 條一定 FAIL）。對照會刪掉暫存 home 的 `audio/`，所以另外開一次 DEBUG 版（新的暫存 `SHIYIN_HOME`），排在最後 |
+| 20 | F18 多聲道麥克風 | `scripts/fork/f18-mic-downmix-check.py`（§F18.3）：離線用真的 `StreamConverter` 原始碼和 fork 的降聲道編成小程式，1、2、3、4、6 聲道（有／沒有 layout、interleaved／non-interleaved、Float32／Int16）的輸出振幅，1、2 聲道跟修改前逐位元組相同；app 內用 DEBUG `maaudio downmix` 把多聲道音檔餵進真的 `StreamConverter`；失效對照（`maaudio downmix off`）3 聲道回到全 0。不開麥克風，在第一次開的 DEBUG 版裡跑 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
 | 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh` |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
@@ -354,6 +355,14 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
   - `perform` 是同步的，`work` 只寫資料庫、不換選取。整份重讀時標記已經在完整載入時讀過（`AppModel` 的 `loaded.speakerTags`），不再讀第二次（REV3-A12 P3-3），結果跟原本一樣。
   - 跟原本的差別只有：detail 多換一次（先換、再換標記），最後的狀態相同。`syncReviewDraft` 不看標記。
   - **回歸：** #19 在錄完的會議上 `tagspeaker add` 再 `tagspeaker delete`，每次讀 `state` 的 `speakerTags`（fork 的 DEBUG 欄位，畫面上 detail 的標記名字）和 `detailMeetingId`，要跟資料庫一致；#5、#6 照跑。
+
+**第四次整併：1 行**（B1，2026-12-09；給 F18 的 `StreamConverter` 接點騰位子，DF25）：
+
+- **SpeakerEdits 的 `static func forkAddSpeaker(…) { try addSpeaker(…) }`（F2，包上游 private 的 `addSpeaker`）→ 拿掉。**
+  - fork 只有 F2「只改這句」（`SpeakerTagStore.reassignSegments(…, naming:)`）用它新增一位說話者。
+  - 改成 fork 自己的 `ForkSpeakerTags.addSpeaker(db, meetingId:)`：照 5.5.0（MIT）`addSpeaker` 的寫法（下一個編號、會議語言的預設名稱、沿用這場第一位的 `audio_source`、插入），8 行。
+  - fork 只合到上游 5.5.0，5.5.1 以後是 AGPL、不跟，所以這份複本不會跟上游走岔；upstream-watch 照舊會列出上游 `SpeakerEdits.swift` 的變動。
+  - **回歸：** check.sh #5（`f2-atomic-check.py`：「只改這句」新增說話者、命名、整筆回復）、#6。
 
 **這次也沒選的候選：**
 - ReleaseNotes 的兩行（F7）：改成一行要讓 fork 的挑選先試、上游的三元運算接在 `??` 後面，要加括號，就得改上游那兩行。
@@ -2113,6 +2122,37 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id，跑真的匯入、匯出�
 
 會讓 app 當掉的情況（inf 的字幕、溢位的文字時間、匯出 1e300）不拿來當對照，當掉會在使用者畫面上跳出系統的「意外結束」視窗。
 
+## F18. 多聲道麥克風正確降成單聲道（F18，DF25）
+
+requirements F18。上游 5.5.2（AGPL）把收音改寫成 Core Audio IO proc 解決同樣的問題；fork 不看、不抄，依 UPFIX 的問題描述在轉換前自己降聲道。程式在 `Fork/Capture/ForkMicDownmix.swift`。
+
+### F18.1 原因
+
+`StreamConverter.convert` 用 `AVAudioConverter(from: buffer 的格式, to: 16 kHz 單聲道)`、`downmix = true`。輸入超過 2 聲道（會議軟體開語音處理時內建麥克風變 3 聲道）時，AVAudioConverter 的 downmix 輸出全是 0（UPFIX 用同樣的設定離線證實：1、2 聲道振幅 0.5，3 聲道有 layout 的兩種都是 0）。
+
+### F18.2 做法
+
+- `StreamConverter.convert` 開頭加一行接點：`let buffer = ForkMicDownmix.monoIfNeeded(buffer)`（`// MA-FORK(F18)`）。
+- `monoIfNeeded`：
+  - 聲道數 ≤ 2：回傳原本的 buffer（同一個物件），後面照舊，結果逐位元組相同。
+  - 聲道數 > 2：先算每個聲道的平均能量；能量大於門檻（1e-10，約 -100 dB）的聲道算有聲音，把有聲音的聲道逐樣本平均，寫進同取樣率的 Float32 單聲道 non-interleaved buffer 再交給後面的轉換。沒有一個聲道有聲音就是全 0（本來就是靜音）。
+  - 只平均有聲音的聲道：語音處理的多出來的聲道可能是空的，全部平均會讓音量掉成 1/N；有聲音的都平均，不挑「最大聲的一個」，避免聲道間切換時跳動。
+  - 支援 Float32、Int16、Int32 的 interleaved 和 non-interleaved（整數換算成 -1～1）；其他格式（例如 Float64）照原樣交給後面（不比修改前差）。
+  - 每個 buffer 照它自己的格式處理；聲道數中途改變時，後面的 `StreamConverter` 照舊看到格式不同就重建。
+- 電腦聲音（process tap）也經過同一個 `StreamConverter`：3 聲道以上同樣受惠，1、2 聲道不變。
+- DEBUG `maaudio downmix off|on`：off 時 `monoIfNeeded` 原樣回傳（失效對照，回到修正前）。
+
+### F18.3 驗證（check.sh 第 20 項，`scripts/fork/f18-mic-downmix-check.py`）
+
+- **離線：** 從 repo 抽出真的 `CaptureFormat`、`StreamConverter`（`AudioSources.swift`）和 `ForkMicDownmix.swift`，跟修改前（`2c60fe6b`）的 `StreamConverter` 一起編成小程式，餵 440 Hz、振幅 0.5 的正弦波：
+  - 1、2、3、4、6 聲道；有 layout（`DiscreteInOrder`、`Unknown`）／沒有 layout（只有 1、2 聲道建得出來）；interleaved／non-interleaved；Float32／Int16；
+  - 3 聲道以上：輸出峰值在 0.45～0.55；其中一個聲道是空的時也一樣（只平均有聲音的）；全部空的是 0；
+  - 1、2 聲道：輸出跟修改前的 `StreamConverter` 逐位元組相同；
+  - 失效對照：拿掉降聲道（off）時 3 聲道以上的峰值是 0。
+- **app 內：** DEBUG 版 `maaudio downmix <音檔> <輸出.json>`：用 AVAudioFile 讀多聲道 WAV（3、4、6 聲道），每 4096 個樣本一個 buffer 交給真的 `StreamConverter`，回報輸出的樣本數和峰值；on 時峰值在範圍內、off 時是 0。不開麥克風。
+- 整併（§F0.7 第四次）的回歸：#5、#6。
+- 錄音相關的回歸：#7（暫停麥克風的錄音檔、即時逐字稿的混音）、#12。
+
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
 
 ### F-DB.1 規則
@@ -2234,3 +2274,4 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id，跑真的匯入、匯出�
 | DF22 | 旗標 0 的說話者只有改名視窗明確勾上（`explicitOn`，含被防呆擋下後按「仍要存」）能打開；套用建議（AI、聲紋、F12.15「重新轉錄前的名字」，單筆或全部套用）、待確認回答（「是」、「不是，是某某」）、沒有勾選框的入口被擋下按「仍要存」都只接受名字、照目前的旗標（0 照 0、不新增樣本；1 照學）。人物頁「用這場的聲音認他」是專門打開聲音的按鈕，照舊能打開（F16 FIX-KEEP0，2026-12-04 使用者決定；REV-KEEP0 P2-1） | 照 R130.3 把套用建議、待確認回答都當成明確同意（之前的做法）：回答的是名字不是聲音，KEEP0 保留的「不學」會在使用者沒注意時被一次套用打開；名字選單的「仍要存」照 F15.8 一律存（之前的做法）：同一個問題，擋下的提示是「聲音像別人」，不是問要不要學 |
 | DF23 | 接點的第二次、第三次整併（A12、REV2-A12，2026-12-08 使用者決定「先整併再修 A1、A2」，不用第 100 個）：第三次把 `reloadDetail` 的 `.speakerTags` 那一行還原，F2 的標記改由 `forkPerformTags` 在 `perform` 後自己設 `detail.speakerTags`；第二次：MindMap 的兩個 private → internal 還原，F4 改用自己一趟篩完的 `forkShownTopics`（條件 `forkIsShown` 跟 `topicBranches` 共用，跟上游的等價由 #19 的 `maimport topics` 逐一比對上游 `shownTopic`）和 `forkClean`；`exportBundle` 的 `attach` 只留結尾那一行（`.forkWithSpeakerTags`）；`reloadDetail` 的 `.speakerTags` 還原，改由 fork 的 `speakerTags` setter 重算標記的對應；RecordingWriter 暫停麥克風的兩行併成 `else if` 的一行。99 → 94（§F0.7） | 直接用第 100 個接點修 A1：使用者不要，留給之後必要時。逐一問上游公開的 `shownTopic`（第一版）：每問一次上游都重篩整份，平方時間（REV-A12 P2-3），改成一趟篩完、用測試守住等價。ReleaseNotes 兩行併一行：要改上游的三元運算加括號。`fork…` 包裝擠成一行：同 DF10，不算真的減少 |
 | DF24 | 匯入的防護（F17）由 fork 依 UPFIX 的問題描述自己寫：A1 錄音先複製到獨占的暫存檔，改名之前從開著的描述子取 dev／inode 當證明並開著到匯入結束，`renamex_np(RENAME_EXCL)` 不覆寫地裝到目的檔；清理只動有這次安裝證明、身分對得上的檔（先原子地移開再比對，`unlink` 不遞迴，移不回去留在 hold 並寫 log）；證明用上游解開資料夾的刪除當作匯入結束、成功失敗都放掉（REV2-A12、REV3-A12）；A2 外面來的時間用 `TimeFormat.stamp` 同樣的夾法（非有限、負的當 0，上限 1e9，溢位飽和到上限），字幕時間碼 inf／NaN／負的整句略過，封包時間夾住，匯出字幕再夾一次，會議紀錄的文字時間飽和累加；倒退、零長度的 cue 照收（§F17） | 照上游 5.5.1 以後的修法（AGPL）：授權不合，不看也不抄。A1 改 `Meeting.audioURL`（空的 `audioFile` 回不存在的路徑）：一行修掉一整類，但所有用到 `audioURL` 的地方行為都變，風險比 1 行大。A1 用失敗的錯誤碼推斷所有權（516 不刪、其他刪）：來源不可讀（513）、消失（260）時目的檔本來就在也會被刪（REV2-A12）。A1 改名之後再從目的路徑 `lstat` 取身分：改名和讀身分之間目的路徑被換檔，證明會記到替代檔、清理時刪掉它（REV3-A12）。在上游成功的路徑加接點放掉證明：會到 100，改用解開資料夾的刪除。`insertMeeting` 避開已存在的檔名：改檔名規則，也證明不了安裝後沒被換掉。A2 只在匯入時夾、不夾匯出：資料庫裡已經有的怪時間（舊資料、轉錄引擎、伺服器）照樣讓匯出字幕當掉。字幕的 inf 當成 0 收下：那一句的時間是錯的、會排到最前面，不如略過 |
+| DF25 | 多聲道麥克風（F18）在 `StreamConverter.convert` 前由 fork 自己降聲道：3 聲道以上把有聲音的聲道平均成單聲道，1、2 聲道原樣（同一個 buffer）；接點從第四次整併騰出（`forkAddSpeaker` 改成 fork 的 5.5.0 複本），維持 99（B1，2026-12-09） | 照上游 5.5.2 改寫成 Core Audio IO proc（AGPL）：授權不合、改動大。用 AVAudioConverter 的 `channelMap` 只取第 0 聲道：語音處理的第 0 聲道不一定有聲音。全部聲道平均：多出來的空聲道讓音量掉成 1/N。只取最大聲的一個：聲道間切換時會跳動。用第 100 個接點：使用者不要 |
