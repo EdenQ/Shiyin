@@ -9,7 +9,7 @@ extension ForkDebug {
         switch args.count > 1 ? args[1] : "" {
         case "guard":   // maimport guard off|on：off 是失效對照，回到修正前（A1 刪 audioURL、A2 不夾時間）
             ForkImportGuard.disabled.value = args.count > 2 && args[2] == "off"
-        case "fault":   // maimport fault unreadable|vanish|partial|swap|off：A1 的故障注入（複製前來源讀不到、消失，暫存檔寫好後安裝前失敗，安裝後換檔）
+        case "fault":   // maimport fault unreadable|vanish|partial|swap|watchfail|off：A1 的故障注入（複製前來源讀不到、消失，暫存檔寫好後安裝前失敗，安裝後換檔，監看準備失敗）
             ForkImportGuard.fault.value = args.count > 2 && args[2] != "off" ? args[2] : ""
         case "proofs":   // maimport proofs <輸出.json>：還留著的安裝證明、開著的描述子（F17.1：成功、失敗之後都要是 0）
             guard args.count > 2 else { break }

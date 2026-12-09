@@ -27,20 +27,18 @@ enum ForkImportGuard {
         private var fd: Int32
         private var watcher: DispatchSourceFileSystemObject?
 
-        init(path: String, device: dev_t, inode: ino_t, fd: Int32, workDir: String) {
+        /// watcher：安裝之前就準備好、還沒啟動的監看（`prepareWatch`）。安裝成功後才建證明，建好就不會再失敗
+        init(path: String, device: dev_t, inode: ino_t, fd: Int32, workDir: String, watcher: DispatchSourceFileSystemObject) {
             self.path = path; self.device = device; self.inode = inode; self.fd = fd; self.workDir = workDir
+            self.watcher = watcher
         }
 
         var isOpen: Bool { lock.withLock { fd >= 0 } }
 
-        /// 解開封包的資料夾被刪（上游 `importPackage` 的 defer）時呼叫 ended；資料夾已經不在就馬上呼叫
-        func watch(_ ended: @escaping @Sendable () -> Void) {
-            let dirFD = open(workDir, O_EVTONLY)
-            guard dirFD >= 0 else { ended(); return }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: dirFD, eventMask: [.delete, .rename], queue: watchQueue)
+        /// 啟動監看：解開封包的資料夾被刪（上游 `importPackage` 的 defer）或改名時呼叫 ended。不會失敗
+        func startWatching(_ ended: @escaping @Sendable () -> Void) {
+            guard let source = lock.withLock({ watcher }) else { return }
             source.setEventHandler(handler: ended)
-            source.setCancelHandler { Darwin.close(dirFD) }
-            lock.withLock { watcher = source }
             source.resume()
         }
 
@@ -56,6 +54,19 @@ enum ForkImportGuard {
     }
 
     private static let watchQueue = DispatchQueue(label: "ma.import-guard.watch")
+
+    /// 監看的準備（可能失敗的部分）：`O_EVTONLY` 開解開封包的資料夾、建好還沒啟動的 `DispatchSource`。
+    /// 在 `RENAME_EXCL` 安裝**之前**呼叫，開不了就丟出錯誤，走安裝失敗的路徑（REV5-A12 P2）
+    private static func prepareWatch(_ workDir: String) throws -> DispatchSourceFileSystemObject {
+        #if DEBUG
+        if fault.value == "watchfail" { throw POSIXError(.EMFILE) }
+        #endif
+        let dirFD = open(workDir, O_EVTONLY)
+        guard dirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: dirFD, eventMask: [.delete, .rename], queue: watchQueue)
+        source.setCancelHandler { Darwin.close(dirFD) }
+        return source
+    }
 
     private final class Records: @unchecked Sendable {
         private let lock = NSLock()
@@ -81,9 +92,10 @@ enum ForkImportGuard {
     private static let records = Records()
 
     #if DEBUG
-    /// 故障注入（`maimport fault unreadable|vanish|partial|swap|off`，check.sh #19）：unreadable＝複製前把來源改成 000（513）；
+    /// 故障注入（`maimport fault unreadable|vanish|partial|swap|watchfail|off`，check.sh #19）：unreadable＝複製前把來源改成 000（513）；
     /// vanish＝複製前刪掉來源（260）；partial＝暫存檔寫好之後、安裝之前丟出錯誤（模擬複製到一半失敗）；
-    /// swap＝改名裝好之後，把裝上的檔移到 `.ma-swapped-…`、在目的路徑放一個替代檔（模擬安裝後目的路徑被換檔）。
+    /// swap＝改名成功之後的第一步（建證明之前），把裝上的檔移到 `.ma-swapped-…`、在目的路徑放一個替代檔（模擬安裝後目的路徑被換檔）；
+    /// watchfail＝監看的準備（開解開封包的資料夾）失敗，例如描述子用完。
     /// unreadable、vanish、swap 在失效對照（guard off）時也照做，才能重現修正前的情況。只在 DEBUG
     static let fault = LockedValue("")
     /// 替代檔的內容（#19 核對它還在）
@@ -105,8 +117,10 @@ enum ForkImportGuard {
 
     /// `MeetingPackage.importPackage` 複製錄音那一行（`// MA-FORK(F17)`）：取代 `copyItem(at: 來源, to: meeting.audioURL)`。
     /// 1. 複製到這次獨占的暫存檔；2. **改名之前** `open(O_NOFOLLOW)` 它、`fstat` 確認是一般檔，記下身分；
-    /// 3. `renamex_np(RENAME_EXCL)` 原子地裝到目的檔（目的檔已存在就失敗、不動原檔；改名不換 inode）；
-    /// 4. 描述子開著到這次匯入結束（解開封包的資料夾被刪）。任一步失敗都關描述子、刪暫存檔再丟出錯誤
+    /// 3. 準備監看（開解開封包的資料夾，可能失敗的部分都在安裝之前）；
+    /// 4. `renamex_np(RENAME_EXCL)` 原子地裝到目的檔（目的檔已存在就失敗、不動原檔；改名不換 inode）；
+    /// 5. 安裝之後只做不會失敗的事：建證明、啟動監看；描述子開著到這次匯入結束（解開封包的資料夾被刪）。
+    /// 安裝之前任一步失敗都關描述子、收起監看、刪暫存檔再丟出錯誤
     static func installAudio(from source: URL, to meeting: Meeting) throws {
         let destination = meeting.audioURL
         #if DEBUG
@@ -128,6 +142,7 @@ enum ForkImportGuard {
         let temp = destination.deletingLastPathComponent()
             .appendingPathComponent(tempPrefix + UUID().uuidString + (ext.isEmpty ? "" : "." + ext))
         var fd: Int32 = -1
+        var watcher: DispatchSourceFileSystemObject?
         do {
             try FileManager.default.copyItem(at: source, to: temp)   // 暫存檔名是新的 UUID：copyItem 不覆寫，等於獨占建立
             #if DEBUG
@@ -137,6 +152,8 @@ enum ForkImportGuard {
             guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             var info = stat()
             guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+            let workDir = source.deletingLastPathComponent().path
+            watcher = try prepareWatch(workDir)   // 可能失敗的監看準備在安裝之前做完
             guard renamex_np(temp.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
                 let code = errno
                 if code == EEXIST {
@@ -144,17 +161,22 @@ enum ForkImportGuard {
                 }
                 throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
-            let proof = Proof(path: destination.path, device: info.st_dev, inode: info.st_ino, fd: fd,
-                              workDir: source.deletingLastPathComponent().path)
-            fd = -1   // 交給證明
-            records.put(id, proof)
-            proof.watch { records.end(id, proof) }
+            // 安裝成功：之後只做不會失敗的事
             #if DEBUG
-            if injected == "swap" { injectSwap(destination) }
+            if injected == "swap" { injectSwap(destination) }   // 改名成功之後的第一步、建證明之前（REV5-A12 P3）
             #endif
+            let prepared = watcher!   // 上面 prepareWatch 成功才會到這裡
+            let proof = Proof(path: destination.path, device: info.st_dev, inode: info.st_ino, fd: fd, workDir: workDir, watcher: prepared)
+            fd = -1; watcher = nil   // 交給證明
+            records.put(id, proof)
+            proof.startWatching { records.end(id, proof) }
         } catch {
             if fd >= 0 { Darwin.close(fd) }
-            _ = unlink(temp.path)
+            if let watcher { watcher.resume(); watcher.cancel() }   // 還沒啟動的監看：取消時關掉資料夾的描述子
+            if unlink(temp.path) != 0 {
+                let code = errno
+                if code != ENOENT { log.error("import: could not delete temp \(temp.lastPathComponent, privacy: .public): errno \(code)") }
+            }
             throw error
         }
     }

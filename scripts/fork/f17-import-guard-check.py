@@ -8,6 +8,7 @@ A1（F17.1）：
   - 在暫存資料庫加觸發器，讓 `.shiyin` 封包匯入寫逐字稿時失敗：沒帶錄音的封包 → audio/、audio/recording/、別場的檔都在、
     沒有半場會議；帶錄音的封包 → 只刪這次複製進來的檔；拿掉觸發器後照常匯入。
   - 目的檔已存在（下一個會議 id 的同名錄音本來就在）：匯入失敗、原檔內容不變、沒有半場會議。
+A1 也驗監看準備失敗（maimport fault watchfail）：匯入失敗、沒有留下錄音、暫存、會議、證明。
 A2（F17.2）：
   - srt、vtt 的時間碼有 inf、nan、負數、太大、溢位：app 不當掉；正常的照收，inf／nan／負的那幾句略過，太大和溢位的飽和到 1e9；
     倒退、零長度的 cue 照收不調整（政策見 design §F17.2）。
@@ -385,6 +386,17 @@ for source in ('readable', 'unreadable', 'vanish'):
     case_a1_collision(source=source)
 
 case_a1_swap()
+
+# 監看準備失敗（開解開封包的資料夾失敗，例如描述子用完）：要在安裝之前失敗，不能裝好之後才丟掉證明
+nid = next_meeting_id()
+ctl('maimport', 'fault', 'watchfail')
+new, err, failed = import_package(with_audio, True)
+ctl('maimport', 'fault', 'off')
+check('前置／A1 監看準備失敗：匯入真的失敗、沒有新會議', failed and not new, f'錯誤 {err[:80]}')
+released, counts = proofs_released('watchfail')
+check('A1 監看準備失敗：目的檔沒有出現、沒有 tmp／hold、別場的檔在、證明和描述子都是 0',
+      not (AUDIO / f'{nid}.wav').exists() and not temps() and sentinels_ok() and released,
+      f'audio/ = {audio_listing()}，{counts}')
 
 # 複製到一半失敗：暫存檔寫好之後、安裝之前丟出錯誤
 nid = next_meeting_id()
