@@ -2229,6 +2229,7 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
   - TSan：同一個小程序用 `-sanitize=thread` 再編一次，跑 (a)、(b)、(c)，不能有 data race 的報告。
   - 持續寫入（REV-UF3 P2-1）：背景程序每 10 ms 在 stdout、stderr 各寫一行，CLI 寫完尾端後 exit 1：2 秒＋誤差內回報，CLI 的 stdout 尾行、stderr 尾端都在；背景程序用最快速度寫（`yes` 的 1 KB 行），`onLine` 每行花一點時間讓讀的一方追不上（管線一直有資料、讀不到 `EAGAIN`）：照樣 2 秒＋誤差內回報；失效對照 `unboundedDrain` 時這個案例超過期限（測試在 6 秒時結束寫的程序，才讓上一版的寫法停下來）。
   - 快速退出後取消（REV-UF3 P2-2）：CLI 開背景程序後馬上結束，在 2 秒等待裡取消，背景程序要結束，重複 20 次；失效對照 `lateGroupLookup` 時背景程序還活著（上一版是 `run()` 之後才查，CLI 結束得比查詢早時才出錯，時序不穩；開關把查詢固定排在回收之後，`getpgid` 一定是 `ESRCH`，讓這個時序每次都重現）。
+  - 延後回收：CLI 在跑時取消、不理 SIGTERM 時取消，送完 SIGKILL 後（4 秒）CLI 的殭屍已經回收（判斷 CLI 還在不在時，殭屍不算在跑）。
   - UTF-8：stdout、stderr 都是很長的中文行（一行幾十 KB，讀取段落一定會切在字中間），`onLine` 的每一行、stderr 都跟原文一樣。
 - **app 內：** DEBUG 版用 `-debugToolDirectory` 指到假的 claude，`llmprovider claude`，示範會議 `resummarize`：
   - (a) 假的 claude 馬上失敗、`sleep 40 &` 佔著管線：工作在 6 秒內變成 failed、錯誤是假 claude 的 stderr；

@@ -7,7 +7,9 @@
   - (b) stdout 4 MB、stderr 1 MB（最後一行沒有換行），沒有／有背景程序：逐位元組完整、onLine 的行對得上；
   - (c) 取消（照 JobRunner：terminate() 再 task.cancel()）：CLI 在跑、CLI 已經結束只剩背景程序、不理 SIGTERM、還沒啟動就取消；
   - 逾時、啟動失敗、同時 40 個；TSan 再編一次跑 (a)(b)(c)；
-  - 失效對照（--disabled，上游的寫法）：(a)、CLI 結束後才取消，都要等到背景程序結束。
+  - 持續寫入的背景程序（每 10 ms、寫得比讀快）、CLI 馬上結束後取消（20 次）、跨讀取段落的 UTF-8（REV-UF3）；
+  - 失效對照（--disabled，上游的寫法）：(a)、CLI 結束後才取消，都要等到背景程序結束；
+    unboundedDrain：寫得比讀快的案例超過期限；lateGroupLookup：快速退出後取消，背景程序活下來。
 <SHIYIN_HOME> <shiyinctl> --tools <資料夾>：對一個用 -debugToolDirectory <資料夾> 開著的 DEBUG 版（暫存 SHIYIN_HOME、測試 bundle id），
   資料夾裡放假的 claude，`llmprovider claude`，示範會議 resummarize：(a) 失敗、(b) 大量輸出成功、(c) 取消；
   --control 時 `masubprocess off` 做 (a) 的失效對照（再 on 回來）。
@@ -66,6 +68,8 @@ let outPath = argv[1], dir = argv[2]
 let only = Set(argv.count > 3 ? argv[3].split(separator: ",").map(String.init) : [])
 let hold = argv.count > 4 ? argv[4] : "40"   // 背景程序佔著管線幾秒
 ForkSubprocess.disabled.value = argv.contains("--disabled")
+ForkSubprocess.unboundedDrain.value = argv.contains("--unbounded")
+ForkSubprocess.lateGroupLookup.value = argv.contains("--late-group")
 
 nonisolated(unsafe) var results: [[String: Any]] = []
 func want(_ name: String) -> Bool { only.isEmpty || only.contains(name) }
@@ -75,7 +79,15 @@ func sh(_ script: String) -> Subprocess {
 func pidIn(_ file: String) -> Int32? {
     (try? String(contentsOfFile: dir + "/" + file, encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
 }
-func alive(_ file: String) -> Bool { pidIn(file).map { kill($0, 0) == 0 } ?? false }
+/// 還在跑（殭屍不算：F19 送完訊號才回收 CLI，回收前它是殭屍）
+func running(_ p: pid_t) -> Bool {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, p]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return false }
+    return info.kp_proc.p_stat != 5   // SZOMB
+}
+func alive(_ file: String) -> Bool { pidIn(file).map(running) ?? false }
 func cleanup(_ files: [String]) { for f in files { if let p = pidIn(f) { kill(p, SIGKILL) }; unlink(dir + "/" + f) } }
 func describe(_ r: SubprocessResult) -> [String: Any] {
     ["status": r.status, "signal": r.reason == .uncaughtSignal, "stdoutBytes": r.stdout.count, "stderrBytes": r.stderr.utf8.count,
@@ -134,6 +146,7 @@ func cancelCase(_ name: String, script: String, after: Double) async {
     fields["mainAliveAfter"] = alive("main.pid"); fields["bgAliveAfter"] = alive("bg.pid")
     try? await Task.sleep(for: .seconds(3.5))   // SIGKILL 之後
     fields["bgAliveAfter4s"] = alive("bg.pid")
+    fields["mainReapedAfter4s"] = pidIn("main.pid").map { kill($0, 0) == -1 } ?? true   // 殭屍也回收了
     record(name, fields)
     cleanup(["bg.pid", "main.pid"])
 }
@@ -186,6 +199,58 @@ if want("launch-fail") {
     fields["elapsed"] = Date().timeIntervalSince(start)
     record("launch-fail", fields)
 }
+// 持續寫入的背景程序（REV-UF3 P2-1）：CLI 先寫尾端再開背景程序、exit 1；背景程序每 10 ms 寫一行
+func tails(_ r: SubprocessResult) -> [String: Any] {
+    ["stdoutHasTail": String(decoding: r.stdout, as: UTF8.self).hasPrefix("TAIL-OUT\n"), "stderrHasTail": r.stderr.hasPrefix("TAIL-ERR\n")]
+}
+if want("persist-10ms") {
+    cleanup(["bg.pid"])
+    let start = Date()
+    let r = try await sh("printf 'TAIL-OUT\\n'; printf 'TAIL-ERR\\n' >&2; ( while :; do echo out; echo err >&2; sleep 0.01; done ) & echo $! > bg.pid; exit 1").run()
+    record("persist-10ms", describe(r).merging(tails(r)) { $1 }.merging(["elapsed": Date().timeIntervalSince(start)]) { $1 })
+    cleanup(["bg.pid"])
+}
+// 背景程序用最快速度寫（yes 的 1 KB 行），onLine 每行 50 µs 讓讀的一方追不上（管線一直有資料）；6 秒時結束寫的程序（讓上一版停得下來）
+if want("persist-fast") {
+    cleanup(["bg.pid"])
+    let start = Date()
+    let watchdog = DispatchWorkItem { if let p = pidIn("bg.pid") { kill(p, SIGKILL) } }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 6, execute: watchdog)
+    let r = try await sh("printf 'TAIL-OUT\\n'; printf 'TAIL-ERR\\n' >&2; yes \"$(printf '%01000d' 0)\" & echo $! > bg.pid; exit 1")
+        .run(onLine: { _ in usleep(50) })
+    let elapsed = Date().timeIntervalSince(start)
+    watchdog.cancel()
+    record("persist-fast", describe(r).merging(tails(r)) { $1 }.merging(["elapsed": elapsed, "bgAliveAfter": alive("bg.pid")]) { $1 })
+    cleanup(["bg.pid"])
+}
+// CLI 開背景程序後馬上結束，在 2 秒等待裡取消，重複 20 次（REV-UF3 P2-2）
+if want("fastexit-cancel") {
+    var survived = 0, slow = 0
+    for _ in 0..<20 {
+        cleanup(["bg.pid"])
+        let sub = sh("sleep 30 & echo $! > bg.pid; exit 0")
+        let task = Task { try await sub.run() }
+        try? await Task.sleep(for: .milliseconds(300))
+        let at = Date()
+        sub.terminate(); task.cancel()
+        _ = try? await task.value
+        if Date().timeIntervalSince(at) > 1 { slow += 1 }
+        try? await Task.sleep(for: .milliseconds(300))
+        if alive("bg.pid") { survived += 1 }
+        cleanup(["bg.pid"])
+    }
+    record("fastexit-cancel", ["runs": 20, "bgSurvived": survived, "slowReturns": slow])
+}
+// UTF-8 多位元組字元跨讀取段落：很長的中文行（3 位元組的字，64 KB 一定切在字中間）
+if want("utf8") {
+    let lines = Lines()
+    let r = try await sh("cat utf8-out.txt; cat utf8-err.txt >&2").run(onLine: { lines.add($0) })
+    let expected = try String(contentsOfFile: dir + "/utf8-out.txt", encoding: .utf8)
+    let expectedErr = try String(contentsOfFile: dir + "/utf8-err.txt", encoding: .utf8)
+    let joined = lines.lock.withLock { lines.items.joined(separator: "\n") }
+    record("utf8", ["linesSame": joined + "\n" == expected, "lines": lines.lock.withLock { lines.items.count },
+                    "stderrSame": r.stderr == expectedErr, "stdoutSame": r.stdout == Data(expected.utf8)])
+}
 // 一次跑很多個（同時）：資料都對、描述子沒有漏
 if want("many") {
     let before = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
@@ -228,9 +293,9 @@ def build(work, sanitize=False):
     return exe if ok else None
 
 
-def harness(exe, run_dir, tag, only='', hold='40', disabled=False, env=None):
+def harness(exe, run_dir, tag, only='', hold='40', disabled=False, env=None, extra=()):
     out = OUT / f'offline-{tag}.json'
-    cmd = [str(exe), str(out), str(run_dir), only, hold] + (['--disabled'] if disabled else [])
+    cmd = [str(exe), str(out), str(run_dir), only, hold] + (['--disabled'] if disabled else []) + list(extra)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
     (OUT / f'offline-{tag}.stderr.txt').write_text(r.stderr)
     if r.returncode != 0 or not out.exists():
@@ -246,6 +311,8 @@ def offline():
     run_dir.mkdir(exist_ok=True)
     (run_dir / 'big-out.txt').write_text(''.join(f'line {i} ' + 'x' * 40 + '\n' for i in range(85000)) + 'last line without newline')
     (run_dir / 'big-err.txt').write_text(''.join(f'err {i} ' + 'y' * 40 + '\n' for i in range(21000)))
+    (run_dir / 'utf8-out.txt').write_text(''.join(f'第{i}行' + '中文字測試，' * 6000 + '\n' for i in range(6)), encoding='utf-8')
+    (run_dir / 'utf8-err.txt').write_text(''.join(f'錯誤{i}' + '標準錯誤輸出。' * 5000 + '\n' for i in range(4)), encoding='utf-8')
     exe = build(work)
     if not exe:
         return
@@ -268,6 +335,8 @@ def offline():
         c = rows['cancel-running']
         check('(c) CLI 在跑時取消：馬上回報（被訊號結束），CLI 和背景程序都結束', c['signal'] and c['sinceCancel'] < 1.5 and not c['mainAliveAfter'] and not c['bgAliveAfter'],
               f'取消後 {c["sinceCancel"]:.3f} 秒回報、status {c["status"]}；0.5 秒後 CLI {c["mainAliveAfter"]}、背景 {c["bgAliveAfter"]}')
+        check('(c) 送完 SIGKILL 後 CLI 的殭屍有回收（不在程序表裡）', c['mainReapedAfter4s'] and rows['cancel-ignoreterm']['mainReapedAfter4s'],
+              f'在跑時取消 {c["mainReapedAfter4s"]}、不理 SIGTERM {rows["cancel-ignoreterm"]["mainReapedAfter4s"]}')
         c = rows['cancel-held']
         check('(c) CLI 已經結束、背景程序佔著管線時取消：馬上回報、背景程序結束（F19.3）', c['status'] == 3 and c['sinceCancel'] < 0.5 and not c['bgAliveAfter'],
               f'取消後 {c["sinceCancel"]:.3f} 秒、背景 {c["bgAliveAfter"]}')
@@ -281,13 +350,23 @@ def offline():
               f'{t["elapsed"]:.2f} 秒、{t.get("error")}、4 秒後背景 {t["bgAliveAfter4s"]}')
         l = rows['launch-fail']
         check('找不到程式：丟出錯誤、不會卡住', l['threw'] and l['elapsed'] < 1, f'{l}')
+        for name, what in (('persist-10ms', '每 10 ms 寫一行'), ('persist-fast', '寫得比讀快（yes 1 KB 行、onLine 每行 50 µs）')):
+            s = rows[name]
+            check(f'持續寫入的背景程序（{what}）：2 秒＋誤差內回報，CLI 結束前的 stdout 尾行、stderr 尾端都在（REV-UF3 P2-1）',
+                  s['status'] == 1 and s['stdoutHasTail'] and s['stderrHasTail'] and GRACE - 0.2 <= s['elapsed'] <= GRACE + 1,
+                  f'{s["elapsed"]:.2f} 秒、stdout {s["stdoutBytes"]} B、stderr {s["stderrBytes"]} B、尾端 {s["stdoutHasTail"]}／{s["stderrHasTail"]}')
+        fc = rows['fastexit-cancel']
+        check('CLI 開背景程序後馬上結束、在 2 秒等待裡取消（20 次）：背景程序每次都結束、馬上回報（REV-UF3 P2-2）',
+              fc['bgSurvived'] == 0 and fc['slowReturns'] == 0, f'{fc}')
+        u = rows['utf8']
+        check('UTF-8：很長的中文行跨讀取段落，onLine 每行、stdout、stderr 都跟原文一樣', u['linesSame'] and u['stdoutSame'] and u['stderrSame'] and u['lines'] == 6, f'{u}')
         m = rows['many']
         check('同時 40 個：結果都對、描述子沒有漏', m['allOk'] and m['fdBefore'] == m['fdAfter'], f'{m}')
     texe = build(work, sanitize=True)
     if texe:
-        rows, err = harness(texe, run_dir, 'tsan', 'fail-held,big-held,cancel-running,cancel-held,timeout,many', '3',
+        rows, err = harness(texe, run_dir, 'tsan', 'fail-held,big-held,cancel-running,cancel-held,timeout,many,persist-10ms,fastexit-cancel,utf8', '3',
                             env={**os.environ, 'TSAN_OPTIONS': 'halt_on_error=0'})
-        check('TSan：(a)(b)(c)、逾時、同時 40 個沒有 data race 的報告', rows is not None and 'ThreadSanitizer' not in err and all(
+        check('TSan：(a)(b)(c)、逾時、同時 40 個、持續寫入、快速退出取消、UTF-8 沒有 data race 的報告', rows is not None and 'ThreadSanitizer' not in err and all(
             r.get('status', 0) is not None for r in (rows or {}).values()), f'報告 {err.count("WARNING: ThreadSanitizer")} 則')
     if args.control:
         say('--- 失效對照：上游的寫法（ForkSubprocess.disabled）一定要等到背景程序（sleep 8）結束')
@@ -297,6 +376,16 @@ def offline():
             check('失效對照：(a) 上游的寫法等到背景程序結束（≥ 7 秒）', a['elapsed'] >= 7, f'{a["elapsed"]:.2f} 秒')
             c = rows['cancel-held']
             check('失效對照：CLI 結束後才取消，上游的寫法也要等到背景程序結束（≥ 6 秒）', c['sinceCancel'] >= 6, f'取消後 {c["sinceCancel"]:.2f} 秒')
+        say('--- 失效對照：拿掉有界排空（unboundedDrain，上一版）時寫得比讀快的案例停不下來（6 秒時才結束寫的程序）')
+        rows, _ = harness(exe, run_dir, 'control-unbounded', 'persist-fast', '40', extra=['--unbounded'])
+        if rows:
+            s = rows['persist-fast']
+            check('失效對照：最後排空讀到 EAGAIN 時，持續寫入的案例超過期限（≥ 5.5 秒）', s['elapsed'] >= 5.5, f'{s["elapsed"]:.2f} 秒')
+        say('--- 失效對照：拿掉啟動時的群組（lateGroupLookup：結束時馬上回收、送訊號時才 getpgid，上一版的時序）')
+        rows, _ = harness(exe, run_dir, 'control-lategroup', 'fastexit-cancel', '40', extra=['--late-group'])
+        if rows:
+            fc = rows['fastexit-cancel']
+            check('失效對照：CLI 已經回收後才查群組，取消時背景程序活下來（20 次都是）', fc['bgSurvived'] == 20, f'{fc}')
 
 
 FAKE_CLAUDE = r"""#!/usr/bin/python3
@@ -372,13 +461,9 @@ def in_app():
         p = pid(name)
         if not p:
             return False
-        try:
-            os.kill(p, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
+        # 殭屍不算（F19 送完訊號才回收 CLI）
+        r = subprocess.run(['/bin/ps', '-o', 'stat=', '-p', str(p)], capture_output=True, text=True)
+        return r.returncode == 0 and bool(r.stdout.strip()) and not r.stdout.strip().startswith('Z')
 
     def cleanup():
         for name in ('main.pid', 'bg.pid'):
