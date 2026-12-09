@@ -109,7 +109,10 @@ func peak(_ a: [Float]) -> Float { a.map { abs($0) }.max() ?? 0 }
 func maxJump(_ a: [Float]) -> Float { zip(a, a.dropFirst()).map { abs($1 - $0) }.max() ?? 0 }
 func maxDiff(_ a: [Float], _ b: [Float]) -> Float { a.count == b.count ? zip(a, b).map { abs($0 - $1) }.max() ?? 0 : .infinity }
 func same(_ a: [Float], _ b: [Float]) -> Bool { a.count == b.count && a.withUnsafeBufferPointer { x in b.withUnsafeBufferPointer { y in memcmp(x.baseAddress, y.baseAddress, a.count * 4) == 0 } } }
-func reset() { ForkMicDownmix.disabled.value = false; ForkMicDownmix.cancelGuardDisabled.value = false; ForkMicDownmix.crossfadeDisabled.value = false }
+func reset() {
+    ForkMicDownmix.disabled.value = false; ForkMicDownmix.cancelGuardDisabled.value = false; ForkMicDownmix.crossfadeDisabled.value = false
+    ForkMicDownmix.channelScaleDisabled.value = false; ForkMicDownmix.formatResetDisabled.value = false
+}
 
 var out: [String: Any] = [:]
 
@@ -178,6 +181,56 @@ for (name, sig) in [("inverse", inverse), ("near", near), ("firstSilent", firstS
     }
 }
 out["special"] = special
+
+// 2b. 多條互不相關（各自在 buffer 裡整數週期）：照樣平均，輸出等於「預期的平均先做成單聲道交給修改前的 StreamConverter」
+func uncorrelated(_ freqs: [Float], scaleOff: Bool) -> [String: Any] {
+    reset(); ForkMicDownmix.channelScaleDisabled.value = scaleOff
+    let tones = freqs.map { tone($0) }
+    let b = makeBuffer(channels: freqs.count, layout: layout(freqs.count), interleaved: false, sample: .f32,
+                       signal: { c, i, r in tones[c](i, r) })!
+    let conv = StreamConverter()
+    let now = conv.convert(b)
+    let mode = "\(ForkMicDownmix.debugState(for: conv).mode)"
+    reset()
+    let expected = makeBuffer(channels: 1, layout: nil, interleaved: false, sample: .f32,
+                              signal: { _, i, r in tones.reduce(0) { $0 + $1(i, r) } / Float(tones.count) })!
+    return ["mode": mode, "maxDiffFromExpected": maxDiff(now, OldStreamConverter().convert(expected)), "peak": peak(now)]
+}
+let six: [Float] = [220, 330, 440, 550, 660, 770], four: [Float] = [300, 500, 700, 900]
+out["uncorrelated"] = ["six": uncorrelated(six, scaleOff: false), "four": uncorrelated(four, scaleOff: false),
+                       "sixScaleOff": uncorrelated(six, scaleOff: true)]
+
+// 2c. 格式轉移：先 [x, -x, 0] 進入單一聲道，再（2 聲道、換取樣率）到 4 聲道 [x, -x, y, z]（q = 0.5，在滯後區間）
+func quad(rate: Double) -> AVAudioPCMBuffer {
+    let x = tone(440), y = tone(660), z = tone(880)
+    return makeBuffer(channels: 4, layout: layout(4), interleaved: false, sample: .f32, frames: Int(rate / 10), rate: rate,
+                      signal: { c, i, r in c == 0 ? x(i, r) : c == 1 ? -x(i, r) : c == 2 ? y(i, r) : z(i, r) })!
+}
+// 直接比降聲道本身的輸出（不經過重取樣：同一個 StreamConverter 的重取樣器會帶著上一個 buffer 的尾巴，那是正常的串流行為）
+func monoSamples(_ b: AVAudioPCMBuffer, _ owner: AnyObject) -> [Float] {
+    let m = ForkMicDownmix.monoIfNeeded(b, for: owner)
+    return Array(UnsafeBufferPointer(start: m.floatChannelData![0], count: Int(m.frameLength)))
+}
+func transition(viaStereo: Bool, rate: Double, resetOff: Bool) -> [String: Any] {
+    reset(); ForkMicDownmix.formatResetDisabled.value = resetOff
+    let owner = NSObject()
+    _ = monoSamples(three(inverse), owner)
+    let entered = "\(ForkMicDownmix.debugState(for: owner).mode)"
+    if viaStereo {
+        let stereo = makeBuffer(channels: 2, layout: nil, interleaved: false, sample: .f32, signal: { _, i, r in sine(i, r) })!
+        _ = ForkMicDownmix.monoIfNeeded(stereo, for: owner)   // 1／2 聲道：原樣回傳
+    }
+    let q = quad(rate: rate)
+    let now = monoSamples(q, owner)
+    let mode = "\(ForkMicDownmix.debugState(for: owner).mode)"
+    reset()
+    let fresh = monoSamples(q, NSObject())
+    return ["entered": entered, "mode": mode, "sameAsFresh": same(now, fresh), "peak": peak(now)]
+}
+out["transition"] = ["via2-44100": transition(viaStereo: true, rate: 44100, resetOff: false),
+                     "direct-48000": transition(viaStereo: false, rate: 48000, resetOff: false),
+                     "via2-44100-resetOff": transition(viaStereo: true, rate: 44100, resetOff: true),
+                     "direct-48000-resetOff": transition(viaStereo: false, rate: 48000, resetOff: true)]
 
 // 3. 同一個 converter：2 → 3 → 2 聲道、48 kHz → 44.1 kHz
 reset()
@@ -310,6 +363,24 @@ def offline():
     check('換聲道（第 0 聲道 → 反相的第 1 聲道）時淡入、沒有爆音：相鄰樣本的跳動不超過較大那條波形的 1.5 倍',
           c['maxJumpFaded'] <= limit, f'淡入 {c["maxJumpFaded"]:.4f}、較大那條本身 {c["maxJumpNormal"]:.4f}、上限 {limit:.4f}')
     check('失效對照：不淡入（直接切）時跳動超過上限', c['maxJumpCut'] > limit, f'直接切 {c["maxJumpCut"]:.4f}、上限 {limit:.4f}')
+
+    u = res['uncorrelated']
+    for key, label in (('six', '6 條不相關（220～770 Hz）'), ('four', '4 條不相關（300～900 Hz）')):
+        v = u[key]
+        check(f'{label}：照樣平均，輸出等於加權預期（REV2-B1）', v['mode'] == 'mix' and v['maxDiffFromExpected'] < 1e-4,
+              f'模式 {v["mode"]}、跟預期差 {v["maxDiffFromExpected"]:.2e}、峰值 {v["peak"]:.4f}')
+    v = u['sixScaleOff']
+    check('失效對照：拿掉 N 校正時 6 條不相關被當成抵消（只留一條、跟加權預期不同）',
+          v['mode'] != 'mix' and v['maxDiffFromExpected'] > 1e-2, f'模式 {v["mode"]}、跟預期差 {v["maxDiffFromExpected"]:.2e}')
+    tr = res['transition']
+    for key, label in (('via2-44100', '單一聲道 → 2 聲道 → 4 聲道（44.1 kHz）'), ('direct-48000', '單一聲道 → 4 聲道（48 kHz）')):
+        v = tr[key]
+        check(f'前置／{label}：一開始真的進入單一聲道', v['entered'].startswith('channel'), v['entered'])
+        check(f'{label}：重新判斷，4 聲道那段是平均、降聲道的輸出跟全新的狀態逐位元組相同（REV2-B1）',
+              v['mode'] == 'mix' and v['sameAsFresh'], f'模式 {v["mode"]}、相同 {v["sameAsFresh"]}、峰值 {v["peak"]:.4f}')
+        w = tr[key + '-resetOff']
+        check(f'失效對照：拿掉格式重設時 {label} 沿用舊的聲道（不同於全新的狀態）',
+              w['mode'].startswith('channel') and not w['sameAsFresh'], f'模式 {w["mode"]}、相同 {w["sameAsFresh"]}')
 
     t = res['timingMsPerBuffer']
     say('效能：每個 buffer（4096 樣本、48 kHz、Float32）的降聲道時間 ' + '、'.join(f'{k} {v:.3f} ms' for k, v in sorted(t.items()))

@@ -1,4 +1,5 @@
 import AVFoundation
+import ObjectiveC
 
 /// 多聲道收音降成單聲道（requirements F18、fork design §F18、DF25、DF26）。
 /// `StreamConverter.convert` 開頭的接點（`// MA-FORK(F18)`）：AVAudioConverter 的 downmix 遇到 3 聲道以上輸出全是 0
@@ -13,12 +14,19 @@ enum ForkMicDownmix {
     static let cancelGuardDisabled = LockedValue(false)
     /// 淡入的失效對照（只給離線測試用）：換模式時直接切
     static let crossfadeDisabled = LockedValue(false)
+    /// N 校正的失效對照（只給離線測試用）：比值不乘有聲聲道數（REV2-B1 之前的寫法）
+    static let channelScaleDisabled = LockedValue(false)
+    /// 格式重設的失效對照（只給離線測試用）：格式改變、回到 1／2 聲道時沿用之前的模式（REV2-B1 之前的寫法）
+    static let formatResetDisabled = LockedValue(false)
     #endif
 
     /// 平均能量大於這個值的聲道算有聲音（約 -100 dBFS）
     static let silenceEnergy = 1e-10
-    /// 混音能量 / 有聲聲道平均能量：小於 toSingle 改用單一聲道、大於 toMix 回到平均，中間照上一個 buffer（滯後）
-    static let toSingle = 0.2, toMix = 0.3
+    /// q = 混音能量 ÷（有聲聲道平均能量 ÷ 有聲聲道數）：互不相關約 1、同相是聲道數、反相才小於 1。
+    /// 小於 toSingle 改用單一聲道、大於 toMix 回到平均，中間照上一個 buffer（滯後）
+    static let toSingle = 0.4, toMix = 0.6
+    /// 換成單一聲道的 log，同一個 converter 最多每幾秒一行
+    static let switchLogInterval: TimeInterval = 5
     /// 換模式或換聲道時，這個 buffer 開頭淡入的樣本數
     static let fadeFrames = 256
 
@@ -31,31 +39,52 @@ enum ForkMicDownmix {
         var started = false
         var monoFormat: AVAudioFormat?
         var output: AVAudioPCMBuffer?
-        var logged: (channels: Int, rate: Double) = (0, 0)
+        /// 上一個多聲道 buffer 的格式（聲道數、取樣率、樣本格式、interleaved、layout）；nil＝重新開始
+        var formatKey: String?
+        var lastSwitchLog: Date?
         var switches = 0
     }
 
-    private static let tableLock = NSLock()
-    nonisolated(unsafe) private static let states = NSMapTable<AnyObject, State>.weakToStrongObjects()
+    /// 狀態用 associated object 掛在 owner（StreamConverter）上：owner 釋放時狀態跟著釋放（REV2-B1 P3）
+    private static let stateKey = UnsafeRawPointer(UnsafeMutablePointer<UInt8>.allocate(capacity: 1))
+    private static let createLock = NSLock()
 
     static func state(for owner: AnyObject) -> State {
-        tableLock.withLock {
-            if let existing = states.object(forKey: owner) { return existing }
+        createLock.withLock {
+            if let existing = objc_getAssociatedObject(owner, stateKey) as? State { return existing }
             let created = State()
-            states.setObject(created, forKey: owner)
+            objc_setAssociatedObject(owner, stateKey, created, .OBJC_ASSOCIATION_RETAIN)
             return created
         }
+    }
+
+    /// 只查、不建立
+    private static func existingState(for owner: AnyObject) -> State? {
+        objc_getAssociatedObject(owner, stateKey) as? State
+    }
+
+    private static func formatKey(_ format: AVAudioFormat) -> String {
+        "\(format.channelCount)|\(format.sampleRate)|\(format.commonFormat.rawValue)|\(format.isInterleaved)|\(format.channelLayout.map { Int($0.layoutTag) } ?? -1)"
     }
 
     static func monoIfNeeded(_ buffer: AVAudioPCMBuffer, for owner: AnyObject) -> AVAudioPCMBuffer {
         let format = buffer.format
         let channels = Int(format.channelCount)
-        guard channels > 2 else { return buffer }
+        #if DEBUG
+        let resetOff = formatResetDisabled.value
+        #else
+        let resetOff = false
+        #endif
+        guard channels > 2 else {
+            // 離開多聲道：之後回到多聲道一律重新判斷（只查、不建立狀態；buffer 原樣回傳）
+            if !resetOff, let st = existingState(for: owner) { st.lock.withLock { st.formatKey = nil } }
+            return buffer
+        }
         #if DEBUG
         if disabled.value { return buffer }
-        let guardOff = cancelGuardDisabled.value, fadeOff = crossfadeDisabled.value
+        let guardOff = cancelGuardDisabled.value, fadeOff = crossfadeDisabled.value, scaleOff = channelScaleDisabled.value
         #else
-        let guardOff = false, fadeOff = false
+        let guardOff = false, fadeOff = false, scaleOff = false
         #endif
         guard let read = reader(buffer) else { return buffer }   // 不支援的格式照原樣（不比修改前差）
         let st = state(for: owner)
@@ -74,9 +103,14 @@ enum ForkMicDownmix {
         guard let out = st.output, let dst = out.floatChannelData?[0] else { return buffer }
         out.frameLength = buffer.frameLength
         let frames = Int(buffer.frameLength)
-        if st.logged.channels != channels || st.logged.rate != format.sampleRate {
-            log.info("downmix \(channels, privacy: .public) channels at \(Int(format.sampleRate), privacy: .public) Hz")
-            st.logged = (channels, format.sampleRate)
+        // 格式改變（或從 1／2 聲道回來）：重新開始，不沿用舊的模式、聲道編號，也不拿舊格式的值淡入
+        let key = formatKey(format)
+        if st.formatKey != key {
+            if !resetOff || st.formatKey == nil {
+                if !resetOff { st.mode = .mix; st.started = false }
+                log.info("downmix \(channels, privacy: .public) channels at \(Int(format.sampleRate), privacy: .public) Hz")
+            }
+            st.formatKey = key
         }
 
         // 每個聲道的平均能量、有聲音的聲道
@@ -106,7 +140,8 @@ enum ForkMicDownmix {
         }
         mixEnergy /= Double(max(frames, 1))
         let activeEnergy = active.reduce(0.0) { $0 + energies[$1] } / Double(active.count)
-        let ratio = mixEnergy / activeEnergy
+        // 互不相關時 mix 的能量是 activeEnergy ÷ N：除以這個基準，q 只看聲道之間的相關（REV2-B1 P2-1）
+        let ratio = scaleOff ? mixEnergy / activeEnergy : mixEnergy / (activeEnergy / Double(active.count))
 
         // 這個 buffer 用平均還是單一聲道
         let previous = st.mode
@@ -131,8 +166,9 @@ enum ForkMicDownmix {
         // 模式或聲道換了：開頭淡入，從上一個模式算出的值換到新的值
         if mode != previous {
             st.switches += 1
-            if case .channel(let k) = mode {
+            if case .channel(let k) = mode, st.lastSwitchLog.map({ Date().timeIntervalSince($0) >= switchLogInterval }) ?? true {
                 log.info("downmix uses channel \(k, privacy: .public) of \(channels, privacy: .public) (channels cancel out when averaged)")
+                st.lastSwitchLog = Date()
             }
             if st.started && !fadeOff {
                 let n = min(fadeFrames, frames)
