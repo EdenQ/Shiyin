@@ -2188,7 +2188,7 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
 
 ### F19.1 原因
 
-上游的 `Subprocess.run` 用兩個執行緒對 stdout、stderr 做阻塞讀取（`availableData`、`readDataToEndOfFile`），`terminationHandler` 再用 `DispatchGroup.notify` 等兩個都讀到結尾（EOF）才回報。EOF 要等**所有**持有管線寫入端的程序都關掉：CLI 開的背景程序（`sleep 40 &`、MCP 伺服器、hook）繼承了 stdout、stderr，CLI 結束了它們還開著，`run` 就一直等。取消時 JobRunner 呼叫 `Subprocess.terminate()`，只對 CLI 本身送 SIGTERM（CLI 已經結束時什麼都不做），`task.cancel()` 也不會讓 `withCheckedThrowingContinuation` 提早返回。
+上游的 `Subprocess.run` 用兩個執行緒對 stdout、stderr 做阻塞讀取（`availableData`、`readDataToEndOfFile`），`terminationHandler` 再用 `DispatchGroup.notify` 等兩個都讀到結尾（EOF）才回報。EOF 要等**所有**持有管線寫入端的程序都關掉：CLI 開的背景程序（`sleep 40 &`、MCP 伺服器、hook）繼承了 stdout、stderr，CLI 結束了它們還開著，`run` 就一直等。取消時 JobRunner、提問呼叫 `Subprocess.terminate()`：CLI 還在跑時，Foundation 的 `Process.terminate()` 會把 SIGTERM 送到它的整個程序群組（實測：`sh -c 'sleep 20 & …; sleep 30'` terminate 後背景的 sleep 也結束），這種情形上游已經停得下來；但 CLI 已經結束時 `terminate()` 什麼都不做（`isRunning` 是 false），背景程序照樣佔著管線，3 秒後的 SIGKILL 也只看 CLI 本身；`task.cancel()` 不會讓 `withCheckedThrowingContinuation` 提早返回。所以失敗時要等背景程序，CLI 結束後再按取消也停不了（UPFIX 的取消測試在 3 秒時按，看不出背後的等待）。
 
 ### F19.2 做法
 
@@ -2206,7 +2206,7 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
 - **逾時**：跟上游一樣到時間 CLI 還在跑才算逾時，改成送給整個程序群組（SIGTERM、3 秒後 SIGKILL），丟 `SubprocessError.timeout`。
 - **程序群組**：Foundation 的 `Process` 啟動的子程序是自己的程序群組組長（實測 `getpgid(pid) == pid`，跟 app 不同群組）。啟動後確認 `getpgid(pid) == pid` 才用 `killpg`，否則只送給 CLI 本身，絕不會送到 app 自己的群組。CLI 的一般背景程序（shell 的 `&`、Node 的 `spawn` 沒有 `detached`）留在這個群組裡，會一起結束；自己 `setsid`／`setpgid` 出去的不在裡面（requirements F19.3 的限制）。群組組長結束後，群組裡還有程序時群組編號不會被重複使用；`killpg` 只在這次 `run` 的期間（取消、逾時後 3 秒內）送。
 - **stdin**：照上游，在另一個執行緒寫完就關，寫入端設 `F_SETNOSIGPIPE`。背景程序拿著 stdin 卻不讀、輸入又超過管線緩衝時，那個寫入的執行緒會卡著（上游也一樣），但不會擋住回報；取消時群組被結束後就會返回。
-- **沒有改的**：`Subprocess.terminate()`（上游，只對 CLI 本身）照舊被 JobRunner、提問的取消呼叫；fork 的取消處理在它之外再送給整個群組。`Process`＋參數陣列照舊。
+- **沒有改的**：`Subprocess.terminate()`（上游；CLI 在跑時 Foundation 會送給整個群組，結束後不做事）照舊被 JobRunner、提問的取消呼叫；fork 的取消處理在它之外，CLI 結束後也會送給整個群組、3 秒後 SIGKILL 也送給整個群組。`Process`＋參數陣列照舊。
 - DEBUG：`masubprocess off|on`：off 時 `ForkSubprocess.enabled` 是 false，`run` 走上游原本的寫法（失效對照，回到修正前）。
 
 ### F19.3 驗證（check.sh 第 21 項，`scripts/fork/f19-subprocess-check.py`）
@@ -2218,7 +2218,8 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
   - 逾時：`timeout` 很短時丟 `SubprocessError.timeout`，背景程序也被結束；
   - 不會截掉：CLI 寫完 1 MB 立刻結束、背景程序繼續佔著管線，1 MB 都讀到；
   - 正常、沒有背景程序時回報的時間跟上游差不多（不多等 2 秒）；
-  - 失效對照：`enabled = false`（上游的寫法）時 (a) 等到背景程序結束（測試用 `sleep 8`，至少 7 秒）、取消後背景程序還在。
+  - 失效對照：`enabled = false`（上游的寫法）時 (a) 等到背景程序結束（測試用 `sleep 8`，至少 7 秒）；CLI 結束後才取消時也等到背景程序結束（至少 6 秒）。
+  - TSan：同一個小程序用 `-sanitize=thread` 再編一次，跑 (a)、(b)、(c)，不能有 data race 的報告。
 - **app 內：** DEBUG 版用 `-debugToolDirectory` 指到假的 claude，`llmprovider claude`，示範會議 `resummarize`：
   - (a) 假的 claude 馬上失敗、`sleep 40 &` 佔著管線：工作在 6 秒內變成 failed、錯誤是假 claude 的 stderr；
   - (b) 假的 claude 照 `--json-schema` 產生最小的合法 JSON，前面加幾 MB 的輸出、stderr 也寫一 MB，再留一個佔著管線的背景程序：工作 done；
