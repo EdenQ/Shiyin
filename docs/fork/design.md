@@ -2192,22 +2192,29 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
 
 ### F19.2 做法
 
-- `Subprocess.run` 開頭加一行接點：`if ForkSubprocess.enabled { return try await ForkSubprocess.run(self, input: input, timeout: timeout, onLine: onLine) }`（`// MA-FORK(F19)`）。上游的本體留著，DEBUG 的失效對照（`masubprocess off`）時照舊走上游的寫法。fork 的實作只用 `Subprocess` 的 `process`（internal），自己建管線、讀、收結果，回傳同樣的 `SubprocessResult`、逾時丟同樣的 `SubprocessError.timeout`。
+- `Subprocess.run` 開頭加一行接點：`if ForkSubprocess.enabled { return try await ForkSubprocess.run(self, input: input, timeout: timeout, onLine: onLine) }`（`// MA-FORK(F19)`）。上游的本體留著，DEBUG 的失效對照（`masubprocess off`）時照舊走上游的寫法。fork 的實作從 `Subprocess` 的 `process`（internal）讀出呼叫端設定的執行檔、參數、環境變數、工作目錄，自己用 `posix_spawn` 啟動（見下面「程序群組」）、建管線、讀、收結果，回傳同樣的 `SubprocessResult`、逾時丟同樣的 `SubprocessError.timeout`；`Process` 物件本身不啟動。
 - **讀管線不阻塞**：stdout、stderr 的讀取端設 `O_NONBLOCK`，各用一個 `DispatchSourceRead`，全部狀態（兩條的資料、行緩衝、是否結束）只在同一個序列 queue 上改，沒有共用的可變狀態、不用鎖。可讀時讀到 `EAGAIN` 為止（每次事件最多 16 次 64 KB，太多就等下一次事件，讓同一個 queue 上的其他事件有機會跑），讀到 0 就是 EOF。stdout 照舊逐行回呼 `onLine`（在這個 queue 上依序呼叫）。
 - **CLI 結束後**（`terminationHandler` 轉到同一個 queue）：
   - 兩條都已經 EOF：馬上回報（沒有背景程序時跟上游一樣快）。
-  - 還有沒 EOF 的：最多再等 **2 秒**（`drainGrace`）。時間到時先把兩條管線裡剩下的資料讀到 `EAGAIN`（非阻塞，一定會停），再取消 `DispatchSource`、在它的 cancel handler 裡關掉讀取端（`FileHandle.close()`，不會跟別的執行緒同時讀同一個描述子），然後回報。log 記一行「subprocess exited, pipes still held; stopped waiting after 2 s」（只有秒數）。
-  - **為什麼 2 秒、而且不會截掉輸出：** 管線的寫入是同步寫進核心的緩衝區，緩衝區滿了寫的人會被擋住，所以 CLI 能結束，就表示它寫的東西都已經在緩衝區裡（或已經被讀走）；停止等待前讀到 `EAGAIN`，就讀完了 CLI 寫的全部。2 秒只是給「外層啟動器先結束、真正的程式稍後才寫完」這類情形一點餘裕，又讓失敗最多多等 2 秒（原本 40 秒、甚至不會結束）。正常情形 EOF 跟 CLI 結束幾乎同時，不會等。
+  - 還有沒 EOF 的：最多再等 **2 秒**（`drainGrace`）。時間到時做**有上限的最後排空**（REV-UF3 P2-1）：每條管線用 `ioctl(FIONREAD)` 取那一刻積著的位元組數，只讀這麼多（最多再讀到 EOF 為止），就取消 `DispatchSource`、在它的 cancel handler 裡關掉讀取端（`FileHandle.close()`，不會跟別的執行緒同時讀同一個描述子），然後回報。不讀到 `EAGAIN`：背景程序一直在寫時可能永遠讀不到 `EAGAIN`，會把同一個 queue（另一條管線、SIGKILL、回報）一起拖住。`FIONREAD` 失敗時當成 0（不再讀）。log 記一行「subprocess exited, pipes still held; stopped waiting after 2 s」（只有秒數）。
+  - **為什麼 2 秒、而且不會截掉輸出：** 管線的寫入是同步寫進核心的緩衝區，緩衝區滿了寫的人會被擋住，所以 CLI 能結束，就表示它寫的東西都已經在緩衝區裡（或已經被讀走）；管線是先進先出，CLI 寫的資料排在背景程序之後才寫的資料前面，所以截止時把當下積著的位元組讀完，就讀完了 CLI 寫的全部。2 秒只是給「外層啟動器先結束、真正的程式稍後才寫完」這類情形一點餘裕，又讓失敗最多多等 2 秒（原本 40 秒、甚至不會結束）。正常情形 EOF 跟 CLI 結束幾乎同時，不會等。
 - **取消**：`ForkSubprocess.run` 包在 `withTaskCancellationHandler` 裡；JobRunner、提問的取消本來就會 `task.cancel()`。取消時：
   - CLI 還在跑：送 SIGTERM 給 CLI 的程序群組（`killpg`），3 秒後再送一次 SIGKILL（`killGrace`，跟上游的 `terminate()` 同樣的 3 秒）。CLI 結束後不等 2 秒，讀完管線裡剩下的就回報。
-  - CLI 已經結束、只剩背景程序佔著管線：同樣送給程序群組，並且馬上讀完剩下的、回報。
+  - CLI 已經結束、只剩背景程序佔著管線：同樣送給程序群組，並且馬上做有上限的最後排空、回報。
   - 還沒啟動就取消：啟動後馬上送。
   - 回報的結果跟上游取消時一樣（CLI 被訊號結束的 `SubprocessResult`），後面照舊：工作已經是「已取消」，JobRunner 不顯示失敗。
 - **逾時**：跟上游一樣到時間 CLI 還在跑才算逾時，改成送給整個程序群組（SIGTERM、3 秒後 SIGKILL），丟 `SubprocessError.timeout`。
-- **程序群組**：Foundation 的 `Process` 啟動的子程序是自己的程序群組組長（實測 `getpgid(pid) == pid`，跟 app 不同群組）。啟動後確認 `getpgid(pid) == pid` 才用 `killpg`，否則只送給 CLI 本身，絕不會送到 app 自己的群組。CLI 的一般背景程序（shell 的 `&`、Node 的 `spawn` 沒有 `detached`）留在這個群組裡，會一起結束；自己 `setsid`／`setpgid` 出去的不在裡面（requirements F19.3 的限制）。群組組長結束後，群組裡還有程序時群組編號不會被重複使用；`killpg` 只在這次 `run` 的期間（取消、逾時後 3 秒內）送。
+- **程序群組**（REV-UF3 P2-2）：上一版用 `Process` 啟動、`run()` 之後才 `getpgid(pid) == pid` 確認群組；CLI 啟動後馬上結束時，查詢時它已經是殭屍或被 Foundation 回收，`getpgid` 回 `ESRCH`（實測：子程序結束、還沒回收時 `getpgid` 就是 `ESRCH`），群組裡的背景程序就送不到。改成：
+  - 用 `posix_spawn` 加 `POSIX_SPAWN_SETPGROUP`（pgroup 0）啟動：子程序一開始就是新群組的組長，群組編號就是 `posix_spawn` 回傳的 pid，不用事後查。送訊號前再確認這個編號大於 1、不等於 app 自己的 `getpgrp()`，絕不會送到 app 自己的群組。
+  - **延後回收**：CLI 結束時用 `waitid(…, WEXITED | WNOWAIT)` 取結束狀態、不回收；等這次 `run` 不會再送訊號了（回報時沒有取消、逾時；或取消、逾時後 3 秒的 SIGKILL 送完）才 `waitpid` 回收。殭屍還在，它的 pid（也就是群組編號）就不會被別的程序拿去用，所以 `killpg` 不可能打到不相干的群組。實測組長是殭屍時 `killpg` 照樣送到群組裡的背景程序。
+  - 結束偵測：`DispatchSource.makeProcessSource(.exit)`，啟動後再用 `WNOHANG` 查一次（已經結束的也接得到，實測殭屍也會觸發）。結束狀態照 `Process` 的意思換算：正常結束是 `.exit` 加結束代碼，被訊號結束是 `.uncaughtSignal` 加訊號編號。
+  - `posix_spawn` 的設定：參數陣列（`argv[0]` 是執行檔路徑，同 `Process`）、環境變數照 `process.environment`（呼叫端給的；沒有時用 app 的）、工作目錄照 `process.currentDirectoryURL`（`posix_spawn_file_actions_addchdir_np`）；stdin（沒有輸入時是 `/dev/null`）、stdout、stderr 用 `dup2` 接上；`POSIX_SPAWN_CLOEXEC_DEFAULT` 讓子程序只拿到這三個描述子（同時跑的其他子程序的管線不會漏進來，否則別的 CLI 會佔著這次的管線）；`POSIX_SPAWN_SETSIGDEF`（所有訊號回到預設）、`POSIX_SPAWN_SETSIGMASK`（不擋任何訊號），app 忽略的 SIGPIPE 不會傳給 CLI。
+  - 啟動失敗（找不到執行檔、沒有權限）丟 `NSPOSIXErrorDomain` 的錯誤（上游是 `Process.run()` 的錯誤），呼叫端照舊當成失敗；claude、codex 在呼叫前就檢查過裝了沒有。
+  - CLI 的一般背景程序（shell 的 `&`、Node 的 `spawn` 沒有 `detached`）留在這個群組裡，會一起結束；自己 `setsid`／`setpgid` 出去的不在裡面（requirements F19.3 的限制）。
 - **stdin**：照上游，在另一個執行緒寫完就關，寫入端設 `F_SETNOSIGPIPE`。背景程序拿著 stdin 卻不讀、輸入又超過管線緩衝時，那個寫入的執行緒會卡著（上游也一樣），但不會擋住回報；取消時群組被結束後就會返回。
-- **沒有改的**：`Subprocess.terminate()`（上游；CLI 在跑時 Foundation 會送給整個群組，結束後不做事）照舊被 JobRunner、提問的取消呼叫；fork 的取消處理在它之外，CLI 結束後也會送給整個群組、3 秒後 SIGKILL 也送給整個群組。`Process`＋參數陣列照舊。
-- DEBUG：`masubprocess off|on`：off 時 `ForkSubprocess.enabled` 是 false，`run` 走上游原本的寫法（失效對照，回到修正前）。
+- **`Subprocess.terminate()`**（上游）：fork 的實作不啟動 `Process`，`terminate()` 看 `isRunning` 是 false、不做事；JobRunner、提問的取消都是 `terminate()` 加 `task.cancel()`，由 fork 的取消處理（`withTaskCancellationHandler`）送給整個群組。`Subprocess` 只在這兩處被取消，沒有只呼叫 `terminate()` 的地方。
+- **完成時釋放**（REV-UF3 P3）：回報時取消逾時的計時（`DispatchWorkItem`）、程序結束的 `DispatchSource`；不再有 `terminationHandler` 的強參照鏈。啟動失敗時三條管線的兩端（含 stdin）都關掉。讀取端設 `O_NONBLOCK`、`FD_CLOEXEC` 失敗時不啟動，丟錯誤（不會降成阻塞讀取）。
+- DEBUG：`masubprocess off|on`：off 時 `ForkSubprocess.enabled` 是 false，`run` 走上游原本的寫法（失效對照，回到修正前）。離線測試另有兩個失效對照開關：`unboundedDrain`（最後排空讀到 `EAGAIN`，上一版的寫法）、`lateGroupLookup`（結束時馬上回收、送訊號時才用 `getpgid` 查群組，上一版的時序）。
 
 ### F19.3 驗證（check.sh 第 21 項，`scripts/fork/f19-subprocess-check.py`）
 
@@ -2220,6 +2227,9 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
   - 正常、沒有背景程序時回報的時間跟上游差不多（不多等 2 秒）；
   - 失效對照：`enabled = false`（上游的寫法）時 (a) 等到背景程序結束（測試用 `sleep 8`，至少 7 秒）；CLI 結束後才取消時也等到背景程序結束（至少 6 秒）。
   - TSan：同一個小程序用 `-sanitize=thread` 再編一次，跑 (a)、(b)、(c)，不能有 data race 的報告。
+  - 持續寫入（REV-UF3 P2-1）：背景程序每 10 ms 在 stdout、stderr 各寫一行，CLI 寫完尾端後 exit 1：2 秒＋誤差內回報，CLI 的 stdout 尾行、stderr 尾端都在；背景程序用最快速度寫（`yes` 的 1 KB 行），`onLine` 每行花一點時間讓讀的一方追不上（管線一直有資料、讀不到 `EAGAIN`）：照樣 2 秒＋誤差內回報；失效對照 `unboundedDrain` 時這個案例超過期限（測試在 6 秒時結束寫的程序，才讓上一版的寫法停下來）。
+  - 快速退出後取消（REV-UF3 P2-2）：CLI 開背景程序後馬上結束，在 2 秒等待裡取消，背景程序要結束，重複 20 次；失效對照 `lateGroupLookup` 時背景程序還活著（上一版是 `run()` 之後才查，CLI 結束得比查詢早時才出錯，時序不穩；開關把查詢固定排在回收之後，`getpgid` 一定是 `ESRCH`，讓這個時序每次都重現）。
+  - UTF-8：stdout、stderr 都是很長的中文行（一行幾十 KB，讀取段落一定會切在字中間），`onLine` 的每一行、stderr 都跟原文一樣。
 - **app 內：** DEBUG 版用 `-debugToolDirectory` 指到假的 claude，`llmprovider claude`，示範會議 `resummarize`：
   - (a) 假的 claude 馬上失敗、`sleep 40 &` 佔著管線：工作在 6 秒內變成 failed、錯誤是假 claude 的 stderr；
   - (b) 假的 claude 照 `--json-schema` 產生最小的合法 JSON，前面加幾 MB 的輸出、stderr 也寫一 MB，再留一個佔著管線的背景程序：工作 done；
@@ -2351,4 +2361,4 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
 | DF24 | 匯入的防護（F17）由 fork 依 UPFIX 的問題描述自己寫：A1 錄音先複製到獨占的暫存檔，改名之前從開著的描述子取 dev／inode 當證明並開著到匯入結束，`renamex_np(RENAME_EXCL)` 不覆寫地裝到目的檔；清理只動有這次安裝證明、身分對得上的檔（先原子地移開再比對，`unlink` 不遞迴，移不回去留在 hold 並寫 log）；證明用上游解開資料夾的刪除當作匯入結束、成功失敗都放掉（REV2-A12、REV3-A12）；A2 外面來的時間用 `TimeFormat.stamp` 同樣的夾法（非有限、負的當 0，上限 1e9，溢位飽和到上限），字幕時間碼 inf／NaN／負的整句略過，封包時間夾住，匯出字幕再夾一次，會議紀錄的文字時間飽和累加；倒退、零長度的 cue 照收（§F17） | 照上游 5.5.1 以後的修法（AGPL）：授權不合，不看也不抄。A1 改 `Meeting.audioURL`（空的 `audioFile` 回不存在的路徑）：一行修掉一整類，但所有用到 `audioURL` 的地方行為都變，風險比 1 行大。A1 用失敗的錯誤碼推斷所有權（516 不刪、其他刪）：來源不可讀（513）、消失（260）時目的檔本來就在也會被刪（REV2-A12）。A1 改名之後再從目的路徑 `lstat` 取身分：改名和讀身分之間目的路徑被換檔，證明會記到替代檔、清理時刪掉它（REV3-A12）。在上游成功的路徑加接點放掉證明：會到 100，改用解開資料夾的刪除。`insertMeeting` 避開已存在的檔名：改檔名規則，也證明不了安裝後沒被換掉。A2 只在匯入時夾、不夾匯出：資料庫裡已經有的怪時間（舊資料、轉錄引擎、伺服器）照樣讓匯出字幕當掉。字幕的 inf 當成 0 收下：那一句的時間是錯的、會排到最前面，不如略過 |
 | DF25 | 多聲道麥克風（F18）在 `StreamConverter.convert` 前由 fork 自己降聲道：3 聲道以上把有聲音的聲道平均成單聲道，1、2 聲道原樣（同一個 buffer）；接點從第四次整併騰出（`forkAddSpeaker` 改成 fork 的 5.5.0 複本），維持 99（B1，2026-12-09） | 照上游 5.5.2 改寫成 Core Audio IO proc（AGPL）：授權不合、改動大。用 AVAudioConverter 的 `channelMap` 只取第 0 聲道：語音處理的第 0 聲道不一定有聲音。全部聲道平均：多出來的空聲道讓音量掉成 1/N。只取最大聲的一個：聲道間切換時會跳動。用第 100 個接點：使用者不要 |
 | DF26 | F18 的降聲道遇到有聲音的聲道互相抵消時（混音能量 ÷（有聲聲道平均能量 ÷ 有聲聲道數）< 0.4，回到平均要 > 0.6；REV2-B1 改成依聲道數校正，互不相關時約 1），改用一條穩定的有聲聲道（還夠大聲就不換，否則換最大聲的），模式或聲道換了時前 256 個樣本淡入；格式改變或回到 1、2 聲道時重新判斷；狀態用 associated object 掛在 `StreamConverter` 上（REV-B1、REV2-B1，2026-12-09） | 一律取最大聲的一條：兩個人各一個聲道時會丟掉另一個人。依相位翻轉後再平均：要估相位、對語音不穩定。在 `StreamConverter` 加屬性存狀態：多一個接點，會到 100。能量比不乘聲道數：N 條互不相關時是 1/N，多條不同的聲音被當成抵消（REV2-B1）。用 `NSMapTable` weak key 存狀態：key 清空後 value 可能留到表重新調整大小 |
-| DF27 | 外部程式（F19）由 fork 自己讀管線：非阻塞的 `DispatchSourceRead`、狀態都在一個序列 queue；CLI 結束後最多再等 2 秒，停之前讀完管線裡剩下的；取消、逾時時對 CLI 的程序群組 SIGTERM、3 秒後 SIGKILL；正常結束時不結束它留下的背景程序；接點從第五次整併騰出（ReleaseNotes 兩行併成 `Brand.releaseParagraph` 一行），維持 99（UF3，2026-12-09） | 照上游 5.5.3 的修法（AGPL）：授權不合。CLI 結束就馬上關掉管線：還在緩衝區裡沒讀的會被截掉。用 `availableData` 的阻塞讀取加逾時：逾時後讀取的執行緒還卡在 `read`，從別的執行緒關描述子會跟它搶、描述子號碼還可能被重用。固定等更久（10 秒）：沒有背景程序時本來就不等，有的時候只是讓失敗更慢。正常結束也結束整個群組：可能誤殺 CLI 刻意留下的程序（那是 CLI 的事）。改用 `posix_spawn` 自己設程序群組：`Process` 本來就讓子程序當群組組長（實測），不必重寫啟動。用第 100 個接點：使用者不要 |
+| DF27 | 外部程式（F19）由 fork 自己讀管線：非阻塞的 `DispatchSourceRead`、狀態都在一個序列 queue；CLI 結束後最多再等 2 秒，停之前只讀那一刻管線裡積著的位元組（`FIONREAD`，有上限）；用 `posix_spawn`＋`POSIX_SPAWN_SETPGROUP` 啟動，群組在啟動時確定，送完訊號才回收（REV-UF3）；取消、逾時時對 CLI 的程序群組 SIGTERM、3 秒後 SIGKILL；正常結束時不結束它留下的背景程序；接點從第五次整併騰出（ReleaseNotes 兩行併成 `Brand.releaseParagraph` 一行），維持 99（UF3，2026-12-09） | 照上游 5.5.3 的修法（AGPL）：授權不合。CLI 結束就馬上關掉管線：還在緩衝區裡沒讀的會被截掉。用 `availableData` 的阻塞讀取加逾時：逾時後讀取的執行緒還卡在 `read`，從別的執行緒關描述子會跟它搶、描述子號碼還可能被重用。固定等更久（10 秒）：沒有背景程序時本來就不等，有的時候只是讓失敗更慢。正常結束也結束整個群組：可能誤殺 CLI 刻意留下的程序（那是 CLI 的事）。沿用 `Process`、`run()` 之後才 `getpgid` 確認群組（上一版）：CLI 馬上結束時 `getpgid` 回 `ESRCH`，背景程序送不到（REV-UF3 P2-2）；沿用 `Process` 但直接假設群組編號等於 pid：是猜的，Foundation 沒有保證，而且 Foundation 自己回收後編號可能被重複使用。最後排空讀到 `EAGAIN`（上一版）：背景程序一直寫時停不下來（REV-UF3 P2-1）；截止就直接關、不讀：會截掉 CLI 寫的尾端。代價：啟動要自己處理描述子、訊號、環境變數，啟動失敗的錯誤類型跟上游不同。用第 100 個接點：使用者不要 |
