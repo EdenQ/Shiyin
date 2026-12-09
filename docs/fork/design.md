@@ -2201,7 +2201,7 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
 - **取消**：`ForkSubprocess.run` 包在 `withTaskCancellationHandler` 裡；JobRunner、提問的取消本來就會 `task.cancel()`。取消時：
   - CLI 還在跑：送 SIGTERM 給 CLI 的程序群組（`killpg`），3 秒後再送一次 SIGKILL（`killGrace`，跟上游的 `terminate()` 同樣的 3 秒）。CLI 結束後不等 2 秒，讀完管線裡剩下的就回報。
   - CLI 已經結束、只剩背景程序佔著管線：同樣送給程序群組，並且馬上做有上限的最後排空、回報。
-  - 還沒啟動就取消：啟動後馬上送。
+  - 還沒啟動就取消：`posix_spawn` 一回來、記下 pid 之後，在開始監看程序結束（第一次查結束狀態、可能馬上回收）**之前**就送（REV2-UF3 P2：上一版在監看之後才送，CLI 馬上結束時可能先被回收，之後的群組訊號被「已回收」擋掉，背景程序活下來）。另外回報前再檢查一次：有取消、逾時卻還沒送過訊號的，先送再決定回收時間。訊號只送一輪（SIGTERM、3 秒後 SIGKILL）。
   - 回報的結果跟上游取消時一樣（CLI 被訊號結束的 `SubprocessResult`），後面照舊：工作已經是「已取消」，JobRunner 不顯示失敗。
 - **逾時**：跟上游一樣到時間 CLI 還在跑才算逾時，改成送給整個程序群組（SIGTERM、3 秒後 SIGKILL），丟 `SubprocessError.timeout`。
 - **程序群組**（REV-UF3 P2-2）：上一版用 `Process` 啟動、`run()` 之後才 `getpgid(pid) == pid` 確認群組；CLI 啟動後馬上結束時，查詢時它已經是殭屍或被 Foundation 回收，`getpgid` 回 `ESRCH`（實測：子程序結束、還沒回收時 `getpgid` 就是 `ESRCH`），群組裡的背景程序就送不到。改成：
@@ -2213,8 +2213,9 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
   - CLI 的一般背景程序（shell 的 `&`、Node 的 `spawn` 沒有 `detached`）留在這個群組裡，會一起結束；自己 `setsid`／`setpgid` 出去的不在裡面（requirements F19.3 的限制）。
 - **stdin**：照上游，在另一個執行緒寫完就關，寫入端設 `F_SETNOSIGPIPE`。背景程序拿著 stdin 卻不讀、輸入又超過管線緩衝時，那個寫入的執行緒會卡著（上游也一樣），但不會擋住回報；取消時群組被結束後就會返回。
 - **`Subprocess.terminate()`**（上游）：fork 的實作不啟動 `Process`，`terminate()` 看 `isRunning` 是 false、不做事；JobRunner、提問的取消都是 `terminate()` 加 `task.cancel()`，由 fork 的取消處理（`withTaskCancellationHandler`）送給整個群組。`Subprocess` 只在這兩處被取消，沒有只呼叫 `terminate()` 的地方。
+- **啟動設定的錯誤**（REV2-UF3 P3）：`posix_spawn_file_actions_*`、`posix_spawnattr_*` 的回傳碼、`strdup` 失敗都檢查，失敗時關掉已開的描述子、丟 POSIX 錯誤，不啟動；`FIONREAD` 遇到 `EINTR` 重試，其他錯誤記 log、當成 0。
 - **完成時釋放**（REV-UF3 P3）：回報時取消逾時的計時（`DispatchWorkItem`）、程序結束的 `DispatchSource`；不再有 `terminationHandler` 的強參照鏈。啟動失敗時三條管線的兩端（含 stdin）都關掉。讀取端設 `O_NONBLOCK`、`FD_CLOEXEC` 失敗時不啟動，丟錯誤（不會降成阻塞讀取）。
-- DEBUG：`masubprocess off|on`：off 時 `ForkSubprocess.enabled` 是 false，`run` 走上游原本的寫法（失效對照，回到修正前）。離線測試另有兩個失效對照開關：`unboundedDrain`（最後排空讀到 `EAGAIN`，上一版的寫法）、`lateGroupLookup`（結束時馬上回收、送訊號時才用 `getpgid` 查群組，上一版的時序）。
+- DEBUG：`masubprocess off|on`：off 時 `ForkSubprocess.enabled` 是 false，`run` 走上游原本的寫法（失效對照，回到修正前）。離線測試另有兩個失效對照開關：`unboundedDrain`（最後排空讀到 `EAGAIN`，上一版的寫法）、`lateGroupLookup`（結束時馬上回收、送訊號時才用 `getpgid` 查群組，上一版的時序）、`lateCancelOnLaunch`（啟動前的取消排在監看之後處理，FIX-UF3 的順序）；壓力開關 `exitBeforeWatch`（啟動後先等 CLI 結束才開始監看，讓「CLI 比監看早結束」的時序每次都發生）。
 
 ### F19.3 驗證（check.sh 第 21 項，`scripts/fork/f19-subprocess-check.py`）
 
@@ -2229,6 +2230,7 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
   - TSan：同一個小程序用 `-sanitize=thread` 再編一次，跑 (a)、(b)、(c)，不能有 data race 的報告。
   - 持續寫入（REV-UF3 P2-1）：背景程序每 10 ms 在 stdout、stderr 各寫一行，CLI 寫完尾端後 exit 1：2 秒＋誤差內回報，CLI 的 stdout 尾行、stderr 尾端都在；背景程序用最快速度寫（`yes` 的 1 KB 行），`onLine` 每行花一點時間讓讀的一方追不上（管線一直有資料、讀不到 `EAGAIN`）：照樣 2 秒＋誤差內回報；失效對照 `unboundedDrain` 時這個案例超過期限（測試在 6 秒時結束寫的程序，才讓上一版的寫法停下來）。
   - 快速退出後取消（REV-UF3 P2-2）：CLI 開背景程序後馬上結束，在 2 秒等待裡取消，背景程序要結束，重複 20 次；失效對照 `lateGroupLookup` 時背景程序還活著（上一版是 `run()` 之後才查，CLI 結束得比查詢早時才出錯，時序不穩；開關把查詢固定排在回收之後，`getpgid` 一定是 `ESRCH`，讓這個時序每次都重現）。
+  - 啟動前取消＋CLI 馬上結束（REV2-UF3 P2）：Task 先取消再 `run`，CLI 開背景程序後馬上 exit，重複 20 次，一般時序和 `exitBeforeWatch` 各一輪：背景程序每次都結束、回報是取消前的結束狀態；失效對照 `lateCancelOnLaunch`＋`exitBeforeWatch` 時背景程序活下來。
   - 延後回收：CLI 在跑時取消、不理 SIGTERM 時取消，送完 SIGKILL 後（4 秒）CLI 的殭屍已經回收（判斷 CLI 還在不在時，殭屍不算在跑）。
   - UTF-8：stdout、stderr 都是很長的中文行（一行幾十 KB，讀取段落一定會切在字中間），`onLine` 的每一行、stderr 都跟原文一樣。
 - **app 內：** DEBUG 版用 `-debugToolDirectory` 指到假的 claude，`llmprovider claude`，示範會議 `resummarize`：
