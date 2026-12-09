@@ -45,6 +45,7 @@ final class Subprocess: @unchecked Sendable {
 
     func run(input: Data? = nil, timeout: TimeInterval? = nil,
              onLine: (@Sendable (String) -> Void)? = nil) async throws -> SubprocessResult {
+        if ForkSubprocess.enabled { return try await ForkSubprocess.run(self, input: input, timeout: timeout, onLine: onLine) }   // MA-FORK(F19)：CLI 結束後最多再等管線 2 秒、取消時結束整個程序群組（fork design §F19）
         self.onLine = onLine
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe

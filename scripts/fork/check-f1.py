@@ -4,7 +4,7 @@
   - repo 的 Resources/AppIcon.icns 的 sha256 等於 manifest F1.iconSha256（合併上游時圖示衝突一律保留 fork 的）
   - repo 的 Info.plist 的 ShiyinIssuesURL 等於 manifest F1.infoPlistKeys
   - 「關於 MA」、更新說明選段落的接點還在（ShiyinApp 的 ForkAppMenuCommands〔MA-FORK(F0)，裡面放 BrandAboutCommand，fork design §F10.6〕、
-    ReleaseNotes 的 Brand.names〔MA-FORK(F7)〕）
+    ReleaseNotes 的 Brand.releaseParagraph〔MA-FORK(F7)〕）
   - --app：建好的 app 的 icns、ShiyinIssuesURL 也一樣，Info.plist 有 MABrand
   - --update-url：CI 的 vars.SHIYIN_UPDATE_URL（gh variable get）要指到 fork；gh 讀不到就印 SKIP
 用法：python3 scripts/fork/check-f1.py [--app <App.app>]… [--update-url]
@@ -53,8 +53,8 @@ for path, pattern in hooks.items():
     text = (ROOT / path).read_text() if (ROOT / path).exists() else ''
     check(re.search(pattern, text, re.M) is not None, f'{path} 有「關於 MA」的接點（/{pattern}/）')
 notes = next(ROOT.glob('Sources/Shiyin/*/ReleaseNotes.swift'), None)
-count = len(re.findall(r'Brand\.names\(.*// .*MA-FORK\(F7\)', notes.read_text())) if notes else 0
-check(count == 2, f'ReleaseNotes 選中文、英文段落的 2 個 MA-FORK(F7) 接點（{count}）')
+count = len(re.findall(r'let picked = Brand\.releaseParagraph\(paragraphs, english: english\)\s*// .*MA-FORK\(F7\)', notes.read_text())) if notes else 0
+check(count == 1, f'ReleaseNotes 選中文、英文段落的 MA-FORK(F7) 接點（Brand.releaseParagraph，§F0.7 第五次整併；{count}）')
 
 for app in args.app:
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())

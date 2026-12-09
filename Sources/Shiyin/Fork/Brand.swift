@@ -57,6 +57,15 @@ enum Brand {
     /// 上游 5.0 的提醒事項（R101）找已存在的列表時用：新名稱「會議助手」、舊名稱「拾音」「Shiyin」都認得，
     /// 使用者在舊版建立的列表沿用、不重複建立。新建的列表用 `name(Reminders.listTitle)`（fork design §F7.3）
     static func isListTitle(_ title: String) -> Bool { names("拾音", "Shiyin").contains(title) }   // l10n-skip
+
+    /// 更新說明選介面語言那一段（上游 `ReleaseNotes.brief`，R10.6）：英文取第一段開頭是英文名稱（不分大小寫）的，沒有就取最後一段；
+    /// 中文取開頭是中文名稱的，沒有就取第一段。fork 名稱（會議助手、Meeting Assistant）和上游名稱都認得。
+    /// 內容是原本 ReleaseNotes 那兩行接點的運算式，一字不改搬過來（fork design §F0.7 第五次整併）；`paragraphs` 不是空的（呼叫前已檢查）
+    static func releaseParagraph(_ paragraphs: [[String]], english: Bool) -> [String] {
+        english
+            ? paragraphs.first { p in Brand.names("Shiyin").contains { p[0].lowercased().hasPrefix($0.lowercased()) } } ?? paragraphs[paragraphs.count - 1]
+            : paragraphs.first { p in Brand.names("拾音").contains { p[0].hasPrefix($0) } } ?? paragraphs[0]   // l10n-skip
+    }
 }
 
 /// 「關於 MA」：系統預設的關於面板顯示 CFBundleName（MA），fork 要顯示完整名稱（fork design §F7.3）
