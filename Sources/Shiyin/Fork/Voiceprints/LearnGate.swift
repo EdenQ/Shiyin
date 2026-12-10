@@ -83,6 +83,13 @@ enum ForkVoiceLearn {
         try learn(app, meetingId, idx: idx, name: name, source: source, reason: taken.reason, warned: taken.warned)
     }
 
+    /// 上游 `AppModel.mergeSpeaker` 的「用合併後的聲紋重新學」（`// MA-FORK(F16)`，第六次整併：上游的 `if`、`learnVoiceprint`、`}`
+    /// 換成這一個呼叫）：全域聲紋開著、名字是使用者取的（manual、suggestion）或標記帶入的（tag，F2.9）才學，自動帶入的不學（design §21.4）
+    static func learnAfterMerge(_ app: AppDatabase, _ meetingId: Int64, into: Int, name: String, source: String?) throws {
+        guard AppSettings.voiceprints, source == "manual" || source == "suggestion" || source == "tag" else { return }
+        try learn(app, meetingId, idx: into, name: name, source: source ?? "manual", reason: .merge)
+    }
+
     // MARK: 學（§F16.2）
 
     /// 唯一的生產入口：一筆寫入交易。回傳有沒有新增樣本（實際插入的 id）

@@ -12672,6 +12672,23 @@
         }
       }
     },
+    "已排在目前的修正之後，完成後接著處理": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已排在目前的修正之后，完成后接着处理"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued after the current revision; it will be processed next"
+          }
+        }
+      }
+    },
     "已收起": {
       "extractionState": "manual",
       "localizations": {

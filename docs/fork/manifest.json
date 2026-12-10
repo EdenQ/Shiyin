@@ -258,12 +258,7 @@
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
-          "line": 595,
-          "hook": "ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job)"
-        },
-        {
-          "file": "Sources/Shiyin/Services/JobRunner.swift",
-          "line": 627,
+          "line": 626,
           "hook": "let named = ForkVoiceRebuild.inheritCandidates(old)"
         },
         {
@@ -298,12 +293,7 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1516,
-          "hook": "if AppSettings.voiceprints, source == \"manual\" || source == \"suggestion\" || source == \"tag\" {"
-        },
-        {
-          "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2314,
+          "line": 2313,
           "hook": "screens: try db.screens(meetingId), folderName: folderName(meeting.folderId)).forkWithSpeakerTags(db: db, meetingId: meetingId)"
         },
         {
@@ -1011,7 +1001,7 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1871,
+          "line": 1870,
           "hook": "if ForkVoiceGuard.holds(self, meetingId: id, idx: idx, name: name, source: source, learnVoice: learnVoice) { return }"
         },
         {
@@ -1107,7 +1097,7 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 2663,
+          "line": 2662,
           "hook": "guard !ForkCloud.hidden else { return }"
         },
         {
@@ -1181,8 +1171,8 @@
         },
         {
           "file": "Sources/Shiyin/Services/JobRunner.swift",
-          "line": 598,
-          "hook": "try ForkVoiceRebuild.relearnInherited(db, job.meetingId, inherited: inherited)"
+          "line": 597,
+          "hook": "try ForkVoiceRebuild.afterRediarize(db, job.meetingId, job: job, inherited: inherited)"
         },
         {
           "file": "Sources/Shiyin/Store/AppDatabase.swift",
@@ -1196,17 +1186,17 @@
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1517,
-          "hook": "try ForkVoiceLearn.learn(db, id, idx: into, name: intoName, source: source ?? \"manual\", reason: .merge)"
+          "line": 1516,
+          "hook": "try ForkVoiceLearn.learnAfterMerge(db, id, into: into, name: intoName, source: source)"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1882,
+          "line": 1881,
           "hook": "try ForkVoiceLearn.renamed(db, id, idx: idx, name: name, source: source)"
         },
         {
           "file": "Sources/Shiyin/Store/AppModel.swift",
-          "line": 1933,
+          "line": 1932,
           "hook": "ForkVoiceLearn.asReviewAnswer(self, idx) { renameSpeaker(idx, to: name, learnVoice: true) }"
         },
         {
@@ -1457,6 +1447,49 @@
       "checks": [
         "python3 scripts/fork/f20-quiet-recording-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
         "scripts/fork/check.sh --only 7,12,22"
+      ]
+    },
+    "F21": {
+      "title": "待確認可以連續回答（前一批還在依回答修正時，後來的排成下一個修正，依序處理；確認、略過做完再拿掉一次）",
+      "requirements": "docs/fork/requirements.md F21",
+      "design": "docs/fork/design.md §F21、DF29、§F0.7 第六次整併",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Review/ForkReviewQueue.swift",
+        "Sources/Shiyin/Fork/Review/ReviewQueueDebug.swift",
+        "scripts/fork/f21-review-queue-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Store/AppModel.swift"
+      ],
+      "symbols": [
+        "ForkReviewQueue",
+        "ForkReviewQueue.submit",
+        "ForkReviewQueue.asked",
+        "ForkReviewQueue.install",
+        "ForkReviewQueue.recoverCrashed"
+      ],
+      "keywords": [],
+      "settingsKeys": [],
+      "debugCommands": [
+        "mareviewqueue"
+      ],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Store/AppModel.swift",
+          "line": 147,
+          "hook": "let asked = ForkReviewQueue.asked(meeting.id, payload)"
+        },
+        {
+          "file": "Sources/Shiyin/Store/AppModel.swift",
+          "line": 1714,
+          "hook": "if let queued = ForkReviewQueue.submit(self, answers: answers, dismissed: dismissed) { return queued }"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f21-review-queue-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
+        "scripts/fork/check.sh --only 5,12,17,23"
       ]
     }
   },

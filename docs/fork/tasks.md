@@ -38,8 +38,9 @@
   - `Subprocess.run` 等 stdout、stderr 都讀到底才回報；claude、codex 開的背景程序佔著管線時，失敗也要等到它結束（UPFIX 用假的 claude 重現：等 40 秒）；`run` 也沒有處理取消。
   - 做法：CLI 結束後最多再等管線 2 秒；取消、逾時時結束 CLI 的整個程序群組。
   - 驗證：check.sh #21（假的 claude，`-debugToolDirectory`）；剩複審、合併。
-- [ ] **UF4 待確認連續回答被擋**（上游 #41）：前一批還在依回答修正時送下一題，跳「還在處理中」，回答沒送出（`AppModel` 的 `readyForAction`）。
-  - 做法：排成下一個修正工作。
+- [~] **UF4 待確認連續回答被擋**（上游 #41；requirements F21、design §F21；進行中，分支 `fix/uf4-review-queue`）：前一批還在依回答修正時送下一題，跳「還在處理中」，回答沒送出（`AppModel` 的 `readyForAction`）。
+  - 做法：排成下一個修正工作；接點從第六次整併騰出，維持 99。
+  - 驗證：check.sh #23（假整理工具加延遲）、#5、#17；剩複審、合併、使用者用真的整理工具連續回答幾題看看。
 - [~] **UF5（5.5.3 第三項）錄音中 app 自己出聲被錄進會議**（上游 #47；requirements F20、design §F20；進行中，分支 `fix/uf5-quiet-recording`）：
   - 標記重點、截圖、暫停麥克風的提示音（`NSSound`）；
   - 錄音中別場轉錄完成等通知的聲音（`Notifier` 的 `.default`）。

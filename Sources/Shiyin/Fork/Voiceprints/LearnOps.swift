@@ -55,7 +55,15 @@ extension ForkVoiceLearn {
 }
 
 extension ForkVoiceRebuild {
-    /// JobRunner 重新辨識沿用名字的重學（`// MA-FORK(F16)`，取代上游 598–602）：旗標以重建交易寫好的為唯一依據，沒有第二次同名裁決
+    /// JobRunner 重新辨識寫回說話者之後（`// MA-FORK(F16)`，第六次整併：原本 F2、F16 兩行接點）：照原本的順序，
+    /// 先照新的說話者重新對標記、學標記的聲音（F2.10、§F16.3），再照繼承的名字重新學
+    static func afterRediarize(_ app: AppDatabase, _ meetingId: Int64, job: Job,
+                               inherited: [Int: (name: String, source: String, personId: Int64?)]) throws {
+        ForkSpeakerTags.afterTranscription(app, meetingId, job: job)
+        try relearnInherited(app, meetingId, inherited: inherited)
+    }
+
+    /// 重新辨識沿用名字的重學（`afterRediarize` 呼叫，取代上游 598–602）：旗標以重建交易寫好的為唯一依據，沒有第二次同名裁決
     static func relearnInherited(_ app: AppDatabase, _ meetingId: Int64,
                                  inherited: [Int: (name: String, source: String, personId: Int64?)]) throws {
         for (idx, item) in inherited.sorted(by: { $0.key < $1.key }) where item.source != "voiceprint" {
