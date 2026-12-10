@@ -118,12 +118,11 @@ final class MicrophoneSource: MicrophoneInput {
     private var observer: NSObjectProtocol?
     /// 開始時真的在收音的那支麥克風和它的取樣率（design §50.5）
     private var startedInput: (id: AudioDeviceID, rate: Double)?
-    private let uidState: LockedValue<String>, currentState = LockedValue<AudioDevices.Device?>(nil)   // MA-FORK(DF5)：主執行緒寫、背景讀
-    var deviceUID: String { get { uidState.value } set { uidState.value = newValue } }   // MA-FORK(DF5)
-    private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }   // MA-FORK(DF5)
+    @ForkLocked var deviceUID: String   // MA-FORK(DF5)：主執行緒寫、背景讀（LockedValue 的屬性包裝，§F0.7 第七次整併）
+    @ForkLocked private(set) var current: AudioDevices.Device? = nil   // MA-FORK(DF5)
 
     init(deviceUID: String) {
-        uidState = LockedValue(deviceUID)   // MA-FORK(DF5)
+        self.deviceUID = deviceUID
     }
 
     /// 每次開始都用新的 engine：重新開始時重讀輸入格式；指定的裝置不在了，新的 engine 就跟著系統預設（design §20.2）。
@@ -344,9 +343,8 @@ final class FileSource: MicrophoneInput {
     var onSamples: (([Float]) -> Void)?
     var onInterruption: ((_ counted: Bool) -> Void)?
     /// 模擬錄音的麥克風（design §38.7）：照 `MicrophoneMonitor` 的清單（含 `fakemic` 的假裝置）決定是哪一支
-    private let uidState = LockedValue(""), currentState = LockedValue<AudioDevices.Device?>(nil)   // MA-FORK(DF5)
-    var deviceUID: String { get { uidState.value } set { uidState.value = newValue } }   // MA-FORK(DF5)
-    private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }   // MA-FORK(DF5)
+    @ForkLocked var deviceUID = ""   // MA-FORK(DF5)
+    @ForkLocked private(set) var current: AudioDevices.Device? = nil   // MA-FORK(DF5)
     /// 模擬「麥克風＋電腦聲音」時，同一段音訊在同一個迴圈裡也送給第二個聲道。
     /// 兩個聲道各開一個 FileSource 的話，高倍速時兩邊的速度會不一樣，造成真實裝置不會有的「晚到」
     var mirror: MirroredSource?

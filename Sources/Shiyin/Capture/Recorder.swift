@@ -930,7 +930,7 @@ final class Recorder {
         #endif
         let now = Date()
         for channel in sources.keys.sorted() {
-            if writer.secondsSinceSamples(channel) > 3 {
+            if ForkTapIdle.stalled(writer, channel, system: source == "both" ? channel == 1 : source == "system", since: restartedAt[channel]) {   // MA-FORK(F22)：電腦聲音還沒收過資料＝沒在播放，不算中斷（fork design §F22）
                 if reconnecting[channel] == nil {
                     log.info("audio source \(channel) stalled")
                     reconnecting[channel] = .distantPast
