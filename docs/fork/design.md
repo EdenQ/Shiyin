@@ -59,7 +59,7 @@ scripts/fork/check.sh --clean-cache   # 結束時連建置快取、基準版也�
 
 exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒開始（使用者正在錄音、有別的 DEBUG 版在跑、拿不到開始時的設定快照、參數錯，含 `--only` 有不認得的項目或一項都沒選到）。
 
-`--only` 只收 `1`～`21`、`I1`、`I2`、`L`、`T`、`W`、`S`（逗號分隔），有一個不認得就 exit 2。跟 `--quick` 合用時：`--only` 決定跑哪幾項，`--quick` 只讓 3、4 停在靜態的部分（不建 app）；`--only` 選到的非 Q 項目（1、2、5～10、14～16、S）照常建置、開 DEBUG 版，所以 `--quick --only 5` 還是會建 app。摘要是輸出資料夾的 `summary.md`，最後也印在終端機。每一項一列：狀態（PASS／FAIL／SKIP／需人工）、耗時、證據路徑（log、JSON、截圖），細項寫在下面。
+`--only` 只收 `1`～`22`、`I1`、`I2`、`L`、`T`、`W`、`S`（逗號分隔），有一個不認得就 exit 2。跟 `--quick` 合用時：`--only` 決定跑哪幾項，`--quick` 只讓 3、4 停在靜態的部分（不建 app）；`--only` 選到的非 Q 項目（1、2、5～10、14～16、S）照常建置、開 DEBUG 版，所以 `--quick --only 5` 還是會建 app。摘要是輸出資料夾的 `summary.md`，最後也印在終端機。每一項一列：狀態（PASS／FAIL／SKIP／需人工）、耗時、證據路徑（log、JSON、截圖），細項寫在下面。
 
 **項目**（編號照 PLAN §8.1；`--quick` 只跑標 Q 的）
 
@@ -81,6 +81,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 19 | F17 匯入的防護 | `scripts/fork/f17-import-guard-check.py --control`（§F17.4）：在暫存資料庫加觸發器讓封包匯入失敗、匯入怪時間的 srt 和封包、匯出 srt，最後用 `maimport guard off` 做失效對照（6 條一定 FAIL）。對照會刪掉暫存 home 的 `audio/`，所以另外開一次 DEBUG 版（新的暫存 `SHIYIN_HOME`），排在最後 |
 | 20 | F18 多聲道麥克風 | `scripts/fork/f18-mic-downmix-check.py`（§F18.3）：離線用真的 `StreamConverter` 原始碼和 fork 的降聲道編成小程式，1、2、3、4、6 聲道（有／沒有 layout、interleaved／non-interleaved、Float32／Int16）的輸出振幅，1、2 聲道跟修改前逐位元組相同；app 內用 DEBUG `maaudio downmix` 把多聲道音檔餵進真的 `StreamConverter`；失效對照（`maaudio downmix off`）3 聲道回到全 0。不開麥克風，在第一次開的 DEBUG 版裡跑 |
 | 21 | F19 外部程式不再等背景程序 | `scripts/fork/f19-subprocess-check.py --control`（§F19.3）：離線用真的 `Subprocess.swift` 和 fork 的實作編成小程式，馬上失敗卻有背景程序佔著管線、大量輸出、取消、逾時，失效對照（上游的寫法）；app 內另外開一次 DEBUG 版（`-debugToolDirectory` 指到假的 claude），示範會議重新整理：失敗、成功、取消，`masubprocess off` 做失效對照 |
+| 22 | F20 錄音中不出聲 | `scripts/fork/f20-quiet-recording-check.py --control`（§F20.3）：另外開一次 DEBUG 版（`-maDebugDrySounds YES` 從啟動就不真的出聲、`-debugQuietPrompts YES`），`record-sim` 錄音中按 ⌃⌥⌘B、⌃⌥⌘M、截圖的音效、通知（含真的別場轉錄完成）都沒有聲音，不在錄音時照舊有聲音；假通知中心卡住查權限、授權詢問時切換錄音，交出時照當下狀態；切回真實時進行中的工作不會碰真的系統；`maquiet off`、`maquiet early on`、`maquiet guard off` 做失效對照 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
 | 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh` |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
@@ -2241,6 +2242,73 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
 - **整併（§F0.7 第五次）的回歸：** #4（Q）的 `brand-hooks-test`、`check-f1.py`；#3。
 - 其他：#12（defaults 前後相同）。
 
+## F20. 錄音中 app 不出聲（F20，DF28）
+
+requirements F20。上游 5.7.0、5.7.1（AGPL）也修了這個問題；fork 不看、不抄，依 UPFIX 的問題描述自己寫。程式在 `Fork/Quiet/`。
+
+### F20.1 出聲的地方（5.5.0 的程式）
+
+| 聲音 | 上游的位置 | 什麼時候 |
+|---|---|---|
+| Tink | `AppModel.bookmarkFromHotKey`（⌃⌥⌘B） | 只在錄音中（`guard recorder.isRecording`） |
+| Pop | `AppModel.micFromHotKey`（⌃⌥⌘M 暫停／繼續麥克風） | 只在錄音中 |
+| 錯誤提示音（`NSSound.beep()`，就是 `NSBeep`） | `AppModel.micFromHotKey`，只有一個音源時 | 只在錄音中 |
+| Pop | `AppModel.screenCaptured`（`Store/Screens.swift`，截圖） | 錄音中截圖 |
+| 通知的預設聲音 | `Notifier` 的 10 種通知，都經過 `private func post(_:)` | 任何時候 |
+
+### F20.2 做法（不新增接點）
+
+- **通知：** `Notifier.post` 開頭既有的一行接點（`if ForkDebugPrompts.quiet { return }   // MA-FORK(F0)`）改成 `guard let content = ForkQuietRecording.notification(content) else { return }   // MA-FORK(F20)`，行數不變。
+  - **判斷時間是交給系統的那一刻（requirements F20.2，FIX-UF5）。** `post` 先在 `Task` 裡等 `notificationSettings()`，權限還沒決定時再等 `requestAuthorization`（等使用者回答）、重讀一次設定，最後才 `center.add`。等的時間可能跨過錄音的開始或停止，所以不在 `post` 開頭判斷。
+  - **怎麼在交出時判斷、又不加接點：** `ForkQuietRecording.install` 把 `UNUserNotificationCenter` 的 `addNotificationRequest:withCompletionHandler:`（Swift 的 `add(_:)`，async 版本也是同一個 Objective-C 方法）換成 fork 的版本（method swizzling，只換一次）。fork 的版本在主執行緒上讀當下的錄音狀態（不在主執行緒時先切到主執行緒再判斷、再交出）：錄音中、內容有聲音時，用 `mutableCopy()` 只設 `sound = nil`，以同一個 identifier、trigger 建新的 request 交給原本的 `add`；其他情形原樣交出。標題、內文、類別（按鈕）、userInfo 都隨複本保留。
+  - 作用範圍：本程序所有經過 `add` 的通知。app 裡呼叫 `add` 的只有 `Notifier.post`（10 種通知都經過它），引導頁只查權限、不發通知。
+  - `notification(_:)`（接點）：只處理 DEBUG 的 `-debugQuietPrompts`：開著時記下「如果現在交出」的判斷（DEBUG 紀錄）後回 nil，**在查權限、發送之前就攔下**，行為跟原本一樣；正式版原樣回傳。
+- **錄音狀態從哪裡讀：** `ForkQuietRecording.install(model)` 記下的 model（弱參照）的 `recorder.isRecording`（含暫停麥克風）；不讀 `AppModel.shared`（`AppModel` 初始化中讀它會卡住）。model 不在了就當作不在錄音。
+- **提示音（Tink、Pop）：** 上游的三個呼叫點都是 `NSSound(named:)?.play()`。fork 在啟動工作（`ForkStartup.install` 裡的 `ForkQuietRecording.install`）把 `NSSound` 的 `play` 換成 fork 的版本（Objective-C method swizzling，只換一次）：
+  - 主執行緒上、錄音中：不播，回傳 false（跟播放失敗一樣，三個呼叫點都不看回傳值）。
+  - 其他情形：呼叫原本的 `play`。不在主執行緒上的呼叫（app 裡沒有）照原樣播，不跨執行緒讀錄音狀態。
+  - 作用範圍：換的是本程序 `NSSound` 的 instance selector，所以**本程序裡所有經過 `NSSound.play` 的聲音**（包括 AppKit、SwiftUI 內部若用 `NSSound` 播的）在主執行緒上、錄音中都不播；別的程序的聲音不受影響。只在主執行緒上判斷。產品程式碼裡呼叫 `play` 的只有上表的三處（`bookmarkFromHotKey` 的 Tink、`micFromHotKey` 的 Pop、`screenCaptured` 的 Pop）；之後有新的提示音也會自動在錄音中靜音。
+- **錯誤提示音（`NSBeep`）：** C 函式，換不掉。它只出現在 ⌃⌥⌘M 的處理裡，所以 `ForkQuietRecording.install` 在上游設好 `GlobalHotKey.shared.onMic` 之後（`ForkStartup.install` 排在它後面）包一層：錄音中、只有一個音源（`!recorder.canPauseMic`，上游會 `NSSound.beep()` 然後不做事）時直接不做事；其他情形呼叫上游的 `micFromHotKey()`（裡面的 Pop 由上面的 `play` 處理）。
+- **為什麼不改呼叫點：** 4 個呼叫點散在 `AppModel`、`Screens` 兩個上游檔，逐一改要 4 個接點，現在 99/100。用 `Notifier.post` 既有的接點加上啟動工作，就不用新增接點；上游 5.5.1 以後是 AGPL、fork 不跟，這幾個呼叫點不會再變。
+- **系統設定：** 使用者在系統設定把通知的聲音關掉時照系統；fork 只在錄音中拿掉聲音，不會讓本來沒聲音的通知出聲。
+- **DEBUG（驗證用，`Fork/Quiet/QuietDebug.swift`，指令 `maquiet`）：**
+  - 試跑模式（啟動參數 `-maDebugDrySounds YES`，或 `maquiet dry on`）：`play` 和錯誤提示音都只記下「要播」，**不真的出聲**；
+  - 紀錄：每次提示音、錯誤提示音、通知都記一筆（種類、名稱或標題、是否在錄音、有沒有聲音），`maquiet events <輸出.json>` 寫出、`maquiet clear` 清掉；
+  - `maquiet sound <名稱>`：從主執行緒呼叫 `NSSound(named:)?.play()`（截圖的 Pop 走同一個 `play`，截圖本身要螢幕錄製權限、這台電腦的測試環境沒有）；
+  - `maquiet notify <會議 id>`：呼叫真的 `Notifier.jobFinished`（轉錄完成），走 `post`；
+  - `maquiet off|on`：off 是失效對照，錄音中照舊出聲（試跑模式下只記下、不真的出聲）。
+  - **假通知中心**（`maquiet center fake <authorized|notDetermined>`、`maquiet center real`）：通知走完 `post` 的整條路（查權限、第一次授權、`add`），但都不碰系統：查權限照樣呼叫系統（不會跳出畫面）、權限狀態換成假的；`requestAuthorization` 不呼叫系統（不跳詢問），回答「允許」並把假的狀態改成 authorized；`add` 記下交出時的內容（有沒有聲音、當下是否在錄音）後直接回報成功，不交給系統。開著時 `-debugQuietPrompts` 不在接點攔下（反正不會發到畫面）。
+  - **卡住等待**（`maquiet center hold on|off`、`maquiet center release`）：假通知中心開著時，查權限、授權詢問的回覆先卡住，`release` 才放行（hold 還開著時下一段等待會再卡住），用來在等待中切換錄音狀態；`maquiet events` 的 `pending` 是卡住幾個。
+  - **切回真實（`maquiet center real`）不丟掉卡住的回呼（FIX2-UF5）：** 先清掉假狀態，再把卡住的回呼一律以「取消」完成：查權限的回呼交回系統查到的真實設定、授權詢問回答「不允許」，記成 `cancelled:<哪一段>`；async 的呼叫都會收尾，不會一直等。
+  - **`-debugQuietPrompts` 的出口防護（FIX2-UF5）：** 只要 `-debugQuietPrompts` 是 YES，DEBUG 版的兩個真實出口一律不碰系統：
+    - 授權詢問（交換過的 `requestAuthorization`）：假通知中心沒開時不呼叫系統，回答「不允許」，記成 `blocked:request`；
+    - 送出（`ma_quietAdd` 轉交原本的 `add` 之前）：假通知中心沒開時不交給系統，以錯誤完成 completion（`Notifier.post` 記一筆 notification failed），記成 `blocked:add`。
+    - 所以假通知中心關掉時還在等的工作（切回真實前已經開始的、剛被放行的、切回時以取消完成的）走到出口也會被攔下，不會在使用者畫面上跳出通知或授權詢問。接點的攔截（查權限前）照舊。
+  - **失效對照 `maquiet guard off|on`：** 拿掉上面的出口防護；為了安全，這時走到出口也**不真的呼叫系統**，只記成 `real:request`、`real:add`（表示「沒有防護時這裡會交給系統」）再以同樣方式完成。
+  - **失效對照 `maquiet early on|off`**：改回修正前的判斷時間（在 `post` 開頭判斷、交出時不再判斷）。
+
+### F20.3 驗證（check.sh 第 22 項，`scripts/fork/f20-quiet-recording-check.py`）
+
+另外開一次 DEBUG 版，加 `-maDebugDrySounds YES`（從啟動就不出聲）、`-debugQuietPrompts YES`（通知不發到畫面）：
+
+- 不在錄音時：`maquiet sound Tink`、`maquiet notify` → 都「有聲音」（照舊）。
+- 錄音中（`record-sim` 雙聲道）：`hotkey bookmark`（Tink）、`hotkey mic`（Pop，暫停）、暫停中的 `maquiet notify`、`maquiet sound Pop`（截圖的音效）、`hotkey mic`（Pop，繼續）、`maquiet notify` → 都「沒有聲音」，通知照樣有標題；選單列的星號、暫停狀態照舊（畫面回饋保留）。
+- 錄音中只有一個音源（`record-sim` 單聲道）：`hotkey mic` → 錯誤提示音「沒有聲音」、沒有暫停。
+- 真的別場轉錄完成：第一段錄音停止後馬上開始第二段，第一段的轉錄在第二段錄音中完成時，那則「轉錄完成」通知沒有聲音（轉錄太慢、沒在錄音中完成時記成略過，不算失敗）。
+- 停止錄音後：`maquiet sound Tink`、`maquiet notify` → 又「有聲音」。
+- 失效對照：`maquiet off` 時，錄音中的 Tink、Pop、通知、錯誤提示音都「有聲音」（試跑模式下只記下）。
+- **跨錄音邊界（FIX-UF5，假通知中心＋卡住等待）：**
+  - 不在錄音時 `maquiet notify`，卡在查權限時開始錄音，放行 → 交出時**沒有聲音**；
+  - 錄音中 `maquiet notify`，卡在查權限時停止錄音，放行 → 交出時**有聲音**；
+  - 第一次授權（`notDetermined`）：不在錄音時 `notify`，卡在查權限、開始錄音、再卡在授權詢問，放行 → 交出時沒有聲音，而且經過了授權詢問；
+  - 失效對照：`maquiet early on` 時前兩項反過來（有聲音、沒有聲音），測試要判成不符。
+  - 每一項結束、切回 `center real` 之前，等卡住的回呼清空（`pending` 為 0）。
+- **切回真實時的進行中工作（FIX2-UF5）：** 假通知中心開著、卡在查權限時直接 `maquiet center real`（模擬審查指出的時序：切回時還有工作在等）：
+  - 卡住的回呼以取消完成（有 `cancelled:settings`）；工作收尾時走到授權詢問或送出，被出口防護攔下（有 `blocked:request` 或 `blocked:add`），**沒有任何 `real:*`**（沒有一筆會交給真的系統）；
+  - 失效對照：`maquiet guard off` 時同樣的時序出現 `real:request` 或 `real:add`，測試要判成不符。
+- 整個過程不真的出聲：試跑模式的紀錄每一筆都是「沒有真的播」。
+- 其他：#7（暫停麥克風；⌃⌥⌘M 經過 fork 的包裝）、#12。
+
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
 
 ### F-DB.1 規則
@@ -2365,3 +2433,4 @@ requirements F19。上游 5.5.3（AGPL）也修了這個問題；fork 不看、�
 | DF25 | 多聲道麥克風（F18）在 `StreamConverter.convert` 前由 fork 自己降聲道：3 聲道以上把有聲音的聲道平均成單聲道，1、2 聲道原樣（同一個 buffer）；接點從第四次整併騰出（`forkAddSpeaker` 改成 fork 的 5.5.0 複本），維持 99（B1，2026-12-09） | 照上游 5.5.2 改寫成 Core Audio IO proc（AGPL）：授權不合、改動大。用 AVAudioConverter 的 `channelMap` 只取第 0 聲道：語音處理的第 0 聲道不一定有聲音。全部聲道平均：多出來的空聲道讓音量掉成 1/N。只取最大聲的一個：聲道間切換時會跳動。用第 100 個接點：使用者不要 |
 | DF26 | F18 的降聲道遇到有聲音的聲道互相抵消時（混音能量 ÷（有聲聲道平均能量 ÷ 有聲聲道數）< 0.4，回到平均要 > 0.6；REV2-B1 改成依聲道數校正，互不相關時約 1），改用一條穩定的有聲聲道（還夠大聲就不換，否則換最大聲的），模式或聲道換了時前 256 個樣本淡入；格式改變或回到 1、2 聲道時重新判斷；狀態用 associated object 掛在 `StreamConverter` 上（REV-B1、REV2-B1，2026-12-09） | 一律取最大聲的一條：兩個人各一個聲道時會丟掉另一個人。依相位翻轉後再平均：要估相位、對語音不穩定。在 `StreamConverter` 加屬性存狀態：多一個接點，會到 100。能量比不乘聲道數：N 條互不相關時是 1/N，多條不同的聲音被當成抵消（REV2-B1）。用 `NSMapTable` weak key 存狀態：key 清空後 value 可能留到表重新調整大小 |
 | DF27 | 外部程式（F19）由 fork 自己讀管線：非阻塞的 `DispatchSourceRead`、狀態都在一個序列 queue；CLI 結束後最多再等 2 秒，停之前只讀那一刻管線裡積著的位元組（`FIONREAD`，有上限）；用 `posix_spawn`＋`POSIX_SPAWN_SETPGROUP` 啟動，群組在啟動時確定，送完訊號才回收（REV-UF3）；取消、逾時時對 CLI 的程序群組 SIGTERM、3 秒後 SIGKILL；正常結束時不結束它留下的背景程序；接點從第五次整併騰出（ReleaseNotes 兩行併成 `Brand.releaseParagraph` 一行），維持 99（UF3，2026-12-09） | 照上游 5.5.3 的修法（AGPL）：授權不合。CLI 結束就馬上關掉管線：還在緩衝區裡沒讀的會被截掉。用 `availableData` 的阻塞讀取加逾時：逾時後讀取的執行緒還卡在 `read`，從別的執行緒關描述子會跟它搶、描述子號碼還可能被重用。固定等更久（10 秒）：沒有背景程序時本來就不等，有的時候只是讓失敗更慢。正常結束也結束整個群組：可能誤殺 CLI 刻意留下的程序（那是 CLI 的事）。沿用 `Process`、`run()` 之後才 `getpgid` 確認群組（上一版）：CLI 馬上結束時 `getpgid` 回 `ESRCH`，背景程序送不到（REV-UF3 P2-2）；沿用 `Process` 但直接假設群組編號等於 pid：是猜的，Foundation 沒有保證，而且 Foundation 自己回收後編號可能被重複使用。最後排空讀到 `EAGAIN`（上一版）：背景程序一直寫時停不下來（REV-UF3 P2-1）；截止就直接關、不讀：會截掉 CLI 寫的尾端。代價：啟動要自己處理描述子、訊號、環境變數，啟動失敗的錯誤類型跟上游不同。用第 100 個接點：使用者不要 |
+| DF28 | 錄音中 app 不出聲（F20）：通知在交給系統的那一刻（換掉 `UNUserNotificationCenter` 的 `add`）依當下錄音狀態拿掉聲音，`Notifier.post` 既有的接點只留 DEBUG 的攔截（FIX-UF5）；`NSSound` 的 `play` 在 fork 的啟動工作裡換成「錄音中不播」的版本；`NSBeep` 換不掉，改包 `GlobalHotKey` 的 `onMic`；錄音中含暫停麥克風；不新增接點，維持 99（UF5，2026-12-09） | 照上游 5.7.0、5.7.1 的修法（AGPL）：授權不合。逐一改 4 個呼叫點：要 4 個接點（現在 99/100）。在 `post` 開頭判斷（原本的做法）：查權限、第一次授權的等待可能跨過錄音的開始或停止，會用到舊的狀態（REV-UF5）。錄音中連通知也不發：使用者會漏掉轉錄完成、收音提醒這些資訊，問題只在聲音。暫停麥克風時照常出聲：電腦聲音那一軌照樣在錄、通知聲會進來，使用者也可能隨時繼續。換掉 `NSBeep` 的錯誤提示音改成畫面提示：上游本來就沒有畫面回饋，加文字要多翻譯、又只在少見的情形（只有一個音源時按 ⌃⌥⌘M）用到 |
