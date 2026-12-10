@@ -678,7 +678,8 @@
       "symbols": [
         "LockedValue",
         "MicrophoneSource",
-        "FileSource"
+        "FileSource",
+        "ForkLocked"
       ],
       "keywords": [
         "LockedValue",
@@ -688,37 +689,22 @@
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
           "line": 121,
-          "hook": "private let uidState: LockedValue<String>, currentState = LockedValue<AudioDevices.Device?>(nil)"
+          "hook": "@ForkLocked var deviceUID: String"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
           "line": 122,
-          "hook": "var deviceUID: String { get { uidState.value } set { uidState.value = newValue } }"
+          "hook": "@ForkLocked private(set) var current: AudioDevices.Device? = nil"
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 123,
-          "hook": "private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 126,
-          "hook": "uidState = LockedValue(deviceUID)"
+          "line": 346,
+          "hook": "@ForkLocked var deviceUID = \"\""
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
           "line": 347,
-          "hook": "private let uidState = LockedValue(\"\"), currentState = LockedValue<AudioDevices.Device?>(nil)"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 348,
-          "hook": "var deviceUID: String { get { uidState.value } set { uidState.value = newValue } }"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 349,
-          "hook": "private(set) var current: AudioDevices.Device? { get { currentState.value } set { currentState.value = newValue } }"
+          "hook": "@ForkLocked private(set) var current: AudioDevices.Device? = nil"
         }
       ],
       "note": "LockedValue 的類別放 Fork/DF5，用的地方（MicrophoneSource、FileSource 的 deviceUID、current）留在上游的 AudioSources、標成接點；上游哪天自己加鎖時刪掉 fork 的",
@@ -1490,6 +1476,42 @@
       "checks": [
         "python3 scripts/fork/f21-review-queue-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
         "scripts/fork/check.sh --only 5,12,17,23"
+      ]
+    },
+    "F22": {
+      "title": "電腦沒在播聲音時不誤報重新連接（電腦聲音的擷取還沒收過資料不算中斷；收過後中斷照上游；別的程式在播放 10 秒以上才算）",
+      "requirements": "docs/fork/requirements.md F22",
+      "design": "docs/fork/design.md §F22、DF30、§F0.7 第七次整併",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Capture/ForkTapIdle.swift",
+        "Sources/Shiyin/Fork/Capture/TapIdleDebug.swift",
+        "scripts/fork/f22-tap-idle-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Capture/Recorder.swift"
+      ],
+      "symbols": [
+        "ForkTapIdle",
+        "ForkTapIdle.stalled",
+        "ForkTapIdle.queryOthersPlaying"
+      ],
+      "keywords": [],
+      "settingsKeys": [],
+      "debugCommands": [
+        "matapidle"
+      ],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Capture/Recorder.swift",
+          "line": 933,
+          "hook": "if ForkTapIdle.stalled(writer, channel, system: source == \"both\" ? channel == 1 : source == \"system\", since: restartedAt[channel]) {"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f22-tap-idle-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
+        "scripts/fork/check.sh --only 5,7,11,12,24"
       ]
     }
   },

@@ -27,7 +27,7 @@
 | F4 條列頁 | `Notes/`：`NotesListViews`（`ForkNotesList` 整個條列模式、`ForkNotesSection`、`NoteRow`、`TopicBlock`、`TopicChips`、`ForkActionItemsTable`、`FlowLayout`）、`NotesModel`（`NotesSectionScope`、`plainSection`、`topicSegments`、顏色、`AppModel` 的議題狀態、播放條的 `forkTrackTopic`）、`NotesDebug` | NotesTabs（條列模式換成 `ForkNotesList`；`ItemList` 的符號、`NoteRow`）、PlayerBar、AppModel、MindMap（`clean`、`shownTopics` 改 internal） |
 | F7 品牌 | `Brand.swift`（「關於 MA」的 `BrandAboutCommand` 由 F0 的 `ForkAppMenuCommands` 放進選單） | ReleaseNotes、Reminders、IslandView、`build-app.sh`、`make-dmg.sh`、`make-update-fixtures.sh` |
 | F11 錄音島的螢幕 | `Island/`：`ForkIsland`（選螢幕、記下主視窗的螢幕、設定鍵）、`IslandScreenViews`（設定的「錄音島放在」）、`IslandDebug`（`maisland`） | RecordingIsland 的 `place`：`ForkIsland.screen() ?? NSScreen.main ?? NSScreen.screens.first`（§F11.1）；設定列走 F0 的 `ForkRecordingSettingsRows` |
-| DF5 | `DF5/LockedValue.swift` | AudioSources 的 `MicrophoneSource`、`FileSource`（`deviceUID`、`current` 用 `LockedValue` 存，7 行） |
+| DF5 | `DF5/LockedValue.swift` | AudioSources 的 `MicrophoneSource`、`FileSource`（`deviceUID`、`current` 用 `@ForkLocked`（`LockedValue` 的屬性包裝）存，4 行；第七次整併前是 7 行） |
 
 - 跟上游元件長得一樣的 fork 複本（上游改了原本的，複本不會跟著變；manifest 的 `highRisk` 有列，監看要比對）：`ForkTaggedSpeakerName`（上游 `AutoSpeakerName`，多了「標記」）、`ForkSubduedTimeButton`（`TimeButton`，平常淡色）、`ForkNotesSection`（`NotesSection`，條數、色條、複製鈕）、`ForkActionItemsTable`（`ActionItemsTable`，fork 的欄位順序）。上游的原元件不動，人物頁照用上游的 `NotesSection`。
 
@@ -59,7 +59,7 @@ scripts/fork/check.sh --clean-cache   # 結束時連建置快取、基準版也�
 
 exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒開始（使用者正在錄音、有別的 DEBUG 版在跑、拿不到開始時的設定快照、參數錯，含 `--only` 有不認得的項目或一項都沒選到）。
 
-`--only` 只收 `1`～`22`、`I1`、`I2`、`L`、`T`、`W`、`S`（逗號分隔），有一個不認得就 exit 2。跟 `--quick` 合用時：`--only` 決定跑哪幾項，`--quick` 只讓 3、4 停在靜態的部分（不建 app）；`--only` 選到的非 Q 項目（1、2、5～10、14～16、S）照常建置、開 DEBUG 版，所以 `--quick --only 5` 還是會建 app。摘要是輸出資料夾的 `summary.md`，最後也印在終端機。每一項一列：狀態（PASS／FAIL／SKIP／需人工）、耗時、證據路徑（log、JSON、截圖），細項寫在下面。
+`--only` 只收 `1`～`24`、`I1`、`I2`、`L`、`T`、`W`、`S`（逗號分隔），有一個不認得就 exit 2。跟 `--quick` 合用時：`--only` 決定跑哪幾項，`--quick` 只讓 3、4 停在靜態的部分（不建 app）；`--only` 選到的非 Q 項目（1、2、5～10、14～16、S）照常建置、開 DEBUG 版，所以 `--quick --only 5` 還是會建 app。摘要是輸出資料夾的 `summary.md`，最後也印在終端機。每一項一列：狀態（PASS／FAIL／SKIP／需人工）、耗時、證據路徑（log、JSON、截圖），細項寫在下面。
 
 **項目**（編號照 PLAN §8.1；`--quick` 只跑標 Q 的）
 
@@ -83,8 +83,9 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 21 | F19 外部程式不再等背景程序 | `scripts/fork/f19-subprocess-check.py --control`（§F19.3）：離線用真的 `Subprocess.swift` 和 fork 的實作編成小程式，馬上失敗卻有背景程序佔著管線、大量輸出、取消、逾時，失效對照（上游的寫法）；app 內另外開一次 DEBUG 版（`-debugToolDirectory` 指到假的 claude），示範會議重新整理：失敗、成功、取消，`masubprocess off` 做失效對照 |
 | 22 | F20 錄音中不出聲 | `scripts/fork/f20-quiet-recording-check.py --control`（§F20.3）：另外開一次 DEBUG 版（`-maDebugDrySounds YES` 從啟動就不真的出聲、`-debugQuietPrompts YES`），`record-sim` 錄音中按 ⌃⌥⌘B、⌃⌥⌘M、截圖的音效、通知（含真的別場轉錄完成）都沒有聲音，不在錄音時照舊有聲音；假通知中心卡住查權限、授權詢問時切換錄音，交出時照當下狀態；切回真實時進行中的工作不會碰真的系統；`maquiet off`、`maquiet early on`、`maquiet guard off` 做失效對照 |
 | 23 | F21 待確認連續回答 | `scripts/fork/f21-review-queue-check.py --control`（§F21.3）：另外開一次 DEBUG 版，假整理工具加延遲，修正中連續回答、確認，依序排、不遺失、不重複、確認的題目不回來；意外結束達上限（`kill -9` 後重開）確認的題目也不回來、重開不重做；`mareviewqueue off`、`reapply off`、`-maReviewQueueStartupOff YES` 做失效對照 |
+| 24 | F22 電腦沒在播聲音時不誤報 | `scripts/fork/f22-tap-idle-check.py --control`（§F22.3）：另外開一次 DEBUG 版，`record-sim` 雙聲道：`matapidle silent` 讓 fork 看到的電腦聲音從這次連接起都沒有資料（擷取還沒開始送）→ 20 秒沒有中斷、重新連接、提示；`recordstall` 讓送過資料的電腦聲音停 → 照上游提示、重新連接，接上後還沒資料就不再算中斷；`matapidle playing on`（假裝別的程式在播放）→ 10 秒後當成中斷、重新連接（保底）；`matapidle off`（上游的行為）時從沒送資料也一直重新連接、提示，測試要判成不符 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
-| 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh`：取出 `Fork/DF5/LockedValue.swift`，用 `-sanitize=thread -O -wmo` 編成小程式（泛型要特化，TSan 才看得到 `LockedValue` 裡的讀寫），15 段 × 2,000 輪、每段有起跑屏障、`TSAN_OPTIONS=history_size=7`。三種各跑 3 次：`locked`（照 AudioSources 用 `LockedValue`）任何一次有競態報告就 FAIL；`plain`（普通屬性）和 `nolock`（同一份 `LockedValue` 把 `lock.withLock` 拿掉）任何一次沒報告就 FAIL（對照無效）（DF5FLAKY，2026-12-10） |
+| 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh`：取出 `Fork/DF5/LockedValue.swift`，用 `-sanitize=thread -O -wmo` 編成小程式（泛型要特化，TSan 才看得到 `LockedValue` 裡的讀寫），15 段 × 2,000 輪、每段有起跑屏障、`TSAN_OPTIONS=history_size=7`。三種各跑 3 次：`locked`（照 AudioSources 用 `@ForkLocked`，裡面是 `LockedValue`）任何一次有競態報告就 FAIL；`plain`（普通屬性）和 `nolock`（同一份 `LockedValue` 把 `lock.withLock` 拿掉）任何一次沒報告就 FAIL（對照無效）（DF5FLAKY，2026-12-10） |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
 | 13 | 實機更新 | 不自動：列為「需人工」（4.7.6 → 新版的 app 內更新，開舊會議看標記、靜音、條列頁） |
 | C | 收尾 | 每次都跑（不能用 `--only` 選）：結束自己的 DEBUG 版、確認沒有留下測試版的程序、清掉測試網域（後置條件見下）、刪掉這次的暫存資料夾（`--keep` 時留著）。任何一步失敗就 FAIL，整體 exit 1 |
@@ -388,6 +389,14 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
   - 上游原本在這個位置的迴圈（`learnVoiceprint`）在 F16 時已經換成 fork 的呼叫，這次只是把前一行的 F2 呼叫一起收進去。
   - **回歸：** check.sh #17（重新辨識說話者後的繼承與重新學）、#5（重新辨識後標記照新的說話者重新對，F2.10）。
 - 兩處都是「上游的幾行換成 fork 的一個呼叫」，跟上游衝突的範圍變小，不是把兩行 fork 程式擠成一行（DF10）。fork 只合到上游 5.5.0，5.5.1 以後是 AGPL、不跟；upstream-watch 照舊會列出這兩個檔的變動。
+
+**第七次整併：3 行**（F22SYS，2026-12-10；給 F22 的看門狗接點騰位子，DF30）：
+
+- **AudioSources 的 DF5（`MicrophoneSource` 4 行、`FileSource` 3 行，共 7 行）→ 4 行。** 上游原本是普通屬性（`var deviceUID: String`、`private(set) var current: AudioDevices.Device?`，`init` 裡 `self.deviceUID = deviceUID`；`FileSource` 是 `var deviceUID = ""`）。DF5 為了加鎖，多了一行 `LockedValue` 的儲存、兩個屬性改成計算屬性、`init` 改成建 `LockedValue`。
+  - 改成 fork 的屬性包裝 `@ForkLocked`（`Fork/DF5/LockedValue.swift`）：`wrappedValue` 的讀寫就是 `LockedValue.value`（同一把 `NSLock`、每次讀寫只短暫拿鎖），上游的屬性宣告只在前面加 `@ForkLocked`（`current` 加 `= nil`，包裝的屬性要有初值），儲存那一行拿掉，`init` 回到上游原樣（指定值給包裝的屬性就是用 `init(wrappedValue:)` 建 `LockedValue`）。
+  - 行為：每次讀寫照樣經過 `LockedValue` 的鎖，跟改之前一樣；包裝本身是 struct，裡面的 `LockedValue` 參照只在建構時設定，之後不再改（`nonmutating set`），不是新的共享可變狀態。
+  - 為什麼 DF10 當時沒選：那時評估的是「把上游的寫法改成別的」；這次上游的宣告原樣保留，只加一個標註，跟上游衝突的範圍比原本的計算屬性小。
+  - **回歸：** check.sh #11 的 TSan 小程式改成照 AudioSources 現在的寫法用 `@ForkLocked`（locked 沒有報告；plain、nolock 照樣有報告，nolock 拿掉的是同一份 `LockedValue` 的鎖）；#5、#7（`record-sim` 用 `FileSource`，換麥克風、暫停麥克風）；swift build。
 
 ## F1. 名稱（F1）
 
@@ -2378,6 +2387,50 @@ requirements F21。上游 5.7.0（AGPL）也修了這個問題；fork 不看、�
   - 不帶參數再開：第 3 題拿掉、payload 有 `maReapplied`；把第 3 題再放回紀錄（等於之後的修正又問了同一題）後重開：第 3 題留著（冪等，不重做）。
 - 其他：#12、#5、#17（第六次整併）。
 
+## F22. 電腦沒在播聲音時不誤報重新連接（F22，DF30）
+
+requirements F22。上游 3.0 起的行為，fork 自己修；上游 5.5.1 以後（AGPL）有沒有修不看。程式在 `Fork/Capture/ForkTapIdle.swift`。
+
+### F22.1 上游的行為（5.5.0）
+
+- 電腦聲音（`SystemAudioSource.start()`）：全域立體聲的 process tap（排除自己），放進私有的聚合裝置（主裝置是預設輸出，`kAudioAggregateDeviceTapAutoStartKey: true`），`AudioDeviceStart` 後由 IOProc 送資料。
+- **實測（SYSRESTART、F22SYS，macOS 27.2.1）：** 沒有程式在播放聲音時，coreaudiod 只把 tap 登記成 autostart context，IO 沒有開始，IOProc 一次都沒被呼叫；`afplay` 開始播放約 0.2 秒內開始送資料，播完之後照樣一直送（靜音的資料），25 秒內沒有再中斷。
+- 看門狗（`Recorder.watchdog`，§20.2、R74.1）：每 0.05 秒一次，`writer.secondsSinceSamples(channel) > 3` 就記「stalled」、顯示提示、`restartSource`；重開完 5 秒內不再重開，之後間隔 `max(5, restartDelay(n))`（R74.2：2、4、8、16，最多 30 秒）；60 秒內 3 次以上顯示「一直在重新連接」。收到資料才「recovered」、提示消失。
+- 所以沒播放時：開始錄音 3 秒就 stalled，之後每 5～16 秒重開一次，一直到有程式播放。只錄電腦聲音時，沒有資料的時間不會寫進檔案（只有雙聲道會補靜音），這是上游的行為，F22 不改。
+
+### F22.2 做法
+
+- **接點（1 行）：** `Recorder.watchdog` 裡 `if writer.secondsSinceSamples(channel) > 3 {` 換成
+  `if ForkTapIdle.stalled(writer, channel, system: source == "both" ? channel == 1 : source == "system", since: restartedAt[channel]) {   // MA-FORK(F22)`。
+  - `system`：這個聲道是不是電腦聲音（「麥克風＋電腦聲音」的第 1 聲道、「只錄電腦聲音」的第 0 聲道）。不是電腦聲音時一律回 `secondsSinceSamples > 3`（上游原樣）。
+  - `since`：上游記的這個聲道最近一次重新連接完的時間（`restartedAt`，成功、失敗都記）；`nil` 表示還是開始錄音時那一次連接。
+- **這次連接收過資料沒有：** 連接開始的時間＝`since`（換成 `systemUptime`），沒有 `since` 時是 fork 第一次看到這個 writer 的時間（開始錄音後的第一個 tick；writer 開始時把每個聲道的「最後收到」設成開始的時間）。最後收到資料的時間＝現在 − `secondsSinceSamples`。最後收到的時間晚於連接開始，就是這次連接收過。
+- **判斷：**
+  1. 不是電腦聲音、或 F22 關著（DEBUG 失效對照）：`secondsSinceSamples > 3`（上游）。
+  2. 這次連接收過資料：`secondsSinceSamples > 3`（照上游，F22.2 的需求）。
+  3. 這次連接還沒收過資料：**不算中斷**，除非保底成立（下面）。看門狗走 `else` 那一邊：之前記了 stalled 的（例如收過資料後中斷、重開後的新連接還在等播放）上游會記「recovered」、收起提示；fork 先記一行 `F22: system audio waiting for playback`（每次連接只記一次）說明原因。
+- **保底（F22.3）：** 還沒收過資料、`secondsSinceSamples > 3`，而且「別的程式在播放聲音」連續 10 秒以上（從連接開始和開始播放兩者較晚的時間算），回 true，照上游的節奏重開。
+  - 「別的程式在播放」：列 HAL 的 process 物件（`kAudioHardwarePropertyProcessObjectList`），PID 不是自己、`kAudioProcessPropertyIsRunningOutput` 不是 0 的有一個就算。會議助手自己的麥克風 engine 會讓自己的程序在跑輸出（揚聲器在預設的聚合裝置裡），所以一定要排除自己。
+  - 讀 HAL 可能卡住（§50.2）：不在主執行緒讀。只在需要時（電腦聲音、還沒收過資料、超過 3 秒）在背景佇列查，最多每 2 秒一次，主執行緒用上一次的結果；查不到（錯誤）算「不知道」，不觸發保底（不誤報優先）。
+- **狀態：** 跟著 writer（每次錄音一個）；換了 writer 就重設。只在主執行緒（看門狗）讀寫，背景查詢的結果用 `LockedValue` 交回。
+- **DEBUG（`Fork/Capture/TapIdleDebug.swift`，指令 `matapidle`）：**
+  - `matapidle off|on`：off 是失效對照，回到上游（`secondsSinceSamples > 3`）；
+  - `matapidle silent on|off`：fork 判斷時把電腦聲音當成「從這次連接開始都沒收到資料」（模擬擷取還沒開始送；寫檔照樣）；
+  - `matapidle playing on|off|auto`：保底用的「別的程式在播放」固定成有、沒有，或照真的查；
+  - `matapidle state <輸出.json>`：這次錄音 fork 的狀態（連接開始、收過沒有、等播放、保底、最近的判斷）、`deviceWarning`、上游的 `restartInfo`。
+- **不加的：** 不改上游的重開節奏、提示文字、`restartSource`；不關 `TapAutoStart`（DF30）。
+
+### F22.3 驗證（check.sh 第 24 項，`scripts/fork/f22-tap-idle-check.py`）
+
+另外開一次 DEBUG 版，`record-sim` 雙聲道（電腦聲音那一聲道是 `MirroredSource`，`system` 照 `source == "both"` 判斷）：
+
+- 從沒送資料：`matapidle silent on` 後開始模擬錄音 20 秒：上游的 `restartInfo` 沒有第 1 聲道的重新連接、`deviceWarning` 一直是空的、fork 的狀態是「等播放」。
+- 送過後中斷：正常錄 5 秒（收過資料）後 `recordstall 30 1`：3 秒多出現「電腦聲音的擷取中斷了，正在重新連接…」、重新連接；重開後新的連接還沒資料，就不再算中斷（提示收起、fork 記等播放）；停止模擬中斷後資料回來。
+- 保底：`matapidle silent on`、`matapidle playing on`：10 秒多之後當成中斷、重新連接、出現提示。
+- 失效對照：`matapidle off` 加 `silent on`：20 秒內有 2 次以上重新連接、出現提示，新測試會判成不符。
+- 實機（不在 check.sh，要真的 tap；會出聲）：隔離 DEBUG 版（另外的資料夾、暫存 SHIYIN_HOME、`-debugQuietPrompts YES`、`-llmProvider none`、`-recordSource system`），`shiyinctl record start`：沒有任何播放 60 秒，log 沒有 stalled、restarted；`afplay -v 0.1` 播一段短音檔，電腦聲音那一軌從播放開始就有聲音（檔案開頭的能量）。
+- 其他：#11、#5、#7、#12（第七次整併）。
+
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
 
 ### F-DB.1 規則
@@ -2452,7 +2505,8 @@ requirements F21。上游 5.7.0（AGPL）也修了這個問題；fork 不看、�
 | §43 議題時間軸、D145 | fork 的議題帶改用 `MindMap.topicSegments`（依每條重點的時間切段，同一個議題可以有好幾段），點了在紀錄分頁也捲到那個議題（§F4.2、§F4.3、DF4）。上游的 `topicRanges` 和它的標準答案不變 |
 | §44 本地 MCP | 給 AI 工具的英文訊息、`serverInfo` 照上游寫 Shiyin，不換品牌（F7.3）；設定頁和錯誤訊息這些查翻譯表的文字建置時換成會議助手 |
 | §49、§50（R73、R74） | 4.7.6 帶入上游 4.8.1 的寫法（F6）。§49.2、R73.6、R74.6 的 Windows 部分 fork 不做 |
-| §50.2 重新連接在背景 | fork 補的同步規則（DF5）：音源上會被兩個執行緒碰到的值都用 `LockedValue`（`NSLock`，每次讀寫只短暫拿鎖）存。`MicrophoneInput.deviceUID`：換麥克風時主執行緒寫、`deviceQueue` 上的 `start()` 讀；`current`（正在收音的裝置）：`start()` 在背景寫、主執行緒更新畫面時讀。`MicrophoneSource`、`FileSource` 一樣。不用 `deviceQueue.sync` 包住換麥克風：那會等整個重新連接做完，畫面又卡住（R74.4）。`start()` 一開始讀一次 UID 當這次的快照，中途換了就由 `restartAgain` 再做一次。`LockedValue` 的類別在 `Fork/DF5/LockedValue.swift`，用到的地方留在上游的 AudioSources、標 `MA-FORK(DF5)`。驗證：`LockedValue` 原樣放進不碰硬體的 ThreadSanitizer 小程式（`scripts/fork/tsan-lockedvalue/run.sh`），背景一直 `start()`、主執行緒一直換 UID、讀 current，沒有資料競態；改回普通屬性、或把 `LockedValue` 的鎖拿掉時 TSan 都報告競態（check 表 #11；2026-12-10 DF5FLAKY 發現原本用 `-Onone` 編時，泛型沒特化、`LockedValue` 裡的讀寫走 Swift runtime 的 value witness，TSan 看不到，拿掉鎖也不會報告，改用 `-O -wmo` 並加 `nolock` 對照）。上游的同一段沒有加鎖（上游仍有這個競態），上游哪天自己加鎖時刪掉 fork 的 |
+| §50.2 重新連接在背景 | fork 補的同步規則（DF5）：音源上會被兩個執行緒碰到的值都用 `LockedValue`（`NSLock`，每次讀寫只短暫拿鎖）存。`MicrophoneInput.deviceUID`：換麥克風時主執行緒寫、`deviceQueue` 上的 `start()` 讀；`current`（正在收音的裝置）：`start()` 在背景寫、主執行緒更新畫面時讀。`MicrophoneSource`、`FileSource` 一樣。不用 `deviceQueue.sync` 包住換麥克風：那會等整個重新連接做完，畫面又卡住（R74.4）。`start()` 一開始讀一次 UID 當這次的快照，中途換了就由 `restartAgain` 再做一次。`LockedValue` 的類別和屬性包裝 `@ForkLocked` 在 `Fork/DF5/LockedValue.swift`，上游 AudioSources 的屬性宣告前加 `@ForkLocked`、標 `MA-FORK(DF5)`（第七次整併，§F0.7）。驗證：`LockedValue` 原樣放進不碰硬體的 ThreadSanitizer 小程式（`scripts/fork/tsan-lockedvalue/run.sh`），背景一直 `start()`、主執行緒一直換 UID、讀 current，沒有資料競態；改回普通屬性、或把 `LockedValue` 的鎖拿掉時 TSan 都報告競態（check 表 #11；2026-12-10 DF5FLAKY 發現原本用 `-Onone` 編時，泛型沒特化、`LockedValue` 裡的讀寫走 Swift runtime 的 value witness，TSan 看不到，拿掉鎖也不會報告，改用 `-O -wmo` 並加 `nolock` 對照）。上游的同一段沒有加鎖（上游仍有這個競態），上游哪天自己加鎖時刪掉 fork 的 |
+| §20.2、R74.1 看門狗 | 電腦聲音的擷取（process tap）在沒有程式播放聲音時不送資料（macOS 的 autostart），上游的看門狗把它當成斷線一直重開、提示（F22）。fork：這次連接還沒收過資料時不算中斷；收過之後中斷照上游；還沒收過但別的程式在播放 10 秒以上才算（保底）。麥克風那一聲道照上游。上游哪天自己修了就刪掉 fork 的（§F22、DF30） |
 | 上游 5.0 的錄音島放在哪個螢幕（R81.1、§57.1） | 上游用 `NSScreen.main`（目前在用的螢幕）；fork 預設固定在內建螢幕，設定可以改回上游的行為或選主視窗所在的螢幕（F11、§F11、DF11）。上游 `place` 其他的算法（瀏海、位置、動畫）不變，只換「哪個螢幕」 |
 | 上游 5.0 的會議頁上方（R84）、彈窗（R106） | `speakerChip` 的來源是 `tag` 時用 fork 的 `ForkTaggedSpeakerName`（上游 `AutoSpeakerName` 的複本，後面標「標記」，§F0.2）；說話者名字彈窗的「從錄音時的標記帶入」說明和「不是他」照舊（F2.9） |
 | §21.4 聲紋、§21.5 猜說話者、R33 待確認的說話者題目 | 建議的原因在顯示時改寫成依據（分數、第二像、兩人很像、建議過時），AI 猜的標「依內容猜」；自動帶入的名字用 fork 的 `ForkAutoSpeakerName`（上游 `AutoSpeakerName` 的複本，選單最上面多一行依據）；上游 `renameSpeaker` 取名前先檢查聲音（防呆）；人物頁多「聲音特徵」可以刪單份（F12、§F12、DF12～DF14）。上游存的建議、`matchVoiceprints`、`learnVoiceprint` 的規則不變 |
@@ -2504,3 +2558,4 @@ requirements F21。上游 5.7.0（AGPL）也修了這個問題；fork 不看、�
 | DF27 | 外部程式（F19）由 fork 自己讀管線：非阻塞的 `DispatchSourceRead`、狀態都在一個序列 queue；CLI 結束後最多再等 2 秒，停之前只讀那一刻管線裡積著的位元組（`FIONREAD`，有上限）；用 `posix_spawn`＋`POSIX_SPAWN_SETPGROUP` 啟動，群組在啟動時確定，送完訊號才回收（REV-UF3）；取消、逾時時對 CLI 的程序群組 SIGTERM、3 秒後 SIGKILL；正常結束時不結束它留下的背景程序；接點從第五次整併騰出（ReleaseNotes 兩行併成 `Brand.releaseParagraph` 一行），維持 99（UF3，2026-12-09） | 照上游 5.5.3 的修法（AGPL）：授權不合。CLI 結束就馬上關掉管線：還在緩衝區裡沒讀的會被截掉。用 `availableData` 的阻塞讀取加逾時：逾時後讀取的執行緒還卡在 `read`，從別的執行緒關描述子會跟它搶、描述子號碼還可能被重用。固定等更久（10 秒）：沒有背景程序時本來就不等，有的時候只是讓失敗更慢。正常結束也結束整個群組：可能誤殺 CLI 刻意留下的程序（那是 CLI 的事）。沿用 `Process`、`run()` 之後才 `getpgid` 確認群組（上一版）：CLI 馬上結束時 `getpgid` 回 `ESRCH`，背景程序送不到（REV-UF3 P2-2）；沿用 `Process` 但直接假設群組編號等於 pid：是猜的，Foundation 沒有保證，而且 Foundation 自己回收後編號可能被重複使用。最後排空讀到 `EAGAIN`（上一版）：背景程序一直寫時停不下來（REV-UF3 P2-1）；截止就直接關、不讀：會截掉 CLI 寫的尾端。代價：啟動要自己處理描述子、訊號、環境變數，啟動失敗的錯誤類型跟上游不同。用第 100 個接點：使用者不要 |
 | DF28 | 錄音中 app 不出聲（F20）：通知在交給系統的那一刻（換掉 `UNUserNotificationCenter` 的 `add`）依當下錄音狀態拿掉聲音，`Notifier.post` 既有的接點只留 DEBUG 的攔截（FIX-UF5）；`NSSound` 的 `play` 在 fork 的啟動工作裡換成「錄音中不播」的版本；`NSBeep` 換不掉，改包 `GlobalHotKey` 的 `onMic`；錄音中含暫停麥克風；不新增接點，維持 99（UF5，2026-12-09） | 照上游 5.7.0、5.7.1 的修法（AGPL）：授權不合。逐一改 4 個呼叫點：要 4 個接點（現在 99/100）。在 `post` 開頭判斷（原本的做法）：查權限、第一次授權的等待可能跨過錄音的開始或停止，會用到舊的狀態（REV-UF5）。錄音中連通知也不發：使用者會漏掉轉錄完成、收音提醒這些資訊，問題只在聲音。暫停麥克風時照常出聲：電腦聲音那一軌照樣在錄、通知聲會進來，使用者也可能隨時繼續。換掉 `NSBeep` 的錯誤提示音改成畫面提示：上游本來就沒有畫面回饋，加文字要多翻譯、又只在少見的情形（只有一個音源時按 ⌃⌥⌘M）用到 |
 | DF29 | 待確認可以連續回答（F21）：前一批回答還在依回答修正時，後來的回答排成下一個 `revise` 工作（照 id 依序）；確認、略過馬上做，並記在執行中那個工作的 payload，做完時依題目文字再拿掉；修正中的題目算上這場所有排隊中、執行中的 `revise`；接點 2 行，從第六次整併騰出，維持 99（UF4，2026-12-10）；意外結束達上限被上游標 failed、沒經過 `onFinished` 的，啟動時在 `install` 再拿掉一次，用 `maReapplied` 記號保持冪等，不加接點（FIX-UF4） | 照上游 5.7.0 的修法（AGPL）：授權不合。fork 自己存一份排隊（新資料表、做完再排）：要新的 migration、自己處理取消、刪除、結束 app，上游的工作佇列本來就做得到依序和保存。把後來的回答併進執行中的工作：已經送出去的請求改不了。取消執行中的、跟後來的合成一個重做：浪費一次整理，連續回答時一直重來。只排要改內容的、確認和略過照上游馬上做：前一個修正存回時會把它們蓋回來。用第 100 個接點：使用者不要 |
+| DF30 | 電腦聲音的擷取還沒收過資料時，看門狗不算中斷（F22，A）；收過之後中斷照上游；保底：還沒收過但別的程式在播放連續 10 秒以上才算中斷。接點 1 行，從第七次整併（DF5 改用 `@ForkLocked` 屬性包裝，7 → 4 行）騰出，總數 97（F22SYS，2026-12-10；使用者實測發現，決定併入 5.5.3） | B：聚合裝置不設 `TapAutoStart`，讓 IO 一直跑、沒聲音時送靜音：上游 3.0 起選了 autostart，原因不明（可能省電、不佔著輸出裝置、藍牙耳機不切到通話模式），改了要實機驗證耗電、藍牙、換輸出裝置，改動面比 A 大，而且一樣要改上游 `SystemAudioSource.start()` 的字典。C：只改提示文字或不顯示：重開照樣每 5～16 秒一次，建、拆 tap 和聚合裝置，播放剛好在重開那一瞬間開始時還可能少錄幾十毫秒，只是看不到。A 不加保底：tap 真的壞了（有程式在播放卻一直沒資料）時永遠不提示。收過之後中斷也不重開：實測播完之後 tap 照樣送資料，收過後中斷表示真的斷了，照上游處理比較安全。用第 100 個接點：使用者不要 |

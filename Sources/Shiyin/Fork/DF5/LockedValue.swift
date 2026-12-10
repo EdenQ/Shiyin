@@ -20,3 +20,15 @@ final class LockedValue<Value>: @unchecked Sendable {
         }
     }
 }
+
+/// `LockedValue` 的屬性包裝（fork design §F0.7 第七次整併）：上游 AudioSources 的屬性宣告前只加 `@ForkLocked`，
+/// 每次讀寫照樣經過 `LockedValue` 的鎖。包裝是 struct，裡面的 `LockedValue` 參照只在建構時設定（`nonmutating set`）
+@propertyWrapper
+struct ForkLocked<Value>: @unchecked Sendable {
+    private let storage: LockedValue<Value>
+    init(wrappedValue: Value) { storage = LockedValue(wrappedValue) }
+    var wrappedValue: Value {
+        get { storage.value }
+        nonmutating set { storage.value = newValue }
+    }
+}

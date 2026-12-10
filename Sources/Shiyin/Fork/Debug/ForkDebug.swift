@@ -20,6 +20,7 @@ enum ForkDebug {
         "masubprocess",                                                        // F19
         "maquiet",                                                             // F20
         "mareviewqueue",                                                       // F21
+        "matapidle",                                                           // F22
     ]
 
     /// 跟上游同名、fork 要蓋過的指令：
@@ -37,7 +38,7 @@ enum ForkDebug {
 
     static func handle(_ args: [String], model: AppModel) -> Bool {
         guard !args.isEmpty else { return false }
-        return general(args, model: model) || speakerTags(args, model: model) || notes(args, model: model) || backup(args, model: model) || island(args, model: model) || voiceprints(args, model: model) || voiceLearn(args, model: model) || importGuard(args, model: model) || micDownmix(args, model: model) || subprocess(args, model: model) || quietRecording(args, model: model) || reviewQueue(args, model: model)
+        return general(args, model: model) || speakerTags(args, model: model) || notes(args, model: model) || backup(args, model: model) || island(args, model: model) || voiceprints(args, model: model) || voiceLearn(args, model: model) || importGuard(args, model: model) || micDownmix(args, model: model) || subprocess(args, model: model) || quietRecording(args, model: model) || reviewQueue(args, model: model) || tapIdle(args, model: model)
     }
 
     static func augmentState(_ out: inout [String: Any], model: AppModel) {
