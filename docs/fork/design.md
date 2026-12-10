@@ -81,7 +81,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 19 | F17 匯入的防護 | `scripts/fork/f17-import-guard-check.py --control`（§F17.4）：在暫存資料庫加觸發器讓封包匯入失敗、匯入怪時間的 srt 和封包、匯出 srt，最後用 `maimport guard off` 做失效對照（6 條一定 FAIL）。對照會刪掉暫存 home 的 `audio/`，所以另外開一次 DEBUG 版（新的暫存 `SHIYIN_HOME`），排在最後 |
 | 20 | F18 多聲道麥克風 | `scripts/fork/f18-mic-downmix-check.py`（§F18.3）：離線用真的 `StreamConverter` 原始碼和 fork 的降聲道編成小程式，1、2、3、4、6 聲道（有／沒有 layout、interleaved／non-interleaved、Float32／Int16）的輸出振幅，1、2 聲道跟修改前逐位元組相同；app 內用 DEBUG `maaudio downmix` 把多聲道音檔餵進真的 `StreamConverter`；失效對照（`maaudio downmix off`）3 聲道回到全 0。不開麥克風，在第一次開的 DEBUG 版裡跑 |
 | 21 | F19 外部程式不再等背景程序 | `scripts/fork/f19-subprocess-check.py --control`（§F19.3）：離線用真的 `Subprocess.swift` 和 fork 的實作編成小程式，馬上失敗卻有背景程序佔著管線、大量輸出、取消、逾時，失效對照（上游的寫法）；app 內另外開一次 DEBUG 版（`-debugToolDirectory` 指到假的 claude），示範會議重新整理：失敗、成功、取消，`masubprocess off` 做失效對照 |
-| 22 | F20 錄音中不出聲 | `scripts/fork/f20-quiet-recording-check.py --control`（§F20.3）：另外開一次 DEBUG 版（`-maDebugDrySounds YES` 從啟動就不真的出聲、`-debugQuietPrompts YES`），`record-sim` 錄音中按 ⌃⌥⌘B、⌃⌥⌘M、截圖的音效、通知（含真的別場轉錄完成）都沒有聲音，不在錄音時照舊有聲音；假通知中心卡住查權限、授權詢問時切換錄音，交出時照當下狀態；`maquiet off`、`maquiet early on` 做失效對照 |
+| 22 | F20 錄音中不出聲 | `scripts/fork/f20-quiet-recording-check.py --control`（§F20.3）：另外開一次 DEBUG 版（`-maDebugDrySounds YES` 從啟動就不真的出聲、`-debugQuietPrompts YES`），`record-sim` 錄音中按 ⌃⌥⌘B、⌃⌥⌘M、截圖的音效、通知（含真的別場轉錄完成）都沒有聲音，不在錄音時照舊有聲音；假通知中心卡住查權限、授權詢問時切換錄音，交出時照當下狀態；切回真實時進行中的工作不會碰真的系統；`maquiet off`、`maquiet early on`、`maquiet guard off` 做失效對照 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
 | 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh` |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
@@ -2279,6 +2279,12 @@ requirements F20。上游 5.7.0、5.7.1（AGPL）也修了這個問題；fork �
   - `maquiet off|on`：off 是失效對照，錄音中照舊出聲（試跑模式下只記下、不真的出聲）。
   - **假通知中心**（`maquiet center fake <authorized|notDetermined>`、`maquiet center real`）：通知走完 `post` 的整條路（查權限、第一次授權、`add`），但都不碰系統：查權限照樣呼叫系統（不會跳出畫面）、權限狀態換成假的；`requestAuthorization` 不呼叫系統（不跳詢問），回答「允許」並把假的狀態改成 authorized；`add` 記下交出時的內容（有沒有聲音、當下是否在錄音）後直接回報成功，不交給系統。開著時 `-debugQuietPrompts` 不在接點攔下（反正不會發到畫面）。
   - **卡住等待**（`maquiet center hold on|off`、`maquiet center release`）：假通知中心開著時，查權限、授權詢問的回覆先卡住，`release` 才放行（hold 還開著時下一段等待會再卡住），用來在等待中切換錄音狀態；`maquiet events` 的 `pending` 是卡住幾個。
+  - **切回真實（`maquiet center real`）不丟掉卡住的回呼（FIX2-UF5）：** 先清掉假狀態，再把卡住的回呼一律以「取消」完成：查權限的回呼交回系統查到的真實設定、授權詢問回答「不允許」，記成 `cancelled:<哪一段>`；async 的呼叫都會收尾，不會一直等。
+  - **`-debugQuietPrompts` 的出口防護（FIX2-UF5）：** 只要 `-debugQuietPrompts` 是 YES，DEBUG 版的兩個真實出口一律不碰系統：
+    - 授權詢問（交換過的 `requestAuthorization`）：假通知中心沒開時不呼叫系統，回答「不允許」，記成 `blocked:request`；
+    - 送出（`ma_quietAdd` 轉交原本的 `add` 之前）：假通知中心沒開時不交給系統，以錯誤完成 completion（`Notifier.post` 記一筆 notification failed），記成 `blocked:add`。
+    - 所以假通知中心關掉時還在等的工作（切回真實前已經開始的、剛被放行的、切回時以取消完成的）走到出口也會被攔下，不會在使用者畫面上跳出通知或授權詢問。接點的攔截（查權限前）照舊。
+  - **失效對照 `maquiet guard off|on`：** 拿掉上面的出口防護；為了安全，這時走到出口也**不真的呼叫系統**，只記成 `real:request`、`real:add`（表示「沒有防護時這裡會交給系統」）再以同樣方式完成。
   - **失效對照 `maquiet early on|off`**：改回修正前的判斷時間（在 `post` 開頭判斷、交出時不再判斷）。
 
 ### F20.3 驗證（check.sh 第 22 項，`scripts/fork/f20-quiet-recording-check.py`）
@@ -2296,6 +2302,10 @@ requirements F20。上游 5.7.0、5.7.1（AGPL）也修了這個問題；fork �
   - 錄音中 `maquiet notify`，卡在查權限時停止錄音，放行 → 交出時**有聲音**；
   - 第一次授權（`notDetermined`）：不在錄音時 `notify`，卡在查權限、開始錄音、再卡在授權詢問，放行 → 交出時沒有聲音，而且經過了授權詢問；
   - 失效對照：`maquiet early on` 時前兩項反過來（有聲音、沒有聲音），測試要判成不符。
+  - 每一項結束、切回 `center real` 之前，等卡住的回呼清空（`pending` 為 0）。
+- **切回真實時的進行中工作（FIX2-UF5）：** 假通知中心開著、卡在查權限時直接 `maquiet center real`（模擬審查指出的時序：切回時還有工作在等）：
+  - 卡住的回呼以取消完成（有 `cancelled:settings`）；工作收尾時走到授權詢問或送出，被出口防護攔下（有 `blocked:request` 或 `blocked:add`），**沒有任何 `real:*`**（沒有一筆會交給真的系統）；
+  - 失效對照：`maquiet guard off` 時同樣的時序出現 `real:request` 或 `real:add`，測試要判成不符。
 - 整個過程不真的出聲：試跑模式的紀錄每一筆都是「沒有真的播」。
 - 其他：#7（暫停麥克風；⌃⌥⌘M 經過 fork 的包裝）、#12。
 
