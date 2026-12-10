@@ -1,7 +1,8 @@
 // DF5 的資料競態檢查（fork design §F-UP 的 §50.2、DF5；PLAN-fork-5.0 §8.1 第 11 項）。
 // LockedValue 由 run.sh 從 Sources/Shiyin/Capture/AudioSources.swift 原樣取出（LockedValue.swift），不碰硬體：
 // 背景佇列（同 Recorder 的 deviceQueue）一直 start()（讀 UID、寫 current），主執行緒同時一直換 UID、讀 current。
-// 參數 locked：照 MicrophoneSource、FileSource 的寫法用 LockedValue 存；plain：改回普通屬性（對照組，TSan 應該報告競態）
+// 參數 locked：照 MicrophoneSource、FileSource 的寫法用 LockedValue 存；plain：改回普通屬性（對照組，TSan 應該報告競態）。
+// run.sh 另外用拿掉 lock.withLock 的 LockedValue 編一份跑 locked（nolock 對照組）。要用 -O -wmo 編：泛型特化後 TSan 才看得到 LockedValue 裡的讀寫
 import Foundation
 
 struct Device: Equatable { var uid: String; var name: String }
