@@ -592,10 +592,9 @@ final class JobRunner {
             try db.reassignSpeakers(job.meetingId, segmentSpeakers: zip(segments, assigned).compactMap { s, n in s.id.map { ($0, n) } },
                                     voices: voices, inherited: inherited)
             try db.setSpeakerCheck(job.meetingId, output.quality?.mergeRisk)
-            ForkSpeakerTags.afterTranscription(db, job.meetingId, job: job)   // MA-FORK(F2)：照新的說話者重新對（F2.10）；帶這次工作的回執（F16）
             // 沿用使用者取的名字：用新的、比較乾淨的分群重新學聲紋（自動帶入的名字本來就不學）。
             // 使用者說過不要用這個人的聲音（R130.2）：照名字沿用那個選擇，不偷偷學回去（design §104.1）
-            try ForkVoiceRebuild.relearnInherited(db, job.meetingId, inherited: inherited)   // MA-FORK(F16)：旗標以重建交易寫好的為準（fork design §F16.3）
+            try ForkVoiceRebuild.afterRediarize(db, job.meetingId, job: job, inherited: inherited)   // MA-FORK(F16)：標記照新的說話者重新對（F2.10）、旗標以重建交易寫好的為準（§F16.3；第六次整併）
             if AppSettings.voiceprints { try db.matchVoiceprints(job.meetingId) }
             if AppSettings.summarizerReady, try db.speakers(job.meetingId).contains(where: { $0.nameSource == "default" }) {
                 try db.enqueue(job.meetingId, kind: .nameSpeakers)

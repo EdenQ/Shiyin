@@ -21,6 +21,7 @@ json_schema 時把 schema 交給 codex 的 --output-schema；退回 JSON 模式�
   {"fail_once": 503, "retry_after": 2}   設定之後的第一個請求回這個狀態碼，之後正常（測自動重試）；
                                    可以加 "fail_message"（例如帳戶沒有額度的 429）
   {"responses": {"corrections": {…}}}    換掉某種回應的內容：notes、corrections、speakerNames、keywords、answer、clean
+  {"notes_sequence": [{…}, {…}]}  會議紀錄的回應依序用這幾份（每回一次拿掉第一份，用完回到 responses／預設；fork F21 測連續修正）
   {}                               改回預設
 """
 import threading
@@ -34,7 +35,10 @@ import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 USE_CODEX = "--codex" in sys.argv
-ARGS = [a for a in sys.argv[1:] if a != "--codex"]
+# --mode-file <路徑>：每個請求前看這個檔，改過（mtime 變了）就換成檔案裡的 MODE（跟 POST /__mode 一樣）；
+# 測試腳本連不到 127.0.0.1 時（例如在沙箱裡跑）用這個改行為
+MODE_FILE = sys.argv[sys.argv.index("--mode-file") + 1] if "--mode-file" in sys.argv else None
+ARGS = [a for i, a in enumerate(sys.argv[1:], 1) if a != "--codex" and a != "--mode-file" and sys.argv[i - 1] != "--mode-file"]
 LOG = ARGS[0]
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 18766
 MODE = {}
@@ -56,6 +60,21 @@ SPEAKER_NAMES = {"speakerNames": []}
 KEYWORDS = {"keywords": ["假伺服器"]}
 ANSWER = {"answer": "假伺服器的回答。", "found": True, "citations": [{"time": "00:05", "quote": "這是假伺服器回傳的摘要。"}]}
 FAILED_ONCE = threading.Lock()
+MODE_STAMP = [None]
+
+
+def reload_mode():
+    if not MODE_FILE:
+        return
+    try:
+        stamp = os.stat(MODE_FILE).st_mtime_ns
+    except OSError:
+        return
+    if stamp != MODE_STAMP[0]:
+        MODE_STAMP[0] = stamp
+        with open(MODE_FILE, encoding="utf-8") as f:
+            MODE.clear()
+            MODE.update(json.load(f) or {})
 
 
 def ask_codex(messages, schema):
@@ -86,6 +105,8 @@ def answer_for(text):
                                 ("clean", CLEAN, ("save_clean_transcript", '"lines"'))):
         if any(m in text for m in marks):
             return custom.get(key, default)
+    if MODE.get("notes_sequence"):
+        return MODE["notes_sequence"].pop(0)
     return custom.get("notes", NOTES)
 
 
@@ -130,6 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
+        reload_mode()
         raw = self.rfile.read(int(self.headers.get("content-length", 0)))
         try:
             body = json.loads(raw)

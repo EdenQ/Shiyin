@@ -2353,7 +2353,8 @@ requirements F21。上游 5.7.0（AGPL）也修了這個問題；fork 不看、�
   - 回答的題目在前一個修正後不見了或改了字：照樣送整理工具（回答本身還是對的），確認、略過找不到就不做事。
 - **DEBUG（`Fork/Review/ReviewQueueDebug.swift`，指令 `mareviewqueue`）：**
   - `mareviewqueue state <輸出.json>`：這場的 `revise` 工作（狀態、題目、`maResolved`）、修正中的題號、最近的提示；
-  - `mareviewqueue off|on`：off 是失效對照，`submit` 一律回 nil（回到上游：處理中就擋）。
+  - `mareviewqueue off|on`：off 是失效對照，`submit` 一律回 nil（回到上游：處理中就擋）；
+  - `mareviewqueue reapply off|on`：off 是失效對照，修正做完時不再拿掉期間確認、略過的題目。
 
 ### F21.3 驗證（check.sh 第 23 項，`scripts/fork/f21-review-queue-check.py`）
 
@@ -2364,7 +2365,9 @@ requirements F21。上游 5.7.0（AGPL）也修了這個問題；fork 不看、�
   - 排了第 2、3 個 `revise`（第 2、4 題各一個），照順序；第 1～4 題都算修正中（不出現在待確認）；第 3 題馬上從紀錄拿掉，第 1 個做完存回後也不會再出現；
   - 假伺服器依序收到 3 個修正請求，回答分別是第 1、2、4 題的，沒有重複、沒有少；全部做完、沒有失敗。
 - 同一題再送一次（排隊中）：不會多排一個。
-- 失效對照：`mareviewqueue off` 時同樣的流程，第 2 題被「還在處理中」擋下、只有 1 個 `revise`，測試要判成不符。
+- 取消：修正中、排隊中按「取消」（`cancel`），兩個都取消、題目回到待確認、排著的不再送整理工具。
+- 失效對照：`mareviewqueue off` 時同樣的流程，第 2 題被「還在處理中」擋下、只有 1 個 `revise`，測試要判成不符；`mareviewqueue reapply off` 時，修正中確認的第 3 題被第 1 個修正存回的舊紀錄蓋回來。
+- 假整理工具：`notes_sequence` 依序回幾份會議紀錄（第 1 個故意回還有第 3 題的舊紀錄）；測試腳本可能在連不到 127.0.0.1 的沙箱裡跑，改行為用 `--mode-file`（假伺服器每個請求前看這個檔），不用 `POST /__mode`。
 - 其他：#12、#5、#17（第六次整併）。
 
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）

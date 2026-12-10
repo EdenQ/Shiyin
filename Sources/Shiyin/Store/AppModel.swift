@@ -144,7 +144,7 @@ struct MeetingDetail: Equatable {
         revisingReviewItems = []
         if let job = latestJob, job.kind == .revise, job.status == .queued || job.status == .running, let items = notes?.reviewItems,
            let payload = try? JSONDecoder().decode(RevisePayload.self, from: Data((job.payload ?? "{}").utf8)) {
-            let asked = Set(payload.answers.map(\.question))
+            let asked = ForkReviewQueue.asked(meeting.id, payload)   // MA-FORK(F21)：加上這場其他排隊中、執行中的修正（fork design §F21.2）
             revisingReviewItems = Set(items.indices.filter { asked.contains(items[$0].question) })
         }
         let hidden = revisingReviewItems
@@ -1513,9 +1513,7 @@ final class AppModel {
             guard try db.mergeSpeakers(id, from: from, into: into,
                                        label: String(localized: "把「\(fromName)」合併到「\(intoName)」")) != nil else { return }
             // 使用者取的名字：用合併後的聲紋重新學（自動帶入的名字不學，design §21.4）
-            if AppSettings.voiceprints, source == "manual" || source == "suggestion" || source == "tag" {   // MA-FORK(F2)：標記的名字也重新學（F2.9）
-                try ForkVoiceLearn.learn(db, id, idx: into, name: intoName, source: source ?? "manual", reason: .merge)   // MA-FORK(F16)：旗標已在合併交易裡決定（§F16.4）
-            }
+            try ForkVoiceLearn.learnAfterMerge(db, id, into: into, name: intoName, source: source)   // MA-FORK(F16)：標記的名字也重新學（F2.9）；旗標已在合併交易裡決定（§F16.4；第六次整併）
             noticeMessage = String(localized: "已把「\(fromName)」合併到「\(intoName)」。要復原的話，點說話者的名字選「復原」。")
         }
     }
@@ -1713,6 +1711,7 @@ final class AppModel {
     /// 回傳是否送出成功；失敗時畫面上的回答要留著
     @discardableResult
     func submitReview(answers: [Int: String], dismissed: Set<Int>) -> Bool {
+        if let queued = ForkReviewQueue.submit(self, answers: answers, dismissed: dismissed) { return queued }   // MA-FORK(F21)：前一批還在依回答修正時排在後面（fork design §F21）
         guard let id = selection, let detail, let notes = detail.notes, readyForAction(id) else { return false }
         let language = detail.meeting.meetingLanguage
         // 回答分三類（design §31.3）：確認（是非題回答「是」、沒填答案）和略過直接從紀錄移除，不送整理工具（R41.4、D103）；

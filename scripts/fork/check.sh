@@ -2,7 +2,7 @@
 # fork 的回歸檢查（fork design §F0.4；PLAN-fork-5.0 §8.1、階段 3a）：一個指令跑完能自動化的 1～12 項，輸出 markdown 摘要。
 # 用法：scripts/fork/check.sh [--quick] [--only 3,5,I1] [--base-app <舊版.app> | --base-ref <tag>] [--out <資料夾>] [--keep] [--clean-cache]
 #   --quick        只跑靜態的（不建 app、不開 DEBUG 版）：3（原始碼）、4（repo）、T、W、I1、I2、L、11、12
-#   --only         只跑這幾項（逗號分隔，只收 1～22、I1、I2、L、T、W、S；不認得或一項都沒有就 exit 2）；
+#   --only         只跑這幾項（逗號分隔，只收 1～23、I1、I2、L、T、W、S；不認得或一項都沒有就 exit 2）；
 #                  需要的建置、DEBUG 版會自己做（加 --quick 時 3、4 只做靜態的部分，選到的其他項目照常建置）
 #   --base-app     品牌逐鍵比對的基準；預設用 HEAD^ 之前最近的 fork tag 在本機建（快取在 ~/Library/Caches/ShiyinBuild/check/base/<tag>）
 #   --out          摘要、log、截圖放這裡（預設 $TMPDIR/shiyin-check-<時間>）
@@ -387,6 +387,13 @@ i_f20() {   # F20 錄音中不出聲（fork design §F20.3）：-maDebugDrySound
   stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
   EVID="logs/22.log、f20/"; return $c
 }
+i_f21() {   # F21 待確認連續回答（fork design §F21.3）：假整理工具（llmprovider、llmurl 只放記憶體）加延遲；另外開一次 DEBUG 版、排在最後
+  stop_debug || { NOTE="前一個 DEBUG 版結束不了"; return 1; }
+  start_debug zh-Hant || { NOTE="DEBUG 版開不起來（必要條件見 log）"; return 1; }
+  run python3 "$ROOT/scripts/fork/f21-review-queue-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f21" --control; local c=$?
+  stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
+  EVID="logs/23.log、f21/"; return $c
+}
 i_f12() {   # F12 聲紋（fork design §F12.8）：會刪會議、刪人，另外開一次 DEBUG 版（新的暫存 SHIYIN_HOME），排在 S 之後
   stop_debug || { NOTE="前一個 DEBUG 版結束不了"; return 1; }
   start_debug zh-Hant || { NOTE="DEBUG 版開不起來（必要條件見 log）"; return 1; }
@@ -451,7 +458,7 @@ if want 4 && grep -q '^SKIP' "$OUT/logs/4.log" 2>/dev/null; then   # 唯一定�
   add_row 4u "CI 的更新網址（vars.SHIYIN_UPDATE_URL）" SKIP 0 logs/4.log "$(grep '^SKIP' "$OUT/logs/4.log" | head -1 | cut -c6-90)"
 fi
 SESSION_REASON=""
-if want 5 || want 6 || want 7 || want 9 || want 10 || want 14 || want 15 || want 16 || want 17 || want 18 || want 19 || want 20 || want 21 || want 22 || want S; then
+if want 5 || want 6 || want 7 || want 9 || want 10 || want 14 || want 15 || want 16 || want 17 || want 18 || want 19 || want 20 || want 21 || want 22 || want 23 || want S; then
   DEBUG_WANTED=1; HANDLERS_REQUIRED=1
   # 必要條件（fork design §F0.4）：任一步不成立，5～10、14、15、S 全部 FAIL，不會沒核對就照跑
   {
@@ -477,9 +484,10 @@ if want 5 || want 6 || want 7 || want 9 || want 10 || want 14 || want 15 || want
     item 19 "F17 匯入的防護（封包匯入失敗不刪錄音資料夾、外面來的時間不當掉）" i_f17
     item 21 "F19 外部程式不再等背景程序（失敗 2 秒內回報、大量輸出完整、取消結束整個群組）" i_f19
     item 22 "F20 錄音中不出聲（提示音、通知的聲音；不在錄音時照舊）" i_f20
+    item 23 "F21 待確認連續回答（修正中再回答排在後面、依序、不遺失不重複）" i_f21
   else
     cat "$OUT/logs/debug-start.log"
-    for id in 5 6 7 18 20 9 10 14 S 16 15 17 19 21 22; do item "$id" "DEBUG 版的項目" i_session_fail; done
+    for id in 5 6 7 18 20 9 10 14 S 16 15 17 19 21 22 23; do item "$id" "DEBUG 版的項目" i_session_fail; done
   fi
 fi
 item 11 "DF5（TSan LockedValue）" i_tsan
