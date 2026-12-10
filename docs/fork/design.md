@@ -82,7 +82,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 20 | F18 多聲道麥克風 | `scripts/fork/f18-mic-downmix-check.py`（§F18.3）：離線用真的 `StreamConverter` 原始碼和 fork 的降聲道編成小程式，1、2、3、4、6 聲道（有／沒有 layout、interleaved／non-interleaved、Float32／Int16）的輸出振幅，1、2 聲道跟修改前逐位元組相同；app 內用 DEBUG `maaudio downmix` 把多聲道音檔餵進真的 `StreamConverter`；失效對照（`maaudio downmix off`）3 聲道回到全 0。不開麥克風，在第一次開的 DEBUG 版裡跑 |
 | 21 | F19 外部程式不再等背景程序 | `scripts/fork/f19-subprocess-check.py --control`（§F19.3）：離線用真的 `Subprocess.swift` 和 fork 的實作編成小程式，馬上失敗卻有背景程序佔著管線、大量輸出、取消、逾時，失效對照（上游的寫法）；app 內另外開一次 DEBUG 版（`-debugToolDirectory` 指到假的 claude），示範會議重新整理：失敗、成功、取消，`masubprocess off` 做失效對照 |
 | 22 | F20 錄音中不出聲 | `scripts/fork/f20-quiet-recording-check.py --control`（§F20.3）：另外開一次 DEBUG 版（`-maDebugDrySounds YES` 從啟動就不真的出聲、`-debugQuietPrompts YES`），`record-sim` 錄音中按 ⌃⌥⌘B、⌃⌥⌘M、截圖的音效、通知（含真的別場轉錄完成）都沒有聲音，不在錄音時照舊有聲音；假通知中心卡住查權限、授權詢問時切換錄音，交出時照當下狀態；切回真實時進行中的工作不會碰真的系統；`maquiet off`、`maquiet early on`、`maquiet guard off` 做失效對照 |
-| 23 | F21 待確認連續回答 | `scripts/fork/f21-review-queue-check.py --control`（§F21.3）：另外開一次 DEBUG 版，假整理工具加延遲，修正中連續回答、確認，依序排、不遺失、不重複、確認的題目不回來；`mareviewqueue off` 做失效對照 |
+| 23 | F21 待確認連續回答 | `scripts/fork/f21-review-queue-check.py --control`（§F21.3）：另外開一次 DEBUG 版，假整理工具加延遲，修正中連續回答、確認，依序排、不遺失、不重複、確認的題目不回來；意外結束達上限（`kill -9` 後重開）確認的題目也不回來、重開不重做；`mareviewqueue off`、`reapply off`、`-maReviewQueueStartupOff YES` 做失效對照 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
 | 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh`：取出 `Fork/DF5/LockedValue.swift`，用 `-sanitize=thread -O -wmo` 編成小程式（泛型要特化，TSan 才看得到 `LockedValue` 裡的讀寫），15 段 × 2,000 輪、每段有起跑屏障、`TSAN_OPTIONS=history_size=7`。三種各跑 3 次：`locked`（照 AudioSources 用 `LockedValue`）任何一次有競態報告就 FAIL；`plain`（普通屬性）和 `nolock`（同一份 `LockedValue` 把 `lock.withLock` 拿掉）任何一次沒報告就 FAIL（對照無效）（DF5FLAKY，2026-12-10） |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
@@ -2340,21 +2340,26 @@ requirements F21。上游 5.7.0（AGPL）也修了這個問題；fork 不看、�
     - 這場有排隊中或執行中的 `revise`，而且排隊中、執行中的非輔助工作全都是 `revise`（有別的處理照上游擋）。
   - 分類跟上游一樣（`YesNoAnswer`）：確認、「不是」沒填答案（等於略過）、略過、要改內容。要改內容的回答有、但整理工具沒設定或有問題時，照上游的訊息擋下（回 false，回答留著）。
   - **不重複：** 題目已經在排隊中或執行中的 `revise` 裡（同一題文字）就不再排。
-  - **確認、略過：** 照上游馬上 `resolveReviewItems`；另外把它們的題目文字記進**執行中那個 `revise`** 的 payload（`RevisePayload` 以外的欄位 `maResolved`，上游解碼時忽略）。那個工作做完時（見下面），fork 依題目文字再從紀錄拿掉一次：整理工具用的是開始時的紀錄，存回時這些題目會跑回來。
+  - **確認、略過：** 照上游馬上 `resolveReviewItems`；另外把它們的題目文字記進**執行中那個 `revise`** 的 payload（`RevisePayload` 以外的欄位 `maConfirmed`、`maDismissed`，上游解碼時忽略）。那個工作做完時（見下面），fork 依題目文字再從紀錄拿掉一次：整理工具用的是開始時的紀錄，存回時這些題目會跑回來。
   - **要改內容的回答：** 排一個新的 `revise`（`db.enqueue`，跟上游同一個方法），照 id 排在前一個後面；整理工具一次一個，所以前一個做完才開始、讀的是前一個存回的紀錄。
   - 提示「已排在目前的修正之後，完成後接著處理」（新字串，l10n）；其餘跟上游一樣（`reviewFinished`、匿名統計），回 true（畫面清掉這幾題的回答）。
-- **修正中的題目（接點 2）：** `linkReviewItems` 裡 `let asked = Set(payload.answers.map(\.question))` 改成 `let asked = ForkReviewQueue.asked(meeting.id, payload)`：最新那個 `revise` 的題目，加上這場其他排隊中、執行中的 `revise` 的題目和 `maResolved`。上游只看最新一個，排了兩個時前一個的題目會又出現（可以再答一次）。
-- **做完時再拿掉確認、略過：** `ForkReviewQueue.install`（`ForkStartup`）包住 `runner.onFinished`（跟 F20 包 `GlobalHotKey.onMic` 一樣）：`revise` 做完或失敗時，payload 有 `maResolved` 就依題目文字（`MeetingNotes.questionKey`）從現在的紀錄拿掉，再呼叫上游原本的 `onFinished`。`onFinished` 在 `JobRunner.execute` 裡、下一個工作開始之前同步呼叫，所以下一個 `revise` 讀到的紀錄已經拿掉了。被取消的工作不會呼叫 `onFinished`：題目回到待確認（跟上游取消時一樣）。
+- **修正中的題目（接點 2）：** `linkReviewItems` 裡 `let asked = Set(payload.answers.map(\.question))` 改成 `let asked = ForkReviewQueue.asked(meeting.id, payload)`：最新那個 `revise` 的題目，加上這場其他排隊中、執行中的 `revise` 的題目和 `maConfirmed`、`maDismissed`。上游只看最新一個，排了兩個時前一個的題目會又出現（可以再答一次）。
+- **做完時再拿掉確認、略過：** `ForkReviewQueue.install`（`ForkStartup`）包住 `runner.onFinished`（跟 F20 包 `GlobalHotKey.onMic` 一樣）：`revise` 做完或失敗時，payload 有 `maConfirmed`、`maDismissed` 就依題目文字（`MeetingNotes.questionKey`）從現在的紀錄拿掉，再呼叫上游原本的 `onFinished`。`onFinished` 在 `JobRunner.execute` 裡、下一個工作開始之前同步呼叫，所以下一個 `revise` 讀到的紀錄已經拿掉了。被取消的工作不會呼叫 `onFinished`：題目回到待確認（跟上游取消時一樣）。
 - **model、資料庫從哪裡讀：** `install` 記下的 model（弱參照）和它的 `db`；`asked` 在 `MeetingDetail` 裡呼叫，用 `LockedValue` 存的資料庫參照，不跨執行緒碰 model。
 - **邊界（requirements F21.3）：** 都交給上游處理排隊工作的方式，fork 不另外存東西。
   - 移到垃圾桶、永久刪除、「取消」：上游 `runner.cancel(meetingId:)` 取消這場所有排隊中、執行中的工作，排著的 `revise` 一起取消；永久刪除時工作跟著會議刪掉。
-  - 結束 app：排著的 `revise` 在資料庫裡，下次開啟照 priority、id 接著做；執行中的改回排隊、從頭重做，`maResolved` 在 payload 裡，做完照樣再拿掉。
+  - 結束 app：排著的 `revise` 在資料庫裡，下次開啟照 priority、id 接著做；執行中的改回排隊、從頭重做，`maConfirmed`、`maDismissed` 在 payload 裡，做完照樣再拿掉。
+  - **意外結束達上限（FIX-UF4，REV-UF4 P2）：** 上游 `JobRunner.start` 先 `requeueRunning()`：執行中的工作 `crashes + 1`，達 2 次直接改成 failed，**不經過 `onFinished`**。如果 `revise` 已經存回紀錄（`saveNotes`）、還沒到 `onFinished` 就意外結束（連續兩次），確認、略過的題目會留在存回的紀錄裡、永久回來。做法：`ForkReviewQueue.install`（`ForkStartup`，在 `runner.start()` 之後；兩個都在主執行緒同步跑完，工作迴圈的 `Task` 要等它們跑完才開始取工作）掃這種工作再拿掉一次：
+    - 對象：`kind = revise`、`status = failed`、payload 有 `maConfirmed` 或 `maDismissed`、還沒處理過的。不看 `crashes` 的門檻（上游改門檻也不受影響），一般失敗的在 `onFinished` 已經處理、有記號，不會再做。
+    - 冪等：拿掉之後（不論有沒有找到題目）在 payload 記 `maReapplied = <這個工作的 id>`；`onFinished` 的路徑也記。以後再開 app 不再做，所以之後的修正又問了同一題文字時不會被舊工作拿掉。「重試」會複製 payload 成新的工作，記號的 id 不同，新工作照樣處理。
+    - 拿掉的做法跟 `onFinished` 同一段（依題目文字、`resolveReviewItems`）。不新增上游接點。
   - 前一個失敗：下一個照樣開始；失敗那一批的題目不再算修正中，回到待確認。
   - 回答的題目在前一個修正後不見了或改了字：照樣送整理工具（回答本身還是對的），確認、略過找不到就不做事。
 - **DEBUG（`Fork/Review/ReviewQueueDebug.swift`，指令 `mareviewqueue`）：**
-  - `mareviewqueue state <輸出.json>`：這場的 `revise` 工作（狀態、題目、`maResolved`）、修正中的題號、最近的提示；
+  - `mareviewqueue state <會議 id> <輸出.json>`：這場的 `revise` 工作（狀態、錯誤、題目、`maConfirmed`、`maDismissed`、`maReapplied`）、修正中的題號、最近的提示；
   - `mareviewqueue off|on`：off 是失效對照，`submit` 一律回 nil（回到上游：處理中就擋）；
   - `mareviewqueue reapply off|on`：off 是失效對照，修正做完時不再拿掉期間確認、略過的題目。
+  - 啟動參數 `-maReviewQueueStartupOff YES`（只有 DEBUG 讀，只在這次執行有效、不寫設定）：失效對照，啟動時不掃意外結束達上限的 `revise`（掃描在 `install` 裡、控制通道還沒開，所以用啟動參數）。
 
 ### F21.3 驗證（check.sh 第 23 項，`scripts/fork/f21-review-queue-check.py`）
 
@@ -2368,6 +2373,9 @@ requirements F21。上游 5.7.0（AGPL）也修了這個問題；fork 不看、�
 - 取消：修正中、排隊中按「取消」（`cancel`），兩個都取消、題目回到待確認、排著的不再送整理工具。
 - 失效對照：`mareviewqueue off` 時同樣的流程，第 2 題被「還在處理中」擋下、只有 1 個 `revise`，測試要判成不符；`mareviewqueue reapply off` 時，修正中確認的第 3 題被第 1 個修正存回的舊紀錄蓋回來。
 - 假整理工具：`notes_sequence` 依序回幾份會議紀錄（第 1 個故意回還有第 3 題的舊紀錄）；測試腳本可能在連不到 127.0.0.1 的沙箱裡跑，改行為用 `--mode-file`（假伺服器每個請求前看這個檔），不用 `POST /__mode`。
+- 意外結束達上限（FIX-UF4）：回答第 1 題、修正中確認第 3 題（記進 payload）後 `kill -9`；app 關著時把紀錄改回還有第 3 題的舊紀錄（等於已經存回）、`crashes` 設 1（等於前一次意外結束），重開：
+  - 失效對照：帶 `-maReviewQueueStartupOff YES` 開，工作被上游標成 failed（「意外結束了 2 次」），第 3 題還在（復活）；
+  - 不帶參數再開：第 3 題拿掉、payload 有 `maReapplied`；把第 3 題再放回紀錄（等於之後的修正又問了同一題）後重開：第 3 題留著（冪等，不重做）。
 - 其他：#12、#5、#17（第六次整併）。
 
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
@@ -2495,4 +2503,4 @@ requirements F21。上游 5.7.0（AGPL）也修了這個問題；fork 不看、�
 | DF26 | F18 的降聲道遇到有聲音的聲道互相抵消時（混音能量 ÷（有聲聲道平均能量 ÷ 有聲聲道數）< 0.4，回到平均要 > 0.6；REV2-B1 改成依聲道數校正，互不相關時約 1），改用一條穩定的有聲聲道（還夠大聲就不換，否則換最大聲的），模式或聲道換了時前 256 個樣本淡入；格式改變或回到 1、2 聲道時重新判斷；狀態用 associated object 掛在 `StreamConverter` 上（REV-B1、REV2-B1，2026-12-09） | 一律取最大聲的一條：兩個人各一個聲道時會丟掉另一個人。依相位翻轉後再平均：要估相位、對語音不穩定。在 `StreamConverter` 加屬性存狀態：多一個接點，會到 100。能量比不乘聲道數：N 條互不相關時是 1/N，多條不同的聲音被當成抵消（REV2-B1）。用 `NSMapTable` weak key 存狀態：key 清空後 value 可能留到表重新調整大小 |
 | DF27 | 外部程式（F19）由 fork 自己讀管線：非阻塞的 `DispatchSourceRead`、狀態都在一個序列 queue；CLI 結束後最多再等 2 秒，停之前只讀那一刻管線裡積著的位元組（`FIONREAD`，有上限）；用 `posix_spawn`＋`POSIX_SPAWN_SETPGROUP` 啟動，群組在啟動時確定，送完訊號才回收（REV-UF3）；取消、逾時時對 CLI 的程序群組 SIGTERM、3 秒後 SIGKILL；正常結束時不結束它留下的背景程序；接點從第五次整併騰出（ReleaseNotes 兩行併成 `Brand.releaseParagraph` 一行），維持 99（UF3，2026-12-09） | 照上游 5.5.3 的修法（AGPL）：授權不合。CLI 結束就馬上關掉管線：還在緩衝區裡沒讀的會被截掉。用 `availableData` 的阻塞讀取加逾時：逾時後讀取的執行緒還卡在 `read`，從別的執行緒關描述子會跟它搶、描述子號碼還可能被重用。固定等更久（10 秒）：沒有背景程序時本來就不等，有的時候只是讓失敗更慢。正常結束也結束整個群組：可能誤殺 CLI 刻意留下的程序（那是 CLI 的事）。沿用 `Process`、`run()` 之後才 `getpgid` 確認群組（上一版）：CLI 馬上結束時 `getpgid` 回 `ESRCH`，背景程序送不到（REV-UF3 P2-2）；沿用 `Process` 但直接假設群組編號等於 pid：是猜的，Foundation 沒有保證，而且 Foundation 自己回收後編號可能被重複使用。最後排空讀到 `EAGAIN`（上一版）：背景程序一直寫時停不下來（REV-UF3 P2-1）；截止就直接關、不讀：會截掉 CLI 寫的尾端。代價：啟動要自己處理描述子、訊號、環境變數，啟動失敗的錯誤類型跟上游不同。用第 100 個接點：使用者不要 |
 | DF28 | 錄音中 app 不出聲（F20）：通知在交給系統的那一刻（換掉 `UNUserNotificationCenter` 的 `add`）依當下錄音狀態拿掉聲音，`Notifier.post` 既有的接點只留 DEBUG 的攔截（FIX-UF5）；`NSSound` 的 `play` 在 fork 的啟動工作裡換成「錄音中不播」的版本；`NSBeep` 換不掉，改包 `GlobalHotKey` 的 `onMic`；錄音中含暫停麥克風；不新增接點，維持 99（UF5，2026-12-09） | 照上游 5.7.0、5.7.1 的修法（AGPL）：授權不合。逐一改 4 個呼叫點：要 4 個接點（現在 99/100）。在 `post` 開頭判斷（原本的做法）：查權限、第一次授權的等待可能跨過錄音的開始或停止，會用到舊的狀態（REV-UF5）。錄音中連通知也不發：使用者會漏掉轉錄完成、收音提醒這些資訊，問題只在聲音。暫停麥克風時照常出聲：電腦聲音那一軌照樣在錄、通知聲會進來，使用者也可能隨時繼續。換掉 `NSBeep` 的錯誤提示音改成畫面提示：上游本來就沒有畫面回饋，加文字要多翻譯、又只在少見的情形（只有一個音源時按 ⌃⌥⌘M）用到 |
-| DF29 | 待確認可以連續回答（F21）：前一批回答還在依回答修正時，後來的回答排成下一個 `revise` 工作（照 id 依序）；確認、略過馬上做，並記在執行中那個工作的 payload，做完時依題目文字再拿掉；修正中的題目算上這場所有排隊中、執行中的 `revise`；接點 2 行，從第六次整併騰出，維持 99（UF4，2026-12-10） | 照上游 5.7.0 的修法（AGPL）：授權不合。fork 自己存一份排隊（新資料表、做完再排）：要新的 migration、自己處理取消、刪除、結束 app，上游的工作佇列本來就做得到依序和保存。把後來的回答併進執行中的工作：已經送出去的請求改不了。取消執行中的、跟後來的合成一個重做：浪費一次整理，連續回答時一直重來。只排要改內容的、確認和略過照上游馬上做：前一個修正存回時會把它們蓋回來。用第 100 個接點：使用者不要 |
+| DF29 | 待確認可以連續回答（F21）：前一批回答還在依回答修正時，後來的回答排成下一個 `revise` 工作（照 id 依序）；確認、略過馬上做，並記在執行中那個工作的 payload，做完時依題目文字再拿掉；修正中的題目算上這場所有排隊中、執行中的 `revise`；接點 2 行，從第六次整併騰出，維持 99（UF4，2026-12-10）；意外結束達上限被上游標 failed、沒經過 `onFinished` 的，啟動時在 `install` 再拿掉一次，用 `maReapplied` 記號保持冪等，不加接點（FIX-UF4） | 照上游 5.7.0 的修法（AGPL）：授權不合。fork 自己存一份排隊（新資料表、做完再排）：要新的 migration、自己處理取消、刪除、結束 app，上游的工作佇列本來就做得到依序和保存。把後來的回答併進執行中的工作：已經送出去的請求改不了。取消執行中的、跟後來的合成一個重做：浪費一次整理，連續回答時一直重來。只排要改內容的、確認和略過照上游馬上做：前一個修正存回時會把它們蓋回來。用第 100 個接點：使用者不要 |
