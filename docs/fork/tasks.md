@@ -75,6 +75,13 @@
   - **C8 待確認送出的提示不精確**（上游 23bac137、f19f66b5，UPFIX C8；待確認）
     - 驗收：寫不進資料庫時不提示「已確認」；只有確認、略過時提示確認、略過了幾題。
 
+## 電腦沒在播聲音時不誤報重新連接（F22，design §F22、DF30；2026-12-10 使用者決定，5.5.3）
+
+- [ ] **TI1 電腦聲音的擷取還沒收到過聲音時不重開、不提示**（requirements F22；分支 `fix/f22-tap-idle`）：
+  - 做法：看門狗判斷中斷的那一行改問 `ForkTapIdle.stalled`；這次連接還沒收到資料就不算中斷，有別的程式在播放 10 秒以上才算（保底）。接點從第七次整併（DF5 改用 `@ForkLocked`）騰出，97。
+  - 驗證：check.sh #24（`record-sim` 雙聲道，DEBUG `matapidle silent` 模擬擷取從沒送資料、`recordstall` 模擬送過後中斷、`matapidle playing` 模擬別的程式在播放；`matapidle off` 失效對照）；#11（DF5 改用屬性包裝後 TSan 照樣：locked 沒報告、plain、nolock 有報告）、#5、#7、#12；實機（真的 tap）：隔離 DEBUG 版只錄電腦聲音，沒播放 60 秒沒有 stalled、restarted、提示，`afplay` 播一段後電腦聲音那一軌從播放開始就有聲音。
+  - 還差：複審、合併；使用者用正式版錄一段沒播放的、再播一段影片看看。
+
 ## 聲紋學習照使用者的選擇（F16，design §F16、DF20；2026-12-01 使用者決定，REV-F16spec～REV6-F16spec 修訂）
 
 只做 Mac。5.5.2（build 38）發布。
