@@ -23,7 +23,8 @@ extension ForkDebug {
                 let object = ForkReviewQueue.payloadObject(job.payload)
                 return ["id": job.id ?? 0, "status": job.status.rawValue, "error": job.error ?? "",
                         "answers": (object["answers"] as? [[String: Any]] ?? []).map { ["question": $0["question"] ?? "", "answer": $0["answer"] ?? ""] },
-                        "confirmed": object[ForkReviewQueue.confirmedKey] ?? [], "dismissed": object[ForkReviewQueue.dismissedKey] ?? []]
+                        "confirmed": object[ForkReviewQueue.confirmedKey] ?? [], "dismissed": object[ForkReviewQueue.dismissedKey] ?? [],
+                        "reapplied": object[ForkReviewQueue.reappliedKey] ?? NSNull()]
             }
             let notes = ((try? model.db.meeting(id)) ?? nil)?.decodedNotes
             let shown = model.detail?.meeting.id == id ? model.detail : nil

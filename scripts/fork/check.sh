@@ -392,6 +392,20 @@ i_f21() {   # F21 待確認連續回答（fork design §F21.3）：假整理工�
   start_debug zh-Hant || { NOTE="DEBUG 版開不起來（必要條件見 log）"; return 1; }
   run python3 "$ROOT/scripts/fork/f21-review-queue-check.py" "$HOME_DIR" "$CTL" --out "$OUT/f21" --control; local c=$?
   stop_debug || { NOTE="DEBUG 版結束不了"; return 1; }
+  # 意外結束達上限（§F21.3，FIX-UF4）：新的暫存 SHIYIN_HOME；seed 裡 kill -9，關著改資料庫，再開三次（對照、修正、冪等）
+  local f21="$ROOT/scripts/fork/f21-review-queue-check.py" phase
+  start_debug zh-Hant || { NOTE="DEBUG 版開不起來（意外結束）"; return 1; }
+  run python3 "$f21" "$HOME_DIR" "$CTL" --out "$OUT/f21" --phase crash-seed --kill-pid "$DBG_PID" --app "$TEST_APP" || c=1
+  if owned_pid "$DBG_PID" "$TEST_APP"; then stop_debug; NOTE="意外結束的前置沒有走到 kill -9"; return 1; fi
+  DBG_PID=""
+  run python3 "$f21" "$HOME_DIR" "$CTL" --out "$OUT/f21" --phase crash-prepare || return 1
+  for phase in crash-control crash-fix crash-idem; do
+    if [ "$phase" = crash-control ]; then DBG_EXTRA="-maReviewQueueStartupOff YES"; else DBG_EXTRA=""; fi
+    KEEP_HOME=1 start_debug zh-Hant || { DBG_EXTRA=""; NOTE="重開 DEBUG 版開不起來（$phase）"; return 1; }
+    DBG_EXTRA=""
+    run python3 "$f21" "$HOME_DIR" "$CTL" --out "$OUT/f21" --phase "$phase" || c=1
+    stop_debug || { NOTE="DEBUG 版結束不了（$phase）"; return 1; }
+  done
   EVID="logs/23.log、f21/"; return $c
 }
 i_f12() {   # F12 聲紋（fork design §F12.8）：會刪會議、刪人，另外開一次 DEBUG 版（新的暫存 SHIYIN_HOME），排在 S 之後

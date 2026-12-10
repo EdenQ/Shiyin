@@ -23,6 +23,8 @@ enum ForkReviewQueue {
     /// payload 裡 fork 自己的欄位（上游的 `RevisePayload` 解碼時忽略）
     nonisolated static let confirmedKey = "maConfirmed"
     nonisolated static let dismissedKey = "maDismissed"
+    /// 已經依這個工作再拿掉過（值是工作 id；「重試」複製 payload 成新工作時 id 不同，照樣處理）
+    nonisolated static let reappliedKey = "maReapplied"
 
     /// 啟動工作（`ForkStartup.install`，排在上游設好 `runner.onFinished` 之後）
     static func install(_ model: AppModel) {
@@ -32,8 +34,29 @@ enum ForkReviewQueue {
         database.value = model.db
         let upstream = model.runner.onFinished
         model.runner.onFinished = { job, error in
-            if job.kind == .revise, !reapplyDisabled.value { reapplyResolved(job) }   // 存回的紀錄把確認、略過的題目蓋回來了：再拿掉
+            if job.kind == .revise, !reapplyDisabled.value, let jobId = job.id {   // 存回的紀錄把確認、略過的題目蓋回來了：再拿掉
+                reapplyResolved(model.db, jobId: jobId, meetingId: job.meetingId, startup: false)
+            }
             upstream?(job, error)
+        }
+        recoverCrashed(model.db)
+    }
+
+    /// 意外結束達上限的修正（fork design §F21.2，FIX-UF4）：上游 `requeueRunning` 直接標 failed、不經 `onFinished`，
+    /// 已經存回的紀錄裡確認、略過的題目會留著。`install` 在 `runner.start()`（`requeueRunning`）之後、同一輪主執行緒裡呼叫，
+    /// 工作迴圈還沒開始取工作；還沒處理過（沒有 `maReapplied` 記號）的再拿掉一次
+    private static func recoverCrashed(_ app: AppDatabase) {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "maReviewQueueStartupOff") { log.info("F21: startup reapply off (debug)"); return }   // 失效對照
+        #endif
+        let jobs = (try? app.pool.read { d in
+            try Job.filter(Column("kind") == JobKind.revise.rawValue && Column("status") == JobStatus.failed.rawValue
+                           && (Column("payload").like("%\(confirmedKey)%") || Column("payload").like("%\(dismissedKey)%")))
+                .order(Column("id")).fetchAll(d)
+        }) ?? []
+        for job in jobs {
+            guard let jobId = job.id, (payloadObject(job.payload)[reappliedKey] as? NSNumber)?.int64Value != jobId else { continue }
+            reapplyResolved(app, jobId: jobId, meetingId: job.meetingId, startup: true)
         }
     }
 
@@ -154,23 +177,37 @@ enum ForkReviewQueue {
         }
     }
 
-    /// `revise` 做完或失敗時：payload 記的確認、略過依題目文字從現在的紀錄拿掉（上游的 `resolveReviewItems`，留一個版本）
-    private static func reapplyResolved(_ job: Job) {
-        guard let model, let jobId = job.id,
-              let fresh = try? model.db.pool.read({ try Job.fetchOne($0, key: jobId) }) else { return }
+    /// `revise` 做完或失敗時（`onFinished`），或啟動時發現意外結束達上限（`recoverCrashed`）：payload 記的確認、略過
+    /// 依題目文字從現在的紀錄拿掉（上游的 `resolveReviewItems`，留一個版本），再記 `maReapplied`（以後不再做）
+    private static func reapplyResolved(_ app: AppDatabase, jobId: Int64, meetingId: Int64, startup: Bool) {
+        guard let fresh = try? app.pool.read({ try Job.fetchOne($0, key: jobId) }) else { return }
         let object = payloadObject(fresh.payload)
         let confirmed = Set((object[confirmedKey] as? [String] ?? []).map(MeetingNotes.questionKey))
         let dismissed = Set((object[dismissedKey] as? [String] ?? []).map(MeetingNotes.questionKey))
-        guard !confirmed.isEmpty || !dismissed.isEmpty,
-              let items = (try? model.db.meeting(job.meetingId))?.decodedNotes?.reviewItems else { return }
-        let keys = items.map { MeetingNotes.questionKey($0.question) }
-        let c = Set(keys.indices.filter { confirmed.contains(keys[$0]) })
-        let d = Set(keys.indices.filter { dismissed.contains(keys[$0]) && !c.contains($0) })
-        guard !c.isEmpty || !d.isEmpty else { return }
-        do { try model.db.resolveReviewItems(job.meetingId, confirmed: c, dismissed: d) }
-        catch { log.error("F21: reapply resolved review items failed: \(error.localizedDescription)") }
+        guard !confirmed.isEmpty || !dismissed.isEmpty else { return }
+        var count = 0
+        if let items = (try? app.meeting(meetingId))?.decodedNotes?.reviewItems {
+            let keys = items.map { MeetingNotes.questionKey($0.question) }
+            let c = Set(keys.indices.filter { confirmed.contains(keys[$0]) })
+            let d = Set(keys.indices.filter { dismissed.contains(keys[$0]) && !c.contains($0) })
+            if !c.isEmpty || !d.isEmpty {
+                do { try app.resolveReviewItems(meetingId, confirmed: c, dismissed: d); count = c.count + d.count }
+                catch { log.error("F21: reapply resolved review items failed: \(error.localizedDescription)"); return }
+            }
+        }
+        // 記號：找不到題目也記（已經處理過）；之後的修正又問了同一題文字時，舊工作不會再拿掉它
+        do {
+            try app.pool.write { d in
+                guard let job = try Job.fetchOne(d, key: jobId) else { return }
+                var current = payloadObject(job.payload)
+                current[reappliedKey] = jobId
+                let data = try JSONSerialization.data(withJSONObject: current, options: [.sortedKeys])
+                try d.execute(sql: "UPDATE jobs SET payload = ? WHERE id = ?", arguments: [String(decoding: data, as: UTF8.self), jobId])
+            }
+        } catch { log.error("F21: mark reapplied failed: \(error.localizedDescription)") }
+        if startup { log.info("F21: startup reapply job \(jobId) removed \(count) items") }
         #if DEBUG
-        history.append(["meetingId": job.meetingId, "reapplied": c.count + d.count, "job": jobId])
+        history.append(["meetingId": meetingId, "reapplied": count, "job": jobId, "startup": startup])
         #endif
     }
 

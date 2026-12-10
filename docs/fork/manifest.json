@@ -1465,7 +1465,8 @@
         "ForkReviewQueue",
         "ForkReviewQueue.submit",
         "ForkReviewQueue.asked",
-        "ForkReviewQueue.install"
+        "ForkReviewQueue.install",
+        "ForkReviewQueue.recoverCrashed"
       ],
       "keywords": [],
       "settingsKeys": [],

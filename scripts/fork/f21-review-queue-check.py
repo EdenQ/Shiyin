@@ -9,11 +9,21 @@ llmprovider、llmkey、llmurl 只放記憶體地改成假整理工具 scripts/de
   - 取消：修正中、排隊中按「取消」，兩個都取消，題目回到待確認，不再送整理工具；
   - --control：mareviewqueue off（上游的行為）時，修正中回答 Q2 被「還在處理中」擋下、只有 1 個修正；
     mareviewqueue reapply off 時，修正中確認的 Q3 被第 1 個修正存回的舊紀錄蓋回來。
+  - --phase crash-*（FIX-UF4，fork design §F21.3；check.sh 依序換階段、重開同一個 SHIYIN_HOME）：修正存回紀錄後、回呼前連續意外結束，
+    上游啟動時標 failed、不經 onFinished：
+    crash-seed：回答 Q1、修正中確認 Q3（記進 payload）後 kill -9（--kill-pid，核對是 --app 的程序）；
+    crash-prepare：app 關著，紀錄改回還有 Q3 的舊紀錄（等於已經存回）、crashes 設 1（等於前一次意外結束）；
+    crash-control：帶 -maReviewQueueStartupOff YES 開（失效對照）：工作 failed、Q3 回來了；
+    crash-fix：一般開：Q3 拿掉、payload 有 maReapplied；再把 Q3 放回紀錄（之後的修正又問了同一題）；
+    crash-idem：重開：Q3 留著、沒有再做（冪等）。
 用法：python3 scripts/fork/f21-review-queue-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> [--control] [--fixtures <fixtures.json>]
+      [--phase crash-seed|crash-prepare|crash-control|crash-fix|crash-idem] [--kill-pid <pid> --app <測試 app 路徑>]
 exit 0 通過、1 不符、2 沒辦法跑。
 """
 import argparse
 import json
+import os
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -29,10 +39,13 @@ ap.add_argument('ctl', type=Path)
 ap.add_argument('--out', type=Path)
 ap.add_argument('--control', action='store_true')
 ap.add_argument('--fixtures', type=Path, default=ROOT / 'shared/golden/fixtures.json')
+ap.add_argument('--phase', default='main', choices=['main', 'crash-seed', 'crash-prepare', 'crash-control', 'crash-fix', 'crash-idem'])
+ap.add_argument('--kill-pid', type=int)
+ap.add_argument('--app')
 args = ap.parse_args()
 OUT = (args.out or Path(tempfile.mkdtemp(prefix='f21-'))).resolve()
 OUT.mkdir(parents=True, exist_ok=True)
-LOG = open(OUT / 'f21.log', 'w')
+LOG = open(OUT / ('f21.log' if args.phase == 'main' else 'f21-crash.log'), 'w' if args.phase in ('main', 'crash-seed') else 'a')
 results = []
 seq = [0]
 DELAY = 5
@@ -91,6 +104,7 @@ def free_port():
         return s.getsockname()[1]
 
 
+CRASH = OUT / 'crash.json'
 PORT = free_port()
 REQ_LOG = OUT / 'llm-requests.jsonl'
 MODE_FILE = OUT / 'llm-mode.json'
@@ -263,11 +277,112 @@ def main():
     mode({})
 
 
+def db_rw():
+    return sqlite3.connect(str(args.home / 'shiyin.sqlite'), timeout=10)
+
+
+def job_row(job):
+    con = sqlite3.connect(f'file:{args.home / "shiyin.sqlite"}?mode=ro', uri=True)
+    row = con.execute('SELECT status, crashes, error, payload FROM jobs WHERE id = ?', (job,)).fetchone()
+    con.close()
+    return row and {'status': row[0], 'crashes': row[1], 'error': row[2] or '', 'payload': json.loads(row[3] or '{}')}
+
+
+def items(M):
+    return [r['question'] for r in (notes_json(M) or {}).get('reviewItems', [])]
+
+
+def owned(pid, app):
+    out = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True).stdout
+    return bool(app) and f'{app}/Contents/MacOS/Shiyin' in out
+
+
+def crash_seed():
+    if not (args.home / 'shiyin.sqlite').exists():
+        sys.exit('DEBUG 版要先用這個 SHIYIN_HOME 開著')
+    time.sleep(1)
+    ctl('seedfixtures', args.fixtures, 'zh')
+    time.sleep(3)
+    con = sqlite3.connect(f'file:{args.home / "shiyin.sqlite"}?mode=ro', uri=True)
+    ids = [r[0] for r in con.execute("SELECT id FROM meetings WHERE deleted_at IS NULL AND notes IS NOT NULL ORDER BY id")]
+    con.close()
+    if not check('意外結束／前置：有會議紀錄的示範會議', ids, f'{ids}'):
+        return
+    M = ids[0]
+    base = notes_json(M)
+    ctl('llmkey', 'anthropic', 'sk-ant-f21-test')
+    ctl('llmprovider', 'anthropic')
+    ctl('llmurl', 'anthropic', f'http://127.0.0.1:{PORT}')
+    if not check('意外結束／前置：放 4 題待確認', reset(M, base) and idle(M)):
+        return
+    mode({'delay': 600, 'notes_sequence': [with_items(base, Q[1:])]})   # 修正一直做不完：在執行中 kill
+    review(M, 0, A[0])
+    if not check('意外結束／前置：回答 Q1，修正開始', wait(lambda: any(j['status'] == 'running' for j in state(M)['jobs']), 15)):
+        return
+    review(M, 2, '是')
+    st = state(M)
+    running = [j for j in st['jobs'] if j['status'] == 'running']
+    ok = check('意外結束／前置：修正中確認 Q3，馬上拿掉、記進執行中修正的 payload',
+               len(running) == 1 and Q[2] in running[0]['confirmed'] and Q[2] not in items(M), f'{fmt_jobs(st)}；紀錄 {[q[:9] for q in items(M)]}')
+    if not ok:
+        return
+    if not (args.kill_pid and owned(args.kill_pid, args.app)):
+        check('意外結束／kill -9 的對象是這次的測試版', False, f'pid {args.kill_pid}')
+        return
+    os.kill(args.kill_pid, signal.SIGKILL)
+    gone = wait(lambda: not owned(args.kill_pid, args.app), 10)
+    row = job_row(running[0]['id']) if gone else None
+    check('意外結束／kill -9：app 結束、修正停在執行中', gone and row and row['status'] == 'running', f'{row and row["status"]}')
+    CRASH.write_text(json.dumps({'meeting': M, 'job': running[0]['id'], 'saved': with_items(base, Q[1:])}, ensure_ascii=False))
+
+
+def crash_prepare():
+    c = json.loads(CRASH.read_text())
+    con = db_rw()
+    con.execute('UPDATE meetings SET notes = ? WHERE id = ?', (json.dumps(c['saved'], ensure_ascii=False), c['meeting']))
+    con.execute('UPDATE jobs SET crashes = 1 WHERE id = ? AND status = ?', (c['job'], 'running'))
+    con.commit(); con.close()
+    row = job_row(c['job'])
+    check('意外結束／準備：紀錄改回還有 Q3 的舊紀錄（等於已經存回）、crashes=1（等於前一次意外結束）',
+          row['status'] == 'running' and row['crashes'] == 1 and Q[2] in items(c['meeting']), f'{row["status"]} crashes={row["crashes"]}；紀錄 {[q[:9] for q in items(c["meeting"])]}')
+
+
+def crash_after_start(phase):
+    c = json.loads(CRASH.read_text())
+    M, job = c['meeting'], c['job']
+    time.sleep(2)
+    row = job_row(job)
+    st = state(M)
+    startup = [h for h in st.get('history', []) if h.get('startup')]
+    now = items(M)
+    detail = f'工作 {row["status"]} crashes={row["crashes"]} 記號 {row["payload"].get("maReapplied")}；紀錄 {[q[:9] for q in now]}；啟動處理 {startup}'
+    if phase == 'crash-control':
+        check('失效對照（-maReviewQueueStartupOff YES）：上游標 failed（意外結束 2 次）、Q3 回來了（新測試會判成不符）',
+              row['status'] == 'failed' and '意外結束了 2 次' in row['error'] and Q[2] in now and 'maReapplied' not in row['payload'], detail)
+    elif phase == 'crash-fix':
+        ok = check('意外結束達上限：重開後 Q3 拿掉、Q2、Q4 留著，payload 記 maReapplied（FIX-UF4）',
+                   row['status'] == 'failed' and now == [Q[1], Q[3]] and row['payload'].get('maReapplied') == job
+                   and any(h.get('job') == job and h.get('reapplied') == 1 for h in startup), detail)
+        if ok:   # 之後的修正又問了同一題：放回 Q3
+            ctl('editnotes', M, json.dumps(c['saved'], ensure_ascii=False))
+            check('冪等／前置：把 Q3 放回紀錄', wait(lambda: Q[2] in items(M), 15), f'{[q[:9] for q in items(M)]}')
+    elif phase == 'crash-idem':
+        check('冪等：再重開不再拿掉（Q3 留著、啟動時沒有處理任何工作）',
+              row['status'] == 'failed' and Q[2] in now and row['payload'].get('maReapplied') == job and not startup, detail)
+
+
 try:
-    main()
+    if args.phase == 'main':
+        main()
+    elif args.phase == 'crash-seed':
+        crash_seed()
+    elif args.phase == 'crash-prepare':
+        crash_prepare()
+    else:
+        crash_after_start(args.phase)
 finally:
     server.terminate()
 failed = [n for n, ok, _ in results if not ok]
 say(f'結果：{len(results) - len(failed)}/{len(results)} PASS' + (f'；FAIL：{failed}' if failed else ''))
-(OUT / 'summary.json').write_text(json.dumps([{'name': n, 'pass': ok, 'detail': d} for n, ok, d in results], ensure_ascii=False, indent=2))
+(OUT / ('summary.json' if args.phase == 'main' else f'summary-{args.phase}.json')).write_text(json.dumps([{'name': n, 'pass': ok, 'detail': d} for n, ok, d in results], ensure_ascii=False, indent=2))
 sys.exit(1 if failed else 0)
