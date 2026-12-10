@@ -138,6 +138,7 @@ extension UNUserNotificationCenter {
             let out = ForkQuietRecording.submitting(request)
             #if DEBUG
             if ForkQuietFakeCenter.active { ForkQuietFakeCenter.added(out, completion); return }   // 假通知中心：不交給系統
+            if ForkQuietFakeCenter.realExit("add") { completion?(ForkQuietFakeCenter.blockedError); return }   // -debugQuietPrompts：不發到畫面
             #endif
             self.ma_quietAdd(out, withCompletionHandler: completion)
         }
