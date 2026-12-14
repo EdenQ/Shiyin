@@ -9,7 +9,7 @@ extension ForkDebug {
         switch args.count > 1 ? args[1] : "" {
         case "guard":   // maimport guard off|on：off 是失效對照，回到修正前（A1 刪 audioURL、A2 不夾時間）
             ForkImportGuard.disabled.value = args.count > 2 && args[2] == "off"
-        case "fault":   // maimport fault unreadable|vanish|partial|swap|watchfail|keepdir|keepall|off：A1 的故障注入（複製前來源讀不到、消失，暫存檔寫好後安裝前失敗，安裝後換檔，監看準備失敗，解開的資料夾刪不掉）
+        case "fault":   // maimport fault unreadable|vanish|partial|swap|watchfail|keepdir|keepall|compressrace|off：A1 的故障注入（壓縮的競態，複製前來源讀不到、消失，暫存檔寫好後安裝前失敗，安裝後換檔，監看準備失敗，解開的資料夾刪不掉）
             ForkImportGuard.fault.value = args.count > 2 && args[2] != "off" ? args[2] : ""
         case "proofs":   // maimport proofs <輸出.json>：還留著的安裝證明、開著的描述子（F17.1：成功、失敗之後都要是 0）、放掉證明時還在的解開資料夾（§F17.5）
             guard args.count > 2 else { break }
@@ -17,6 +17,8 @@ extension ForkDebug {
             write(["proofs": counts.proofs, "open": counts.open, "leftDirs": ForkImportGuard.leftDirs], to: args[2])
         case "release":   // maimport release legacy|on：legacy 是 IG2 的失效對照，封包的證明只在解開的資料夾被刪時放掉（§F17.5）
             ForkImportGuard.legacyRelease.value = args.count > 2 && args[2] == "legacy"
+        case "compressclaim":   // maimport compressclaim off|on：off 是 FIX-IG2 的失效對照，壓縮的輸出名字用上一版（lstat 找空的、不佔）
+            ForkImportGuard.claimOutput.value = !(args.count > 2 && args[2] == "off")
         case "deadline":   // maimport deadline <秒>：證明最多留多久（0＝照正式的 10 分鐘、1 分鐘）
             ForkImportGuard.debugDeadline.value = args.count > 2 ? Double(args[2]) ?? 0 : 0
         case "compress":   // maimport compress <會議 id>：排一個壓縮工作（上游轉錄完、設定開著時才排；§F17.5 的同名輸出）

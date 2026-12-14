@@ -331,19 +331,64 @@ enum ForkImportGuard {
     }
 
     /// `JobRunner.compress` 的輸出檔（`// MA-FORK(F17)`，IG2）：取代 `audio/<id>.m4a`。上游輸出前先刪這個名字，
-    /// 名字被別的檔占用（例如還原舊資料庫後留下的錄音）時會刪到它；改成用 `<id>-1.m4a`、`<id>-2.m4a`… 第一個沒人用的名字。
+    /// 名字被別的檔占用（例如還原舊資料庫後留下的錄音）時會刪到它。改成依序對 `<id>.m4a`、`<id>-1.m4a`…
+    /// 用 `O_CREAT | O_EXCL` **原子地佔下**第一個沒人用的名字（空的佔位檔），上游接著刪的只會是這個佔位檔
+    /// （REV-IG2 P2：先 `lstat` 再回傳，中間別人建的同名檔會被刪）。佔下之後別人不覆寫地建同名檔都會失敗；
+    /// 上游刪掉佔位檔之後才建的，`AVAssetExportSession` 不覆寫、壓縮失敗，那個檔也留著（§F17.5）。
     /// 會議的錄音檔名寫在資料庫（`setAudioFile`），換名字不影響播放、匯出、刪除
     static func compressOutput(_ meetingId: Int64) -> URL {
         let name = "\(meetingId).m4a"
-        var url = Paths.audioDir.appendingPathComponent(name)
-        if off { return url }
+        let first = Paths.audioDir.appendingPathComponent(name)
+        if off { return raced(first) }
+        #if DEBUG
+        if !claimOutput.value { return raced(legacyCompressOutput(meetingId)) }
+        #endif
+        for n in 0..<10_000 {
+            let url = n == 0 ? first : Paths.audioDir.appendingPathComponent("\(meetingId)-\(n).m4a")
+            let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+            if fd >= 0 {
+                Darwin.close(fd)
+                if n > 0 { log.notice("compress: \(name, privacy: .public) is already in audio/ (not this meeting's audio), writing \(url.lastPathComponent, privacy: .public) instead") }
+                return raced(url)
+            }
+            let code = errno
+            guard code == EEXIST else {   // 佔不下（例如 audio/ 不能寫）：給一個猜不到、沒人用的名字，上游的刪除刪不到別人的檔，輸出照樣會失敗
+                log.error("compress: could not reserve \(url.lastPathComponent, privacy: .public): errno \(code)")
+                break
+            }
+        }
+        return Paths.audioDir.appendingPathComponent("\(meetingId)-\(UUID().uuidString).m4a")
+    }
+
+    #if DEBUG
+    /// `maimport compressclaim off`：失效對照，回到上一版（`lstat` 找空的名字、不佔）
+    static let claimOutput = LockedValue(true)
+    /// `maimport fault compressrace` 裝上去的檔的內容（#25 找它還在不在）
+    static let raceContent = Data("RACE-NOT-OURS".utf8)
+
+    private static func legacyCompressOutput(_ meetingId: Int64) -> URL {
+        var url = Paths.audioDir.appendingPathComponent("\(meetingId).m4a")
         var n = 0
         var info = stat()
-        while lstat(url.path, &info) == 0 {   // 符號連結、壞掉的連結也算占用
+        while lstat(url.path, &info) == 0 {
             n += 1
             url = Paths.audioDir.appendingPathComponent("\(meetingId)-\(n).m4a")
         }
-        if n > 0 { log.notice("compress: \(name, privacy: .public) is already in audio/ (not this meeting's audio), writing \(url.lastPathComponent, privacy: .public) instead") }
+        return url
+    }
+    #endif
+
+    /// `maimport fault compressrace`：決定名字之後、上游刪除之前，模擬別人用不覆寫的方式（`RENAME_EXCL`，同 F17 的安裝）
+    /// 把一個檔裝到同一個名字。裝不上（名字已經被佔下）時那個檔留在 `.ma-race-…`。只在 DEBUG
+    private static func raced(_ url: URL) -> URL {
+        #if DEBUG
+        if fault.value == "compressrace" {
+            let other = url.deletingLastPathComponent().appendingPathComponent(".ma-race-" + UUID().uuidString)
+            if (try? raceContent.write(to: other, options: .withoutOverwriting)) != nil {
+                _ = renamex_np(other.path, url.path, UInt32(RENAME_EXCL))
+            }
+        }
+        #endif
         return url
     }
 

@@ -10,7 +10,8 @@
      → 成功匯入後證明、描述子在幾秒內放掉，log 有那個資料夾的位置。
   4. 重點標記 1e300：選那場、`seek 1e300`（播放器載入前、後）→ app 還在、播放位置是 0～會議長度。
   5. 第八次整併：`maimport topicband` 用 PlayerBar 傳給議題帶的同一個 onSeek 點一段 → 從那段開始播放、紀錄頁收到捲動的請求（F4.10）。
---control：`maimport guard off` 時 1（可讀、讀不到）、2 一定 FAIL；`maimport release legacy` 時 3 一定 FAIL；
+  2 的競態（REV-IG2 P2，`maimport fault compressrace`）：決定輸出名字之後、上游刪除之前，別人用 RENAME_EXCL 裝同名檔 → 那個檔不被刪。
+--control：`maimport guard off` 時 1（可讀、讀不到）、2、2 的競態一定 FAIL；`maimport compressclaim off`（上一版）時 2 的競態一定 FAIL；`maimport release legacy` 時 3 一定 FAIL；
   `topicband … upstream`（上游原本的閉包）時 5 一定 FAIL。4 沒有改程式，沒有對照（§F17.5）。
 --phase recover-seed｜recover-check：復原當掉的錄音（Importer 的 move）撞名。seed 在 app 關著時放 recording/<不存在的 id>-x.wav
   和「下一個會議 id.wav」，重開後 check：原檔不變、錄音檔留在 recording/、沒有新會議。
@@ -325,6 +326,35 @@ def compress_case(mid, control=False):
     return pre, kept
 
 
+RACE = b'RACE-NOT-OURS'
+
+
+def race_files():
+    return sorted(p.name for p in AUDIO.iterdir() if p.is_file() and p.stat().st_size == len(RACE) and p.read_bytes() == RACE)
+
+
+def compress_race_case(mid, label=''):
+    """maimport fault compressrace：決定輸出名字之後、上游刪除之前，別人用 RENAME_EXCL 把一個檔裝到同一個名字（REV-IG2 P2）。
+    回傳 (前置成立, 那個檔還在)"""
+    prefix = f'對照（{label}）／' if label else ''
+    wav = query('SELECT audio_file FROM meetings WHERE id = ?', (mid,))[0][0]
+    before = race_files()
+    ctl('maimport', 'fault', 'compressrace')
+    ctl('maimport', 'compress', mid)
+    done = wait(lambda: query('SELECT audio_file FROM meetings WHERE id = ?', (mid,))[0][0].endswith('.m4a'), 40, 0.5)
+    ctl('maimport', 'fault', 'off')
+    audio = query('SELECT audio_file FROM meetings WHERE id = ?', (mid,))[0][0]
+    pre = check(f'{prefix}前置／2 競態：壓縮真的做完（會議的錄音改成 m4a）', done, f'{wav} → {audio}')
+    after = race_files()
+    kept = len(after) == len(before) + 1
+    check(f'{prefix}2 競態：決定名字之後別人裝的同名檔不被刪；壓縮裝到佔下的名字、檔案在、wav 刪掉（REV-IG2 P2）',
+          kept and (AUDIO / audio).is_file() and (AUDIO / audio).stat().st_size > 1000 and not (AUDIO / wav).exists(),
+          f'會議的錄音 {audio}；那個檔 {sorted(set(after) - set(before)) or "不見了"}')
+    for name in set(after) - set(before):
+        (AUDIO / name).unlink(missing_ok=True)
+    return pre, kept
+
+
 # ---------- 3. 解開的資料夾刪不掉 ----------
 
 def keep_case(pkg, mode, pid, control=False):
@@ -359,6 +389,7 @@ def main_phase():
     if not pid:
         print('找不到開著這個資料庫的 DEBUG 版'); sys.exit(2)
     ctl('maimport', 'guard', 'on'); ctl('maimport', 'release', 'on'); ctl('maimport', 'fault', 'off'); ctl('maimport', 'deadline', 0)
+    ctl('maimport', 'compressclaim', 'on')
     AUDIO.mkdir(exist_ok=True)
     # 準備：基準 srt → 匯出封包 → 帶 3 秒錄音、1e300 的重點、兩個議題的封包
     srt = OUT / 'base.srt'
@@ -384,6 +415,9 @@ def main_phase():
     mid, ok = import_package(pkg)
     if check('前置／2 匯入帶 wav 的封包', ok and mid):
         compress_case(mid)
+    mid, ok = import_package(pkg)
+    if check('前置／2 競態：匯入帶 wav 的封包', ok and mid):
+        compress_race_case(mid)
     check('2 app 還在', alive(pid))
 
     say('--- 3 解開封包的資料夾刪不掉')
@@ -443,7 +477,15 @@ def control_phase(pid, pkg):
         hits.append(pre and not kept)
     else:
         hits.append(False)
+    mid, ok = import_package(pkg)
+    pre, kept = compress_race_case(mid, 'guard off') if ok and mid else (False, True)
+    hits.append(pre and not kept)
     ctl('maimport', 'guard', 'on')
+    ctl('maimport', 'compressclaim', 'off')   # 上一版：lstat 找空的名字、不佔
+    mid, ok = import_package(pkg)
+    pre, kept = compress_race_case(mid, '上一版') if ok and mid else (False, True)
+    hits.append(pre and not kept)
+    ctl('maimport', 'compressclaim', 'on')
     ctl('maimport', 'release', 'legacy')
     pre, released = keep_case(pkg, 'keepdir', pid, control=True)
     hits.append(pre and not released)
@@ -456,7 +498,7 @@ def control_phase(pid, pkg):
     hits.append(band.get('count') == 2 and not ok)
     control = results[n:]
     del results[n:]   # 對照裡的 FAIL 是預期的，不算進主結果
-    names = ['1 可讀', '1 讀不到', '2 壓縮', '3 keepdir（legacy）', '5 議題帶']
+    names = ['1 可讀', '1 讀不到', '2 壓縮', '2 競態（guard off）', '2 競態（上一版 lstat）', '3 keepdir（legacy）', '5 議題帶']
     check(f'失效對照：拿掉修正時 {len(names)} 條都 FAIL（前置都成立）', all(hits),
           '、'.join(f'{n}={"命中" if h else "沒命中"}' for n, h in zip(names, hits)) + f'（對照裡 {sum(1 for r in control if not r[1])} 項 FAIL）')
 
