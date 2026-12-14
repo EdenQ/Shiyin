@@ -7,12 +7,42 @@
 只使用暫存資料庫，不啟動 App、不讀取使用者資料。4.7.6 的 migrator 從 git 的 v4.7.6 tag 讀。
 """
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+FORK_TYPE = re.compile(r'^(?:@\w+\s+)*(?:(?:public|internal|private|fileprivate|final|nonisolated)\s+)*'
+                       r'(?:enum|struct|class|actor|protocol)\s+(Fork[A-Z]\w*)', re.M)
+
+
+def with_hooked_fork_types(names, skip_env='MA_MIG_SKIP_HOOKED'):
+    """上游檔的 MA-FORK 接點用到的 fork 型別（Fork 開頭），自動帶上宣告它的 Sources/Shiyin/Fork 檔（再遞迴到新帶上的檔自己用到的）。
+    接點新增時不必再手動補編譯清單（FIX17：F17 在 MeetingNotes.swift 加了 ForkImportGuard 的接點，清單沒跟上，#2、#17 編譯失敗）。
+    環境變數 MA_MIG_SKIP_HOOKED=<檔名> 只給失效對照用：故意不帶某個檔。"""
+    declared = {}
+    for path in sorted((ROOT / 'Sources/Shiyin/Fork').rglob('*.swift')):
+        for name in FORK_TYPE.findall(path.read_text()):
+            declared.setdefault(name, path.relative_to(ROOT).as_posix())
+    result = list(names)
+    queue = [n for n in names if not n.startswith('Sources/Shiyin/Fork/')]   # 清單裡的 fork 檔本來就編得過，只看上游檔和新帶上的檔
+    skip = os.environ.get(skip_env, '')
+    while queue:
+        name = queue.pop(0)
+        text = (ROOT / name).read_text()
+        if not name.startswith('Sources/Shiyin/Fork/'):   # 上游檔：只看接點那幾行
+            text = '\n'.join(line for line in text.splitlines() if 'MA-FORK(' in line)
+        for used in sorted(set(re.findall(r'\bFork[A-Z]\w*', text))):
+            file = declared.get(used)
+            if file and file not in result and not (skip and file.endswith(skip)):
+                result.append(file); queue.append(file)
+    return result
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--scratch-path', type=Path, default=Path.home() / 'Library/Caches/ShiyinBuild')
 parser.add_argument('--emit-f16-legacy', type=Path, help='只產生 F16 之前的空資料庫到這個路徑（給 f16-r81-check.py）')
@@ -366,14 +396,15 @@ with tempfile.TemporaryDirectory(prefix='ma-fork-regression-') as work:
     if not obj.exists():
         raise SystemExit('Missing DEBUG GRDB.o; run the DEBUG build first')
     executable = work / 'check-fork-migrations'
-    subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-module-cache-path', str(work/'modules'),
-                    '-I', str(products), '-I', str(grdb), str(swift),
-                    *[str(ROOT/name) for name in ['Sources/Shiyin/Fork/SpeakerTags/SpeakerTagging.swift',
+    sources = with_hooked_fork_types(['Sources/Shiyin/Fork/SpeakerTags/SpeakerTagging.swift',
                         'Sources/Shiyin/Model/MeetingNotes.swift',
                         'Sources/Shiyin/Model/MeetingLanguage.swift', 'Sources/Shiyin/Services/Paths.swift',
                         'Sources/Shiyin/Services/DesktopApps.swift', 'Sources/Shiyin/Transcribe/ChineseScript.swift',
                         'Sources/Shiyin/Fork/Store/ForkMigrations.swift',
-                        'Sources/Shiyin/Fork/Store/ForkVoiceLearnMigration.swift']],
+                        'Sources/Shiyin/Fork/Store/ForkVoiceLearnMigration.swift'])
+    subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-module-cache-path', str(work/'modules'),
+                    '-I', str(products), '-I', str(grdb), str(swift),
+                    *[str(ROOT/name) for name in sources],
                     str(model), str(obj), '-lsqlite3',
                     '-o', str(executable)], check=True)
     if args.emit_f16_legacy:
