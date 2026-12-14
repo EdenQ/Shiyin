@@ -26,7 +26,7 @@ struct PlayerBar: View {
             VStack(spacing: 4) {
                 if !topics.isEmpty {
                     TopicBand(ranges: topics, duration: duration, currentTime: player.currentTime,
-                              card: topicCardInfo, onSeek: { seconds in player.seek(to: seconds, play: true) }, onTopic: { ForkTopics.tapped(model, branch: $0) })   // MA-FORK(F4)
+                              card: topicCardInfo, onSeek: ForkTopics.seeker(model, player: player, topics: topics))   // MA-FORK(F4)：點了哪一支（F4.10；§F0.7 第八次整併）
                 }
                 TimelineBar(segments: detail.segments,
                             reviewTimes: (detail.notes?.reviewItems ?? []).compactMap { TimeFormat.seconds($0.time) },
@@ -97,7 +97,6 @@ struct TopicBand: View {
     /// 卡片的內容（重點、說話者），卡片出現時才算
     let card: (MindMap.TopicRange) -> TopicCard.Info
     let onSeek: (Double) -> Void
-    var onTopic: ((Int) -> Void)? = nil   // MA-FORK(F4)：點了哪一支（F4.10）
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if DEBUG
@@ -158,7 +157,7 @@ struct TopicBand: View {
         let color = Color(hex: MindMap.color(range.branch, dark: colorScheme == .dark))
         let isCurrent = currentTime >= range.start && currentTime < range.end
         let label = "\(range.title)　\(TimeFormat.string(range.start))–\(TimeFormat.string(range.end))"  // l10n-skip：名稱和時間，不用翻譯
-        return Button { onSeek(range.start); onTopic?(range.branch) } label: {   // MA-FORK(F4)
+        return Button { onSeek(range.start) } label: {
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 4).fill(color.opacity(isCurrent ? 0.45 : 0.18))
                 // 整個標題放得下，或至少放得下一兩個字加「…」才寫字，不然只留色塊（只剩「…」看不出是什麼）

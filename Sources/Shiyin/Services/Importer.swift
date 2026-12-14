@@ -106,7 +106,7 @@ enum Importer {
                 try FileManager.default.moveItem(at: url, to: meeting.audioURL)
                 moved = true
             } else {
-                try FileManager.default.copyItem(at: url, to: meeting.audioURL)
+                try ForkImportGuard.installFile(from: url, to: meeting, db: db)   // MA-FORK(F17)：暫存檔＋不覆寫的原子安裝，記下這次裝的檔（§F17.5、IG2）
             }
             try db.enqueue(meeting.id!, kind: .transcribe)
             // 匿名使用統計（design §30.1）：復原當掉的錄音（move）不算匯入
@@ -117,7 +117,7 @@ enum Importer {
                 // 復原的錄音是唯一的一份：搬回原處，下次開啟再試（design §20.6、R18.6）
                 try? FileManager.default.moveItem(at: meeting.audioURL, to: url)
             } else {
-                try? FileManager.default.removeItem(at: meeting.audioURL)
+                ForkImportGuard.removeImportedAudio(meeting)   // MA-FORK(F17)：只刪有這次安裝證明的錄音檔，目的檔本來就在時不刪（§F17.5、IG2）
             }
             throw ImportError.copyFailed(url.lastPathComponent, error.localizedDescription)
         }

@@ -220,6 +220,17 @@ enum ForkTopics {
             model.topicScrollRequest = TopicScrollRequest(branch: branch)
         }
     }
+
+    /// 播放條議題帶的 `onSeek`（上游 PlayerBar 的接點，§F0.7 第八次整併）：從那一段開始播放（上游原本的閉包），
+    /// 再照 `tapped` 處理點了哪一支。上游 `TopicBand` 只在點一段時呼叫 `onSeek(range.start)`，議題帶的段開始時間各不相同
+    /// （`topicSegments` 拿掉了零長度的段），用開始時間就找得到是哪一支；找不到（不是點議題帶來的）就只播放
+    @MainActor
+    static func seeker(_ model: AppModel, player: Player, topics: [MindMap.TopicRange]) -> (Double) -> Void {
+        { seconds in
+            player.seek(to: seconds, play: true)
+            if let branch = topics.first(where: { $0.start == seconds })?.branch { tapped(model, branch: branch) }
+        }
+    }
 }
 
 extension View {

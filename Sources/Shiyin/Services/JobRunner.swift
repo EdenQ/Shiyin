@@ -757,7 +757,7 @@ final class JobRunner {
     private func compress(_ job: Job) async throws {
         guard let meeting = try db.meeting(job.meetingId), meeting.hasAudio,
               meeting.audioURL.pathExtension.lowercased() == "wav" else { return }
-        let output = Paths.audioDir.appendingPathComponent("\(job.meetingId).m4a")
+        let output = ForkImportGuard.compressOutput(job.meetingId)   // MA-FORK(F17)：<id>.m4a 被別的檔占用時換沒人用的名字，不刪它（§F17.5、IG2）
         try? FileManager.default.removeItem(at: output)
         guard let export = AVAssetExportSession(asset: AVURLAsset(url: meeting.audioURL), presetName: AVAssetExportPresetAppleM4A)
         else { throw LLMError.failed(String(localized: "無法建立壓縮工作")) }

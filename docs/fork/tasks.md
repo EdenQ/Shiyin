@@ -4,14 +4,6 @@
 > 上游任務在 fork 這邊的實測狀態寫在這裡。需求在 `docs/fork/requirements.md`，設計在 `docs/fork/design.md`。
 > 規則同 CLAUDE.md：每項都有驗證方式；`[~]` 是程式完成、還差要使用者的驗證。要使用者在電腦前測的，照場次排在 `docs/fork/acceptance-mac.md`。「design §F#」指 fork design，「design §數字」「D#」「R#」指上游文件。
 
-## 匯入的防護（F17，design §F17、DF23、DF24；2026-12-08 使用者決定，5.5.2 發布前）
-
-只做 Mac。A1、A2 已在 5.5.2（build 38）發布；剩下的後續：
-
-- [ ] **IG2 同名碰撞與極大時間的後續**（requirements F17.4；design §F17.5、§F0.7 第八次整併、DF31；分支 `fix/ig2-import-collisions`）：
-  - 做法：一般錄音匯入照 F17.1 的所有權規則（2 個接點），壓縮的輸出名字被占用時避開（1 個接點），封包的證明多「來源錄音被刪」「10 分鐘」兩個結束訊號、資料夾刪不掉時寫 log（不加接點），1e300 的重點只驗證。先做第八次整併（PlayerBar 議題帶，收 2 行），97 → 98。
-  - 驗證：check.sh #25（`f17-ig2-check.py --control`：撞名的匯入、壓縮、`keepdir`／`keepall`、`seek 1e300`、議題帶的 `onSeek`；`guard off`、`release legacy`、上游的閉包、`-maImportGuardOff YES` 做失效對照）；#19 全過；isolation-check ≤ 99。
-
 ## 上游 5.5.1～5.7.1 修過、fork 也有的問題（UPFIX，2026-12-08）
 
 上游 5.5.1 起是 AGPL：一律依問題描述自己寫，不看、不抄上游的修法。企業伺服器、iCloud、雲端紀錄、子資料夾這類 fork 沒有或沒在用的不列。依嚴重度排。
