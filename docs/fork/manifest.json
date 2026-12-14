@@ -441,7 +441,8 @@
         "TopicRange",
         "forkShownTopics",
         "forkClean",
-        "forkIsShown"
+        "forkIsShown",
+        "ForkTopics.seeker"
       ],
       "keywords": [
         "複製這一段",
@@ -487,22 +488,12 @@
         {
           "file": "Sources/Shiyin/Views/PlayerBar.swift",
           "line": 29,
-          "hook": "card: topicCardInfo, onSeek: { seconds in player.seek(to: seconds, play: true) }, onTopic: { ForkTopics.tapped(model, branch: $0) })"
+          "hook": "card: topicCardInfo, onSeek: ForkTopics.seeker(model, player: player, topics: topics))"
         },
         {
           "file": "Sources/Shiyin/Views/PlayerBar.swift",
           "line": 59,
           "hook": ".forkTrackTopic(topics, player: player, model: model)"
-        },
-        {
-          "file": "Sources/Shiyin/Views/PlayerBar.swift",
-          "line": 100,
-          "hook": "var onTopic: ((Int) -> Void)? = nil"
-        },
-        {
-          "file": "Sources/Shiyin/Views/PlayerBar.swift",
-          "line": 161,
-          "hook": "return Button { onSeek(range.start); onTopic?(range.branch) } label: {"
         }
       ],
       "watchKeywords": {
@@ -1260,17 +1251,21 @@
       ]
     },
     "F17": {
-      "title": "匯入的防護（A1 封包匯入失敗不刪錄音資料夾、A2 外面來的時間不讓 app 當掉）",
+      "title": "匯入的防護（A1 封包匯入失敗不刪錄音資料夾、A2 外面來的時間不讓 app 當掉；IG2 一般錄音匯入、壓縮的同名檔）",
       "requirements": "docs/fork/requirements.md F17",
-      "design": "docs/fork/design.md §F17、DF23、DF24",
+      "design": "docs/fork/design.md §F17、DF23、DF24、DF31",
       "forkFiles": [
         "Sources/Shiyin/Fork/ImportGuard/ForkImportGuard.swift",
+        "Sources/Shiyin/Fork/ImportGuard/ForkImportGuardJobs.swift",
         "Sources/Shiyin/Fork/ImportGuard/ImportGuardDebug.swift",
-        "scripts/fork/f17-import-guard-check.py"
+        "scripts/fork/f17-import-guard-check.py",
+        "scripts/fork/f17-ig2-check.py"
       ],
       "upstreamFiles": [
         "Sources/Shiyin/IO/Package.swift",
-        "Sources/Shiyin/Model/MeetingNotes.swift"
+        "Sources/Shiyin/Model/MeetingNotes.swift",
+        "Sources/Shiyin/Services/Importer.swift",
+        "Sources/Shiyin/Services/JobRunner.swift"
       ],
       "symbols": [
         "ForkImportGuard",
@@ -1279,7 +1274,9 @@
         "ForkImportGuard.seconds",
         "ForkImportGuard.subtitle",
         "ForkImportGuard.textSeconds",
-        "ForkImportGuard.installAudio"
+        "ForkImportGuard.installAudio",
+        "ForkImportGuard.installFile",
+        "ForkImportGuard.compressOutput"
       ],
       "keywords": [],
       "settingsKeys": [],
@@ -1318,11 +1315,28 @@
           "file": "Sources/Shiyin/Model/MeetingNotes.swift",
           "line": 412,
           "hook": "let ms = Int((ForkImportGuard.subtitle(seconds) * 1000).rounded())"
+        },
+        {
+          "file": "Sources/Shiyin/Services/Importer.swift",
+          "line": 109,
+          "hook": "try ForkImportGuard.installFile(from: url, to: meeting, db: db)"
+        },
+        {
+          "file": "Sources/Shiyin/Services/Importer.swift",
+          "line": 120,
+          "hook": "ForkImportGuard.removeImportedAudio(meeting)"
+        },
+        {
+          "file": "Sources/Shiyin/Services/JobRunner.swift",
+          "line": 760,
+          "hook": "let output = ForkImportGuard.compressOutput(job.meetingId)"
         }
       ],
       "checks": [
         "python3 scripts/fork/f17-import-guard-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾>",
-        "scripts/fork/check.sh --only 12,19"
+        "scripts/fork/check.sh --only 12,19",
+        "python3 scripts/fork/f17-ig2-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
+        "scripts/fork/check.sh --only 25"
       ]
     },
     "F18": {

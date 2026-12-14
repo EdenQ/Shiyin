@@ -84,6 +84,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 22 | F20 錄音中不出聲 | `scripts/fork/f20-quiet-recording-check.py --control`（§F20.3）：另外開一次 DEBUG 版（`-maDebugDrySounds YES` 從啟動就不真的出聲、`-debugQuietPrompts YES`），`record-sim` 錄音中按 ⌃⌥⌘B、⌃⌥⌘M、截圖的音效、通知（含真的別場轉錄完成）都沒有聲音，不在錄音時照舊有聲音；假通知中心卡住查權限、授權詢問時切換錄音，交出時照當下狀態；切回真實時進行中的工作不會碰真的系統；`maquiet off`、`maquiet early on`、`maquiet guard off` 做失效對照 |
 | 23 | F21 待確認連續回答 | `scripts/fork/f21-review-queue-check.py --control`（§F21.3）：另外開一次 DEBUG 版，假整理工具加延遲，修正中連續回答、確認，依序排、不遺失、不重複、確認的題目不回來；意外結束達上限（`kill -9` 後重開）確認的題目也不回來、重開不重做；`mareviewqueue off`、`reapply off`、`-maReviewQueueStartupOff YES` 做失效對照 |
 | 24 | F22 電腦沒在播聲音時不誤報 | `scripts/fork/f22-tap-idle-check.py --control`（§F22.3）：另外開一次 DEBUG 版，`record-sim` 雙聲道：`matapidle silent` 讓 fork 看到的電腦聲音從這次連接起都沒有資料（擷取還沒開始送）→ 20 秒沒有中斷、重新連接、提示；`recordstall` 讓送過資料的電腦聲音停 → 照上游提示、重新連接，接上後還沒資料就不再算中斷；`matapidle playing on`（假裝別的程式在播放）→ 10 秒後當成中斷、重新連接（保底）；`matapidle off`（上游的行為）時從沒送資料也一直重新連接、提示，測試要判成不符 |
+| 25 | F17 後續 IG2、第八次整併 | `scripts/fork/f17-ig2-check.py --control`（§F17.5）：另外開一次 DEBUG 版。一般錄音匯入撞名（來源可讀、讀不到、消失）、排轉錄工作失敗、安裝後換檔、成功後放掉證明；壓縮的同名輸出；解開的資料夾刪不掉（`keepdir`、`keepall`）；1e300 的重點 seek；議題帶的 `onSeek`（第八次整併）。`guard off`、`release legacy`、上游的閉包做失效對照。再重開兩次測「復原當掉的錄音」撞名（app 關著時放檔），第二次用 `-maImportGuardOff YES` 啟動當失效對照 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
 | 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh`：取出 `Fork/DF5/LockedValue.swift`，用 `-sanitize=thread -O -wmo` 編成小程式（泛型要特化，TSan 才看得到 `LockedValue` 裡的讀寫），15 段 × 2,000 輪、每段有起跑屏障、`TSAN_OPTIONS=history_size=7`。三種各跑 3 次：`locked`（照 AudioSources 用 `@ForkLocked`，裡面是 `LockedValue`）任何一次有競態報告就 FAIL；`plain`（普通屬性）和 `nolock`（同一份 `LockedValue` 把 `lock.withLock` 拿掉）任何一次沒報告就 FAIL（對照無效）（DF5FLAKY，2026-12-10） |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
@@ -398,6 +399,14 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
   - 為什麼 DF10 當時沒選：那時評估的是「把上游的寫法改成別的」；這次上游的宣告原樣保留，只加一個標註，跟上游衝突的範圍比原本的計算屬性小。
   - **回歸：** check.sh #11 的 TSan 小程式改成照 AudioSources 現在的寫法用 `@ForkLocked`（locked 沒有報告；plain、nolock 照樣有報告，nolock 拿掉的是同一份 `LockedValue` 的鎖）；#5、#7（`record-sim` 用 `FileSource`，換麥克風、暫停麥克風）；swift build。
 
+**第八次整併：2 行**（IG2，2026-12-14；給 §F17.5 的三行接點騰位子，97 − 2 + 3 = 98，DF31）：
+
+- **PlayerBar 議題帶的 F4.10（點了哪一支）：`TopicBand` 的 `var onTopic` 宣告、按鈕裡的 `onTopic?(range.branch)` 兩行 → 還原成上游原樣；改由已經是接點的那一行（PlayerBar 建 `TopicBand` 的地方）傳 fork 的 `onSeek`。**
+  - 原本：PlayerBar 傳上游的 `onSeek: { seconds in player.seek(to: seconds, play: true) }`，另外加 `onTopic: { ForkTopics.tapped(model, branch: $0) }`；`TopicBand` 多一個 `onTopic` 屬性，按鈕裡 `onSeek(range.start); onTopic?(range.branch)`。
+  - 改成：`onSeek: ForkTopics.seeker(model, player: player, topics: topics)`。這個閉包先做上游原本的事（`player.seek(to: 秒數, play: true)`），再用開始時間找是哪一段、照 `ForkTopics.tapped` 處理（紀錄分頁、條列模式才捲）。
+  - 行為不變的前提：上游 `TopicBand` 只在點一段時呼叫 `onSeek(range.start)`；議題帶的每一段開始時間都不同（`topicSegments` 拿掉了零長度的段，合併後的段首尾相接、依時間排），而且 `TopicBand` 拿到的 `ranges` 就是同一個 `topics` 陣列，用同一個 `Double` 比對一定找得到那一段。順序跟原本一樣（先 seek，再處理點了哪一支）。
+  - **回歸：** check.sh #25 的 `maimport topicband`：照 PlayerBar 的算法算議題帶，用同一個 `ForkTopics.seeker` 點一段：紀錄分頁時從那段開始播放、紀錄頁收到捲到那個議題的請求；逐字稿分頁只播放。失效對照：換成上游原本的閉包（只播放），紀錄頁收不到請求，一定 FAIL。
+
 ## F1. 名稱（F1）
 
 - `CFBundleName`（含繁中在地化）設為 `MA`，提供應用程式選單的短名稱；`CFBundleDisplayName` 英文為 `Meeting Assistant`，繁中為「會議助手」。
@@ -539,7 +548,7 @@ CREATE INDEX speaker_tags_meeting ON speaker_tags(meeting_id);
 
 ### F4.3 播放條、目前議題（F4.9、F4.10）
 
-- `PlayerBar` 的議題帶改用 `topicSegments`。`TopicBand` 照舊（一段一個按鈕），點了 `onSeek(start)`，另外呼叫 `onTopic(branch)`。
+- `PlayerBar` 的議題帶改用 `topicSegments`。`TopicBand` 照上游原樣（一段一個按鈕，點了 `onSeek(start)`）；PlayerBar 傳的 `onSeek` 是 fork 的 `ForkTopics.seeker`：先播放，再用開始時間找是哪一支、照下面「點議題帶」處理（§F0.7 第八次整併；之前是 `TopicBand` 多一個 `onTopic(branch)`）。
 - 切段的結果快取在 `AppModel.topicSegments(notes:duration:)`（`@ObservationIgnored`，會議紀錄或長度變了才重算；比對用 `==`，同一份紀錄是同一塊記憶體，比對很快）。`PlayerBar`、紀錄頁都用它，`PlayerBar` 每 0.1 秒重畫時只查目前的 branch，不重新切段。
 - 目前議題：`PlayerBar` 本來就每 0.1 秒隨播放時間重畫；在這裡查目前的 branch，`.onChange` 到 `model.currentTopicBranch`（`@Observable` 的 `Int?`，值變了才設）。紀錄頁只讀 `currentTopicBranch`，播放中不會每個 tick 重算整頁（§3.5.1 的效能原則）。暫停時也標出（標示寫「目前播放位置」）。換會議時設回 nil。
 - 點議題帶：`model.tab == .summary` 而且是條列模式（`notesView` 是 `list`）時才發送`model.topicScrollRequest = TopicScrollRequest(branch:, id: UUID())`（每次點都不同，同一段連點也會捲）；`NotesPage` 用 `ScrollViewReader` 在 `onChange` 時展開那個議題、`scrollTo("topic-<位置>", anchor: .top)`。其他分頁照舊只播放。
@@ -2041,9 +2050,7 @@ requirements F17。上游在 5.5.1 之後（AGPL）修了同樣的兩個問題�
   - 用錯誤碼推斷（上一版）：見上。
   - `insertMeeting` 避開已存在的檔名：改了檔名規則，還是證明不了安裝之後那個檔沒被換掉。
 - **接點：** 多改「複製錄音」那一行（+1），同時照 §F0.7 第三次整併收 1 行（`reloadDetail` 的 `.speakerTags`），總數維持 99。
-- **一般錄音匯入（`Importer.importFile`）有同樣的同名碰撞：** 複製或搬移因為目的檔已存在而失敗時，清理一樣刪掉目的檔（搬移的情況會把它搬到使用者選的位置）。
-  - 建議沿用同一套所有權規則：複製、搬移都先到暫存、不覆寫地裝、記下安裝證明，清理只動有證明的檔。
-  - 要改上游 `Importer` 複製、清理那兩行（+2），接點會超過 99。記在 tasks IG2：要先再整併，或由使用者決定。
+- **一般錄音匯入（`Importer.importFile`）有同樣的同名碰撞：** 複製或搬移因為目的檔已存在而失敗時，清理一樣刪掉目的檔。IG2 照同一套所有權規則修好，見 §F17.5。
 - fork 其他刪錄音的地方都已經擋住空的 `audioFile`：
   - 錄音匯入（`Importer`）一定有副檔名；
   - 編輯會議、壓縮、永久刪除先看 `hasAudio`。
@@ -2080,7 +2087,7 @@ requirements F17。上游在 5.5.1 之後（AGPL）修了同樣的兩個問題�
 | F2 說話者標記 | 要求有限、非負、區間正序（F2 既有） | 安全 |
 | 會議長度 | 解碼時就是整數（超出範圍解不出來、整個封包報錯） | 安全 |
 
-- 重點標記用原值 seek（`Player.seek`），極大值的行為沒有驗證，列在 tasks IG2。
+- 重點標記用原值 seek（`Player.seek`）：IG2 驗過不當掉、播放位置在 0～會議長度，見 §F17.5。
 
 ### F17.3 接點
 
@@ -2092,9 +2099,13 @@ requirements F17。上游在 5.5.1 之後（AGPL）修了同樣的兩個問題�
 | 3 | `IO/Package.swift` | `TranscriptImporter.seconds` 的 `return ForkImportGuard.seconds(…)` | F17.2 |
 | 4 | `Model/MeetingNotes.swift` | `TimeFormat.subtitle` 的 `Int((ForkImportGuard.subtitle(seconds) * 1000).rounded())` | F17.2 |
 | 5 | `Model/MeetingNotes.swift` | `TimeFormat.seconds` 的 `return ForkImportGuard.textSeconds(…)` | F17.2 |
+| 7 | `Services/Importer.swift` | 複製錄音那一行 `try ForkImportGuard.installFile(from: url, to: meeting, db: db)`（換掉 `copyItem(at: url, to: meeting.audioURL)`） | §F17.5（IG2） |
+| 8 | `Services/Importer.swift` | `catch` 裡 `ForkImportGuard.removeImportedAudio(meeting)`（換掉 `try? removeItem(at: meeting.audioURL)`） | §F17.5（IG2） |
+| 9 | `Services/JobRunner.swift` | `compress` 的 `let output = ForkImportGuard.compressOutput(job.meetingId)`（換掉 `audioDir` 加 `"<id>.m4a"`） | §F17.5（IG2） |
 
 - 先照 §F0.7 第二次整併收 5 行（99 → 94），加上 1～5 號是 99。
 - 6 號（REV2-A12）再照 §F0.7 第三次整併收 1 行，維持 **99**。
+- 7～9 號（IG2，2026-12-14）：那時是 97，先照 §F0.7 第八次整併收 2 行，97 − 2 + 3 = **98**。
 
 ### F17.4 驗證（check.sh 第 19 項，`scripts/fork/f17-import-guard-check.py`）
 
@@ -2151,6 +2162,61 @@ DEBUG 版、暫存 `SHIYIN_HOME`、測試 bundle id，跑真的匯入、匯出�
 對照前先清掉主案例留下的溢位紀錄時間：guard off 時重讀到它們就是修正前的當掉，由主案例守住，不是這裡的對照。
 
 會讓 app 當掉的情況（inf 的字幕、溢位的文字時間、匯出 1e300）不拿來當對照，當掉會在使用者畫面上跳出系統的「意外結束」視窗。
+
+### F17.5 後續：一般錄音匯入、壓縮、暫存資料夾、極大的重點時間（IG2，DF31）
+
+requirements F17.4。REV-A12 P2-1、P3-2、REV5-A12 P3 留下的四項，2026-12-14 使用者要求開始做。
+
+**1. 一般錄音匯入（`Importer.importFile`）**
+- **原因：** `insertMeeting` 之後 `copyItem`（或復原當掉的錄音時 `moveItem`）到 `meeting.audioURL`，`catch` 一律 `removeItem(at: meeting.audioURL)`。目的檔本來就在時（還原舊資料庫後下一個會議 id 撞到留下的錄音），`copyItem`、`moveItem` 不覆寫、失敗，清理卻把那個檔刪掉。來源讀不到、中途消失時，失敗的是來源，結果一樣。
+- **做法：照 §F17.1 的所有權規則，兩個接點：**
+  1. **複製那一行**換成 `ForkImportGuard.installFile(from: url, to: meeting, db: db)`：獨占的暫存檔（`.ma-import-tmp-`）、改名之前從開著的描述子 `fstat` 取身分、`renamex_np(RENAME_EXCL)` 不覆寫地裝上、描述子開著到這次匯入結束，跟封包共用同一段程式（`install`）。
+  2. **`catch` 的刪除**換成 `ForkImportGuard.removeImportedAudio(meeting)`（跟封包同一個函式）：沒有這次安裝的證明就不刪；有證明時移到 `hold` 名字比對身分，對得上才刪。
+- **「這次匯入結束」（放掉證明）：** 安裝之後只剩 `db.enqueue`（排轉錄工作）會失敗。每 0.25 秒查一次這場有沒有工作（`jobs`，查詢在 `ForkImportGuardJobs.swift`；`ForkImportGuard.swift` 不碰 `AppDatabase`，資料庫升級檢查會編它），看到就是成功結束；最多 1 分鐘。之後才失敗的話（實際上不會），清理沒有證明、不刪，留下的錄音不是別人的。
+- **搬移（`move: true`，復原當掉的錄音）不加接點：** `moveItem` 不覆寫，目的檔本來就在時失敗、沒有證明，清理什麼都不刪；錄音檔留在 `recording/`，下次開啟再試（上游 design §20.6）。搬移成功之後才失敗時，上游把它搬回原處，不刪。
+- 沒選：用錯誤碼推斷（REV2-A12）；在 `insertMeeting` 避開已存在的檔名（改了檔名規則，§F17.1）。
+
+**2. 壓縮（`JobRunner.compress`）**
+- **原因：** 輸出前先 `try? removeItem(at: audio/<id>.m4a)`（`AVAssetExportSession` 不覆寫），名字被別的檔占用時刪到它。
+- **做法（避開，一個接點）：** `let output = …` 那一行換成 `ForkImportGuard.compressOutput(job.meetingId)`：依序對 `<id>.m4a`、`<id>-1.m4a`、`<id>-2.m4a`…用 `open(O_CREAT | O_EXCL | O_NOFOLLOW)` **原子地佔下**第一個沒人用的名字（建一個空的佔位檔），已經有檔（含符號連結、壞掉的連結）就換下一個；換過名字時 log 寫原本的名字和改用的名字。
+  - 上游接著 `removeItem` 刪的就是這個自己建的空佔位檔。檢查和佔下是同一個系統呼叫，中間沒有空檔（REV-IG2 P2：上一版用 `lstat` 找空的名字再回傳，`lstat` 之後、刪除之前別人建了同名檔就會被刪）。
+  - 佔下之後別人用不覆寫的方式（`O_EXCL`、`copyItem`、`moveItem`、F17 的 `RENAME_EXCL`）建同名檔都會失敗，檔留在他們自己那邊。上游刪掉佔位檔之後、輸出開始之前（同一個工作裡緊接著的兩行）如果有人建了同名檔：`AVAssetExportSession` 不覆寫（實測回「Cannot Save」、原檔內容不變），壓縮工作失敗、wav 留著，那個檔也不被刪。
+  - 唯一擋不住的是有人用「改名蓋過去」的方式換掉佔位檔（`rename` 不帶 `RENAME_EXCL`，例如 `Data.write(.atomic)`），fork 和上游寫 `audio/` 的地方都沒有這樣寫 `<id>.m4a` 的。
+  - 佔不下（不是「已經有檔」的錯誤，例如 `audio/` 不能寫）時回傳 `<id>-<UUID>.m4a`（猜不到的名字，沒佔），上游的刪除刪不到別人的檔，輸出照樣會失敗、工作報錯。
+  - 會議的錄音檔名寫在資料庫（`setAudioFile`），播放、匯出、編輯、刪除都照資料庫的檔名，不看 `<id>` 的規則。
+  - 沒選「先輸出到獨占的暫存檔、完成後 `RENAME_EXCL` 裝到空的名字」：上游輸出之後直接 `setAudioFile(output.lastPathComponent)`、刪 wav，中間沒有 fork 能接手改名的地方，要多加接點；佔位檔在同一個接點裡就做到同樣的所有權保護。
+- 沒選：失敗（壓縮工作報錯、留著 wav）：使用者看不懂為什麼一直壓縮不了，還要自己去找那個檔；自己上一次壓縮失敗留下的半個檔也會擋住之後的每一次。避開的代價：上一次壓縮失敗留下的 `<id>.m4a` 不會被刪（沒有證明是自己的），留在 `audio/`。
+
+**3. 解開封包的暫存資料夾刪不掉**
+- **原因：** 封包的證明靠「解開的資料夾被刪、改名」放掉（§F17.1 第 3 點），上游刪資料夾用 `try?`，刪不掉時證明和描述子一直留著；下一次安裝的修剪也只清「資料夾已經不在」的。
+- **做法（不加接點）：** 「這次匯入結束」多兩個訊號，都在安裝之前準備好（可能失敗的開檔在 `RENAME_EXCL` 之前，同 REV5-A12 P2）：
+  - **資料夾裡的來源錄音被刪、改名：** 上游 defer 的 `removeItem` 先刪資料夾裡的檔、最後才刪資料夾，資料夾本身刪不掉時（例如 `tmp/` 不可寫）來源錄音照樣先被刪，收得到；
+  - **時間到：** 10 分鐘（裡面的檔也刪不掉時的保底；封包匯入在安裝之後還要寫逐字稿、複製文件，給得寬一點）。
+  - 不是因為資料夾被刪而放掉的，2 秒後資料夾還在就寫 log：`import: temp folder was not removed: <路徑>`（等一下再看，是因為來源錄音先被刪、資料夾接著才刪）。下次啟動上游的 `cleanUpPreviousRun` 會清 `tmp/`。
+- 放掉之後匯入如果才失敗（實際上 defer 是匯入的最後一步），清理沒有證明、不刪，留下的錄音不是別人的。
+
+**4. 極大的重點時間**
+- 驗證結果，不改程式：`Player.seek` 是 `max(0, duration > 0 ? min(秒數, duration) : 秒數)`。載入後夾到會議長度；載入前（`duration` 還是 0）`CMTime(seconds: 1e300, preferredTimescale: 600)` 是正無限（不是數字），AVPlayer 不理這次 seek、照樣從原本的位置播（單獨的 AVPlayer 小程式驗過，見 check 表 #25）。畫面上的時間經過 `TimeFormat.stamp` 夾住（§F17.2）。
+
+**DEBUG**（`maimport`，§F17.4 的指令之外）：
+- `fault keepdir`：封包安裝成功後把 `tmp/` 改成 555（資料夾裡的檔刪得掉、資料夾刪不掉）；`fault keepall`：資料夾也改成 555（只剩時間到）。權限由測試改回來。
+- `deadline <秒>`：證明最多留多久（0 是正式的 10 分鐘、1 分鐘）。
+- `release legacy|on`：legacy 是失效對照，封包的證明只在資料夾被刪、改名時放掉（IG2 之前）。
+- `proofs` 多回報 `leftDirs`（放掉證明時還在的資料夾）。
+- `compress <會議 id>`：排一個壓縮工作（上游轉錄完、設定開著才排）。
+- `fault compressrace`：壓縮決定輸出名字之後，模擬別人用 `RENAME_EXCL` 把一個檔（內容固定）裝到同一個名字；`compressclaim off|on`：off 是失效對照，回到上一版的 `lstat` 找名字、不佔。
+- `topicband <第幾段> <輸出> [upstream]`：§F0.7 第八次整併的回歸。
+- 啟動參數 `-maImportGuardOff YES`（只有 DEBUG 讀）：啟動時就是 `guard off`，給「復原當掉的錄音」的失效對照用（復原在控制通道開之前）。
+
+**驗證（check.sh 第 25 項，`scripts/fork/f17-ig2-check.py --control`）：** 另外開一次 DEBUG 版。
+- 1：先放「下一個會議 id.wav」再 `import` 錄音（來源可讀、`fault unreadable`、`fault vanish`）→ 匯入失敗（錯誤訊息有這個檔名）、原檔逐位元組不變、沒有半場會議、沒有 `.ma-import-*`；觸發器讓排轉錄工作失敗 → 只刪這次裝上的檔、別的檔在；`fault swap` → 替代檔還在；成功（觸發器把排好的工作改成 cancelled，不真的轉錄）→ 錄音內容對、證明放掉。
+- 復原撞名：app 關著時放 `recording/<沒有這場會議的 id>-x.wav` 和下一個會議 id 的錄音，重開後 log 有復原失敗、原檔不變、錄音檔留在 `recording/`、沒有新會議。
+- 2：帶 wav 的封包匯入後放同名的 `<id>.m4a`，`maimport compress` → 原檔逐位元組不變、會議的錄音是 `<id>-1.m4a`、wav 刪掉。
+- 2 的競態（REV-IG2 P2）：`maimport fault compressrace`：`compressOutput` 決定名字之後、上游刪除之前，模擬別人用不覆寫的方式（`RENAME_EXCL`）把一個檔裝到同一個名字 → 那個檔不被刪（裝不上、留在原處），壓縮照常裝到佔下的名字、會議的錄音指向它、wav 刪掉。
+- 3：`keepdir`、`keepall`＋`deadline 3` → 證明、描述子在幾秒內是 0，`leftDirs` 和 log 都有那個資料夾。
+- 4：選帶 1e300 重點的那場，馬上 `seek 1e300 play`（可能還沒載入）、載入後 `seek 1e300` → app 還在，位置是 0～會議長度（載入後正好是會議長度）。
+- 5（第八次整併）：`maimport topicband` 在紀錄分頁點第二段 → 從那段開始播放、紀錄頁收到捲到那個議題的請求；在逐字稿分頁只播放。
+- **失效對照**（前置要成立才算命中）：`guard off` 時 1 的可讀、讀不到兩條和 2、2 的競態一定 FAIL；`maimport compressclaim off`（上一版：`lstat` 找空的名字、不佔）時 2 的競態一定 FAIL；`release legacy` 時 3 一定 FAIL；`topicband … upstream`（上游原本的閉包）時 5 一定 FAIL；`-maImportGuardOff YES` 啟動時復原撞名一定刪掉原檔。4 沒有改程式，沒有對照。
 
 ## F18. 多聲道麥克風正確降成單聲道（F18，DF25）
 
@@ -2559,3 +2625,4 @@ requirements F22。上游 3.0 起的行為，fork 自己修；上游 5.5.1 以�
 | DF28 | 錄音中 app 不出聲（F20）：通知在交給系統的那一刻（換掉 `UNUserNotificationCenter` 的 `add`）依當下錄音狀態拿掉聲音，`Notifier.post` 既有的接點只留 DEBUG 的攔截（FIX-UF5）；`NSSound` 的 `play` 在 fork 的啟動工作裡換成「錄音中不播」的版本；`NSBeep` 換不掉，改包 `GlobalHotKey` 的 `onMic`；錄音中含暫停麥克風；不新增接點，維持 99（UF5，2026-12-09） | 照上游 5.7.0、5.7.1 的修法（AGPL）：授權不合。逐一改 4 個呼叫點：要 4 個接點（現在 99/100）。在 `post` 開頭判斷（原本的做法）：查權限、第一次授權的等待可能跨過錄音的開始或停止，會用到舊的狀態（REV-UF5）。錄音中連通知也不發：使用者會漏掉轉錄完成、收音提醒這些資訊，問題只在聲音。暫停麥克風時照常出聲：電腦聲音那一軌照樣在錄、通知聲會進來，使用者也可能隨時繼續。換掉 `NSBeep` 的錯誤提示音改成畫面提示：上游本來就沒有畫面回饋，加文字要多翻譯、又只在少見的情形（只有一個音源時按 ⌃⌥⌘M）用到 |
 | DF29 | 待確認可以連續回答（F21）：前一批回答還在依回答修正時，後來的回答排成下一個 `revise` 工作（照 id 依序）；確認、略過馬上做，並記在執行中那個工作的 payload，做完時依題目文字再拿掉；修正中的題目算上這場所有排隊中、執行中的 `revise`；接點 2 行，從第六次整併騰出，維持 99（UF4，2026-12-10）；意外結束達上限被上游標 failed、沒經過 `onFinished` 的，啟動時在 `install` 再拿掉一次，用 `maReapplied` 記號保持冪等，不加接點（FIX-UF4） | 照上游 5.7.0 的修法（AGPL）：授權不合。fork 自己存一份排隊（新資料表、做完再排）：要新的 migration、自己處理取消、刪除、結束 app，上游的工作佇列本來就做得到依序和保存。把後來的回答併進執行中的工作：已經送出去的請求改不了。取消執行中的、跟後來的合成一個重做：浪費一次整理，連續回答時一直重來。只排要改內容的、確認和略過照上游馬上做：前一個修正存回時會把它們蓋回來。用第 100 個接點：使用者不要 |
 | DF30 | 電腦聲音的擷取還沒收過資料時，看門狗不算中斷（F22，A）；收過之後中斷照上游；保底：還沒收過但別的程式在播放連續 10 秒以上才算中斷。接點 1 行，從第七次整併（DF5 改用 `@ForkLocked` 屬性包裝，7 → 4 行）騰出，總數 97（F22SYS，2026-12-10；使用者實測發現，決定併入 5.5.3） | B：聚合裝置不設 `TapAutoStart`，讓 IO 一直跑、沒聲音時送靜音：上游 3.0 起選了 autostart，原因不明（可能省電、不佔著輸出裝置、藍牙耳機不切到通話模式），改了要實機驗證耗電、藍牙、換輸出裝置，改動面比 A 大，而且一樣要改上游 `SystemAudioSource.start()` 的字典。C：只改提示文字或不顯示：重開照樣每 5～16 秒一次，建、拆 tap 和聚合裝置，播放剛好在重開那一瞬間開始時還可能少錄幾十毫秒，只是看不到。A 不加保底：tap 真的壞了（有程式在播放卻一直沒資料）時永遠不提示。收過之後中斷也不重開：實測播完之後 tap 照樣送資料，收過後中斷表示真的斷了，照上游處理比較安全。用第 100 個接點：使用者不要 |
+| DF31 | F17 的後續 IG2（§F17.5）：一般錄音匯入照 F17.1 的所有權規則（獨占暫存檔、不覆寫地裝、只清有證明的），「這次匯入結束」＝看到排好的轉錄工作；壓縮的輸出名字被占用時避開（`<id>-1.m4a`…），用 `O_EXCL` 原子地佔下名字（REV-IG2 P2：不能先檢查再讓上游刪）；封包的證明多兩個結束訊號（資料夾裡的來源錄音被刪、10 分鐘），放掉時資料夾還在就寫 log；1e300 的重點只驗證、不改。接點 +3，先做第八次整併（PlayerBar 議題帶的 F4.10 改由 fork 的 `onSeek` 做，收 2 行），97 → 98（2026-12-14 使用者要求開始做 IG2；最多用到 99） | 壓縮失敗而不避開：一直壓縮不了、使用者要自己找檔，自己上次失敗留下的半個檔也會擋住。用錯誤碼、錯誤類型判斷能不能刪：REV2-A12 已經否決。一般錄音匯入用固定的時間放掉證明：排工作被別的寫入卡住時可能先放掉、之後失敗就留下錄音；看工作有沒有排好比較準，時間只當保底。只靠時間放掉封包的證明：匯入大的封包（文件多）時可能還沒結束就放掉。搬移（復原當掉的錄音）也加接點：`moveItem` 本來就不覆寫，失敗時沒有證明、清理不刪，多一行沒有好處。整併收別的接點（例如 Package.swift 的時間夾法）：要改上游的資料結構或多一層呼叫，PlayerBar 的兩行是 fork 自己加的屬性、上游原樣的按鈕，收回來跟上游的差異最小 |
