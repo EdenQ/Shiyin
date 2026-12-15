@@ -679,18 +679,8 @@
       "markers": [
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 121,
-          "hook": "@ForkLocked var deviceUID: String"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/AudioSources.swift",
           "line": 122,
           "hook": "@ForkLocked private(set) var current: AudioDevices.Device? = nil"
-        },
-        {
-          "file": "Sources/Shiyin/Capture/AudioSources.swift",
-          "line": 346,
-          "hook": "@ForkLocked var deviceUID = \"\""
         },
         {
           "file": "Sources/Shiyin/Capture/AudioSources.swift",
@@ -1560,9 +1550,56 @@
         "python3 scripts/fork/f23-recheck-floor-check.py --out <資料夾> --control",
         "scripts/fork/check.sh --only 1,2,26,I1"
       ]
+    },
+    "F24": {
+      "title": "只有輸出變了時麥克風的重開加退避（上游只有輸出變了的重開不算次數、固定 0.3 秒；60 秒內前 3 次照舊，之後等 1、2 秒並合併，上限 2 秒）",
+      "requirements": "docs/fork/requirements.md F24",
+      "design": "docs/fork/design.md §F24、DF33",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Capture/ForkOutputRestartPolicy.swift",
+        "Sources/Shiyin/Fork/Capture/ForkOutputRestart.swift",
+        "Sources/Shiyin/Fork/Capture/OutputRestartDebug.swift",
+        "scripts/fork/f24-output-restart-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Capture/AudioSources.swift"
+      ],
+      "symbols": [
+        "ForkOutputRestartPolicy",
+        "ForkOutputRestart",
+        "ForkMicUID"
+      ],
+      "keywords": [],
+      "settingsKeys": [],
+      "debugCommands": [
+        "maoutput"
+      ],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Capture/AudioSources.swift",
+          "line": 121,
+          "hook": "@ForkMicUID var deviceUID: String"
+        },
+        {
+          "file": "Sources/Shiyin/Capture/AudioSources.swift",
+          "line": 346,
+          "hook": "@ForkMicUID var deviceUID = \"\""
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f24-output-restart-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
+        "scripts/fork/check.sh --only 1,7,11,24,27,I1,12"
+      ]
     }
   },
   "highRisk": [
+    {
+      "what": "F24 用屬性包裝的 _enclosingInstance 在麥克風音源讀 deviceUID 時換掉 onInterruption",
+      "where": "Sources/Shiyin/Fork/Capture/ForkOutputRestart.swift 的 ForkMicUID（上游 AudioSources 的 MicrophoneSource、FileSource 的 deviceUID）",
+      "why": "依賴上游「Recorder.begin 先設 onInterruption、第一次 start() 一開始就讀 deviceUID、之後才註冊設定改變的通知」的順序（fork design §F24.3）；上游改了這個順序、改在別的地方設 onInterruption，或 start() 不再讀 deviceUID 時，編譯不會報錯，只會退回上游的行為或換閉包的時間不安全；合併上游時看這三處並跑 check.sh #27（installed 要是 true）"
+    },
     {
       "what": "F20 的實作交換（method swizzling）",
       "where": "Sources/Shiyin/Fork/Quiet/ForkQuietRecording.swift：NSSound 的 play、UNUserNotificationCenter 的 addNotificationRequest:withCompletionHandler:",

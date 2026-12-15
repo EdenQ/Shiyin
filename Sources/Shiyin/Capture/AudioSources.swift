@@ -118,7 +118,7 @@ final class MicrophoneSource: MicrophoneInput {
     private var observer: NSObjectProtocol?
     /// 開始時真的在收音的那支麥克風和它的取樣率（design §50.5）
     private var startedInput: (id: AudioDeviceID, rate: Double)?
-    @ForkLocked var deviceUID: String   // MA-FORK(DF5)：主執行緒寫、背景讀（LockedValue 的屬性包裝，§F0.7 第七次整併）
+    @ForkMicUID var deviceUID: String   // MA-FORK(F24)：DF5 的鎖照舊；start() 讀 UID 時接上「只有輸出變了」的重開退避（fork design §F24.3）
     @ForkLocked private(set) var current: AudioDevices.Device? = nil   // MA-FORK(DF5)
 
     init(deviceUID: String) {
@@ -343,7 +343,7 @@ final class FileSource: MicrophoneInput {
     var onSamples: (([Float]) -> Void)?
     var onInterruption: ((_ counted: Bool) -> Void)?
     /// 模擬錄音的麥克風（design §38.7）：照 `MicrophoneMonitor` 的清單（含 `fakemic` 的假裝置）決定是哪一支
-    @ForkLocked var deviceUID = ""   // MA-FORK(DF5)
+    @ForkMicUID var deviceUID = ""   // MA-FORK(F24)
     @ForkLocked private(set) var current: AudioDevices.Device? = nil   // MA-FORK(DF5)
     /// 模擬「麥克風＋電腦聲音」時，同一段音訊在同一個迴圈裡也送給第二個聲道。
     /// 兩個聲道各開一個 FileSource 的話，高倍速時兩邊的速度會不一樣，造成真實裝置不會有的「晚到」
