@@ -2,7 +2,7 @@
 # fork 的回歸檢查（fork design §F0.4；PLAN-fork-5.0 §8.1、階段 3a）：一個指令跑完能自動化的 1～12 項，輸出 markdown 摘要。
 # 用法：scripts/fork/check.sh [--quick] [--only 3,5,I1] [--base-app <舊版.app> | --base-ref <tag>] [--out <資料夾>] [--keep] [--clean-cache]
 #   --quick        只跑靜態的（不建 app、不開 DEBUG 版）：3（原始碼）、4（repo）、T、W、I1、I2、L、11、12
-#   --only         只跑這幾項（逗號分隔，只收 1～25、I1、I2、L、T、W、S；不認得或一項都沒有就 exit 2）；
+#   --only         只跑這幾項（逗號分隔，只收 1～26、I1、I2、L、T、W、S；不認得或一項都沒有就 exit 2）；
 #                  需要的建置、DEBUG 版會自己做（加 --quick 時 3、4 只做靜態的部分，選到的其他項目照常建置）
 #   --base-app     品牌逐鍵比對的基準；預設用 HEAD^ 之前最近的 fork tag 在本機建（快取在 ~/Library/Caches/ShiyinBuild/check/base/<tag>）
 #   --out          摘要、log、截圖放這裡（預設 $TMPDIR/shiyin-check-<時間>）
@@ -459,6 +459,10 @@ i_session_fail() { NOTE="沒有跑：DEBUG 版的必要條件不成立：${SESSI
 
 # ---------- 11、12、13 ----------
 i_tsan() { run bash "$ROOT/scripts/fork/tsan-lockedvalue/run.sh"; }
+i_f23() {   # F23 短句再確認的最低相似度（fork design §F23.4）：不開 app，取出上游的 guard 編成小程式
+  run python3 "$ROOT/scripts/fork/f23-recheck-floor-check.py" --out "$OUT/f23" --control; local c=$?
+  EVID="logs/26.log、f23/"; return $c
+}
 i_defaults() {
   # 正式網域前後不同就 FAIL、保留現值：DEBUG 版用測試 id 本來就不寫正式網域，分不出來源的變更不改寫也不刪（REVIEW-3a2 P2-4）
   local fail=0
@@ -530,6 +534,7 @@ if want 5 || want 6 || want 7 || want 9 || want 10 || want 14 || want 15 || want
   fi
 fi
 item 11 "DF5（TSan LockedValue）" i_tsan
+item 26 "F23 短句再確認的最低相似度（最像的人也要 ≥ 0.3 才改；上游的 guard 編成小程式）" i_f23
 item 12 "設定殘留（defaults 前後比對）" i_defaults
 want 13 && item 13 "4.7.6 → 新版實機更新" i_manual
 

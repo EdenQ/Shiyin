@@ -71,7 +71,7 @@ enum SpeakerRecheck {
             guard let current = speakers[i], let vector = byIndex[i], let mine = centroids[current] else { continue }
             let own = dot(vector, mine)
             guard let (best, score) = centroids.filter({ $0.key != current }).map({ ($0.key, dot(vector, $0.value)) }).max(by: { $0.1 < $1.1 }),
-                  score - own >= margin else { continue }
+                  score - own >= margin, ForkRecheckFloor.allows(score) else { continue }   // MA-FORK(F23)：最像的那一位也要夠像（≥ 0.3）才改（fork design §F23）
             refined[i] = best
             changed += 1
         }

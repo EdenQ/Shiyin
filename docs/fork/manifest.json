@@ -1527,6 +1527,39 @@
         "python3 scripts/fork/f22-tap-idle-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
         "scripts/fork/check.sh --only 5,7,11,12,24"
       ]
+    },
+    "F23": {
+      "title": "短句再確認加最低相似度（上游 R34 只看差距 0.15；最像的那一位也要 ≥ 0.3 才改）",
+      "requirements": "docs/fork/requirements.md F23",
+      "design": "docs/fork/design.md §F23、DF32",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Transcribe/ForkRecheckFloor.swift",
+        "scripts/fork/f23-recheck-floor-check.py"
+      ],
+      "upstreamFiles": [
+        "Sources/Shiyin/Transcribe/SpeakerRecheck.swift"
+      ],
+      "symbols": [
+        "ForkRecheckFloor",
+        "ForkRecheckFloor.allows",
+        "ForkRecheckFloor.floor"
+      ],
+      "keywords": [],
+      "settingsKeys": [],
+      "debugCommands": [],
+      "migrations": [],
+      "tables": [],
+      "markers": [
+        {
+          "file": "Sources/Shiyin/Transcribe/SpeakerRecheck.swift",
+          "line": 74,
+          "hook": "score - own >= margin, ForkRecheckFloor.allows(score) else { continue }"
+        }
+      ],
+      "checks": [
+        "python3 scripts/fork/f23-recheck-floor-check.py --out <資料夾> --control",
+        "scripts/fork/check.sh --only 1,2,26,I1"
+      ]
     }
   },
   "highRisk": [
