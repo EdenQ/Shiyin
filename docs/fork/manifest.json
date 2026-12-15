@@ -1598,7 +1598,7 @@
     {
       "what": "F24 用屬性包裝的 _enclosingInstance 在麥克風音源讀 deviceUID 時換掉 onInterruption",
       "where": "Sources/Shiyin/Fork/Capture/ForkOutputRestart.swift 的 ForkMicUID（上游 AudioSources 的 MicrophoneSource、FileSource 的 deviceUID）",
-      "why": "依賴上游「Recorder.begin 先設 onInterruption、第一次 start() 一開始就讀 deviceUID、之後才註冊設定改變的通知」的順序（fork design §F24.3）；上游改了這個順序、改在別的地方設 onInterruption，或 start() 不再讀 deviceUID 時，編譯不會報錯，只會退回上游的行為或換閉包的時間不安全；合併上游時看這三處並跑 check.sh #27（installed 要是 true）"
+      "why": "依賴上游「Recorder.begin 先設 onInterruption、第一次 start() 一開始就讀 deviceUID、之後才註冊設定改變的通知、restart() 先 stop()（拿掉通知）再 start()」的順序（fork design §F24.3）；check.sh #27 一開始就從上游原始碼核對這些先後，不符就 FAIL（REV-UF2 P2）；合併上游時跑 #27"
     },
     {
       "what": "F20 的實作交換（method swizzling）",
