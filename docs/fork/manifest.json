@@ -1558,6 +1558,7 @@
       "forkFiles": [
         "Sources/Shiyin/Fork/Capture/ForkOutputRestartPolicy.swift",
         "Sources/Shiyin/Fork/Capture/ForkOutputRestart.swift",
+        "Sources/Shiyin/Fork/Capture/ForkOutputRestartInstall.swift",
         "Sources/Shiyin/Fork/Capture/OutputRestartDebug.swift",
         "scripts/fork/f24-output-restart-check.py"
       ],
@@ -1567,7 +1568,9 @@
       "symbols": [
         "ForkOutputRestartPolicy",
         "ForkOutputRestart",
-        "ForkMicUID"
+        "ForkMicUID",
+        "ForkOutputRestart.install",
+        "ForkOutputRestart.recordingEnded"
       ],
       "keywords": [],
       "settingsKeys": [],

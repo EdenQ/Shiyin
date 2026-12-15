@@ -53,6 +53,7 @@ enum ForkOutputRestart {
                 }
                 ForkOutputRestart.current.value = Weak(created)
                 #if DEBUG
+                ForkOutputRestart.debugLastGate.value = created
                 ForkOutputRestart.debugSource.value = WeakSource(source)
                 #endif
                 log.info("F24: output restart backoff attached")
@@ -61,6 +62,26 @@ enum ForkOutputRestart {
     }
 
     struct Weak: @unchecked Sendable { weak var gate: Gate? ; init(_ gate: Gate?) { self.gate = gate } }
+
+    /// 這場錄音結束：取消正在等的那一次、閘門失效（之後的通知、到點的計時器都不交給上游）
+    @MainActor
+    static func recordingEnded() {
+        guard let gate = current.value.gate else { return }
+        gate.end()
+        if guarding { current.value = Weak(nil) }
+    }
+
+    /// 停止時要不要讓閘門失效（正式版一定是；DEBUG 的 `maoutput stopguard off` 是失效對照）
+    static var guarding: Bool {
+        #if DEBUG
+        return !stopGuardDisabled.value
+        #else
+        return true
+        #endif
+    }
+    #if DEBUG
+    static let stopGuardDisabled = LockedValue(false)
+    #endif
     /// 最新一場錄音的閘門：上一場還在等的那一次到點時已經不是它，就不交給上游（`Recorder` 是同一個，會重開到新的錄音）
     static let current = LockedValue(Weak(nil))
 
@@ -70,31 +91,62 @@ enum ForkOutputRestart {
         // 下面這些只在主執行緒碰
         private var policy = ForkOutputRestartPolicy()
         private var timer: DispatchWorkItem?
+        /// 這場錄音結束了（`recordingEnded`）
+        private var ended = false
         #if DEBUG
         private let born = ProcessInfo.processInfo.systemUptime
         private(set) var events: [[String: Any]] = []
         private(set) var counts: [String: Int] = [:]
         private(set) var maxHold = 0.0
+        /// 結束之後還交給上游的次數（應該一直是 0；失效對照時會增加）
+        private(set) var afterStop = 0
         #endif
 
         init(upstream: @escaping (Bool) -> Void) { self.upstream = upstream }
 
+        /// 錄音結束：取消正在等的那一次，之後都不交給上游（REV-UF2 P3）
+        @MainActor
+        func end() {
+            ended = true
+            note("stopped", ProcessInfo.processInfo.systemUptime)
+            guard ForkOutputRestart.guarding else { return }
+            timer?.cancel()
+            timer = nil
+            policy.cancel()
+        }
+
+        /// 結束了而且有守著：不交給上游
+        @MainActor
+        private var closed: Bool { ended && ForkOutputRestart.guarding }
+
+        @MainActor
+        private func handOff(_ counted: Bool) {
+            #if DEBUG
+            if ended { afterStop += 1 }
+            #endif
+            upstream(counted)
+        }
+
         @MainActor
         func receive(counted: Bool) {
             let now = ProcessInfo.processInfo.systemUptime
+            if closed {
+                note("afterEnd", now)
+                return
+            }
             if counted {
                 if policy.counted(at: now) {
                     timer?.cancel()
                     timer = nil
                 }
                 note("counted", now)
-                upstream(true)
+                handOff(true)
                 return
             }
             switch policy.output(at: now) {
             case .forward:
                 note("forward", now)
-                upstream(false)
+                handOff(false)
             case .hold(let until):
                 note("hold", now, until - now)
                 let item = DispatchWorkItem { [weak self] in
@@ -114,12 +166,16 @@ enum ForkOutputRestart {
             timer = nil
             let now = ProcessInfo.processInfo.systemUptime
             policy.fire(at: now)
+            if closed {
+                note("afterEnd", now)
+                return
+            }
             guard ForkOutputRestart.current.value.gate === self else {
                 note("stale", now)
                 return
             }
             note("fire", now)
-            upstream(false)
+            handOff(false)
         }
 
         @MainActor
@@ -138,7 +194,7 @@ enum ForkOutputRestart {
         #if DEBUG
         @MainActor
         var debugInfo: [String: Any] {
-            ["counts": counts, "maxHold": maxHold, "events": events, "holding": timer != nil]
+            ["counts": counts, "maxHold": maxHold, "events": events, "holding": timer != nil, "ended": ended, "afterStop": afterStop]
         }
         #endif
     }
@@ -147,5 +203,7 @@ enum ForkOutputRestart {
     struct WeakSource: @unchecked Sendable { weak var source: AudioSource?; init(_ source: AudioSource?) { self.source = source } }
     /// 最新接上的音源（`maoutput fire` 用）
     static let debugSource = LockedValue(WeakSource(nil))
+    /// 最新接上的閘門（強參考，錄音停止後也讀得到它的紀錄；只在 DEBUG）
+    static let debugLastGate = LockedValue<Gate?>(nil)
     #endif
 }
