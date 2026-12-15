@@ -59,7 +59,7 @@ scripts/fork/check.sh --clean-cache   # 結束時連建置快取、基準版也�
 
 exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒開始（使用者正在錄音、有別的 DEBUG 版在跑、拿不到開始時的設定快照、參數錯，含 `--only` 有不認得的項目或一項都沒選到）。
 
-`--only` 只收 `1`～`24`、`I1`、`I2`、`L`、`T`、`W`、`S`（逗號分隔），有一個不認得就 exit 2。跟 `--quick` 合用時：`--only` 決定跑哪幾項，`--quick` 只讓 3、4 停在靜態的部分（不建 app）；`--only` 選到的非 Q 項目（1、2、5～10、14～16、S）照常建置、開 DEBUG 版，所以 `--quick --only 5` 還是會建 app。摘要是輸出資料夾的 `summary.md`，最後也印在終端機。每一項一列：狀態（PASS／FAIL／SKIP／需人工）、耗時、證據路徑（log、JSON、截圖），細項寫在下面。
+`--only` 只收 `1`～`26`、`I1`、`I2`、`L`、`T`、`W`、`S`（逗號分隔），有一個不認得就 exit 2。跟 `--quick` 合用時：`--only` 決定跑哪幾項，`--quick` 只讓 3、4 停在靜態的部分（不建 app）；`--only` 選到的非 Q 項目（1、2、5～10、14～16、S）照常建置、開 DEBUG 版，所以 `--quick --only 5` 還是會建 app。摘要是輸出資料夾的 `summary.md`，最後也印在終端機。每一項一列：狀態（PASS／FAIL／SKIP／需人工）、耗時、證據路徑（log、JSON、截圖），細項寫在下面。
 
 **項目**（編號照 PLAN §8.1；`--quick` 只跑標 Q 的）
 
@@ -85,6 +85,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 23 | F21 待確認連續回答 | `scripts/fork/f21-review-queue-check.py --control`（§F21.3）：另外開一次 DEBUG 版，假整理工具加延遲，修正中連續回答、確認，依序排、不遺失、不重複、確認的題目不回來；意外結束達上限（`kill -9` 後重開）確認的題目也不回來、重開不重做；`mareviewqueue off`、`reapply off`、`-maReviewQueueStartupOff YES` 做失效對照 |
 | 24 | F22 電腦沒在播聲音時不誤報 | `scripts/fork/f22-tap-idle-check.py --control`（§F22.3）：另外開一次 DEBUG 版，`record-sim` 雙聲道：`matapidle silent` 讓 fork 看到的電腦聲音從這次連接起都沒有資料（擷取還沒開始送）→ 20 秒沒有中斷、重新連接、提示；`recordstall` 讓送過資料的電腦聲音停 → 照上游提示、重新連接，接上後還沒資料就不再算中斷；`matapidle playing on`（假裝別的程式在播放）→ 10 秒後當成中斷、重新連接（保底）；`matapidle off`（上游的行為）時從沒送資料也一直重新連接、提示，測試要判成不符 |
 | 25 | F17 後續 IG2、第八次整併 | `scripts/fork/f17-ig2-check.py --control`（§F17.5）：另外開一次 DEBUG 版。一般錄音匯入撞名（來源可讀、讀不到、消失）、排轉錄工作失敗、安裝後換檔、成功後放掉證明；壓縮的同名輸出；解開的資料夾刪不掉（`keepdir`、`keepall`）；1e300 的重點 seek；議題帶的 `onSeek`（第八次整併）。`guard off`、`release legacy`、上游的閉包做失效對照。再重開兩次測「復原當掉的錄音」撞名（app 關著時放檔），第二次用 `-maImportGuardOff YES` 啟動當失效對照 |
+| 26 | F23 短句再確認的最低相似度 | `scripts/fork/f23-recheck-floor-check.py --control`（§F23.4）：不開 app。從 `SpeakerRecheck.swift` 取出上游決定要不要改的那個 `guard`（含 fork 的接點），跟 `ForkRecheckFloor.swift` 一起用 swiftc 編成小程式，用固定的聲紋算：最像的人夠像（0.49 比 0.32）照改、最像的人不夠像（會議 44 的 0.226，差距夠）不改、差距不足不改、剛好在下限上照改；`ForkRecheckFloor.disabled`、上游原本的 `guard`（main 的那一行）做失效對照：低相似度那一句會被改，測試要判成不符 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
 | 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh`：取出 `Fork/DF5/LockedValue.swift`，用 `-sanitize=thread -O -wmo` 編成小程式（泛型要特化，TSan 才看得到 `LockedValue` 裡的讀寫），15 段 × 2,000 輪、每段有起跑屏障、`TSAN_OPTIONS=history_size=7`。三種各跑 3 次：`locked`（照 AudioSources 用 `@ForkLocked`，裡面是 `LockedValue`）任何一次有競態報告就 FAIL；`plain`（普通屬性）和 `nolock`（同一份 `LockedValue` 把 `lock.withLock` 拿掉）任何一次沒報告就 FAIL（對照無效）（DF5FLAKY，2026-12-10） |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
@@ -2497,6 +2498,58 @@ requirements F22。上游 3.0 起的行為，fork 自己修；上游 5.5.1 以�
 - 實機（不在 check.sh，要真的 tap；會出聲）：隔離 DEBUG 版（另外的資料夾、暫存 SHIYIN_HOME、`-debugQuietPrompts YES`、`-llmProvider none`、`-recordSource system`），`shiyinctl record start`：沒有任何播放 60 秒，log 沒有 stalled、restarted；`afplay -v 0.1` 播一段短音檔，電腦聲音那一軌從播放開始就有聲音（檔案開頭的能量）。
 - 其他：#11、#5、#7、#12（第七次整併）。
 
+## F23. 短句再確認的最低相似度（F23，DF32）
+
+requirements F23。上游 R34、design §6.3.2、D92 的短句再確認，fork 加一個條件；上游 5.5.1 以後（AGPL）有沒有改不看。程式在 `Fork/Transcribe/ForkRecheckFloor.swift`。
+
+### F23.1 上游的規則（5.5.0，`Transcribe/SpeakerRecheck.swift`）
+
+- 說話者辨識之後，0.5～4 秒、使用者沒改過的句子各算一次 wespeaker 聲紋（10 秒窗、遮罩只標這一句），跟每位說話者的平均聲音（他 3 秒以上、最長的 20 句）比。
+- `own` 是跟目前那位的相似度，`score` 是跟另一位最像的；`score - own >= 0.15` 就改成那一位。**不看 `score` 本身**：會議 44 的 36:28（seq 446）`own` 0.076、`score` 0.226，差距剛好過 0.15 就被改了（SPK44）。
+- 轉錄（`TranscriptionPipeline.assignSpeakers`）、重新辨識說話者（`JobRunner.rediarize`，使用者改過的句子 `locked`）都呼叫同一個 `refine`。上游當初用 AMI 9 場、AISHELL-4 定 0.15（design §6.3.2：0.1 改錯變多，0.2～0.3 改對少一些），沒有試過最低相似度。
+
+### F23.2 評估（2026-12-15，R34FLOOR）
+
+方法照 design §6.3.2：隔離的 DEBUG 版（測試 bundle id、暫存 SHIYIN_HOME、資料庫和錄音的複本），`voiceprint-eval` 跑說話者辨識，`segment-embed <錄音> <時段> <輸出> 1`（跟 app 的 R34 同樣一次算一句）算每句的聲紋，離線照 `assignNumbering`、`refine` 的規則模擬，只換最低相似度。AMI 用標準答案的每一句當句子，說話者群對到標準答案的人（重疊時間最多的）；「沒重疊」是前後 0.2 秒內沒有別人在說話。這台電腦只有 AMI ES2004a、ES2004b 兩場（約 17、39 分鐘），沒有 AISHELL-4。
+
+AMI 兩場合計，R34 檢查的句子（0.5～4 秒，516 句；R34 前 121 句對）：
+
+| 最低相似度 | R34 改了 | 改對 | 改錯 | 錯改成別的錯 | R34 後正確 |
+|---|---|---|---|---|---|
+| 0（上游） | 77 | 42 | 9 | 26 | 154（29.8%） |
+| 0.2 | 66 | 39 | 7 | 20 | 153（29.7%） |
+| 0.25 | 62 | 38 | 5 | 19 | 154（29.8%） |
+| **0.3** | 56 | 37 | **3** | 16 | **155（30.0%）** |
+| 0.35 | 51 | 32 | 3 | 16 | 150（29.1%） |
+| 0.4 | 43 | 29 | 1 | 13 | 149（28.9%） |
+
+- 全部句子（770 句）：0 是 349（45.3%）、0.3 是 350（45.5%），0.35、0.4 降到 345、344。
+- 沒重疊、2 秒內（41 句，R34 前 25 句對）：0 是改 9 句（改對 3、改錯 2、錯改錯 4），26 句對；0.2～0.4 都只改 2 句、都改對，27 句對。
+- 使用者的會議（複本；只有手動改過說話者的短句有參考答案，4 場共 7 句）：
+  - 會議 44：36:28 跟說話者 1 只有 0.226，下限 ≥ 0.25 就不會被改（這次用壓縮後的 m4a 重跑，差距 0.1498，剛好沒過 0.15；原本的 wav 有過，資料庫顯示當時被改了）。
+  - 會議 24：兩句手動改回的短句，R34 都改錯（最像的 0.491、0.385）；0.3 擋不住，0.4 擋住其中一句。
+  - 會議 35、21：手動改過的句子 R34 沒有動。
+  - 全場 R34 改動數（沒有參考答案，看下限擋掉多少）：會議 44 8 → 4、會議 35 1 → 0、會議 24 24 → 22、會議 21 7 → 6（0 → 0.3）。
+- 選 0.3：改錯 9 → 3（少三分之二），改對 42 → 37（少 12%），正確率是六個值裡最高；0.35 以上改對掉得比改錯多。限制：AMI 只有 2 場、使用者的參考答案只有 7 句，數字小；會議 24 那種「最像的有 0.4～0.5 但還是錯」的不在這次範圍（要更高的下限，改對會少很多）。
+
+### F23.3 做法（1 行接點）
+
+- `SpeakerRecheck.refine` 的 `guard` 第二行 `score - own >= margin else { continue }` 改成
+  `score - own >= margin, ForkRecheckFloor.allows(score) else { continue }   // MA-FORK(F23)`。上游的函式簽章、其他行不變。
+- `ForkRecheckFloor`（`Fork/Transcribe/ForkRecheckFloor.swift`）：`static let floor = 0.3`；`allows(score)` 回 `score >= floor`。DEBUG 有 `disabled`（`LockedValue`，失效對照用，回 true＝上游），正式版沒有這個開關。不加設定鍵。
+- 轉錄、重新辨識說話者都經過 `refine`，一起生效；已經轉錄好的會議不重算。
+
+### F23.4 驗證（check.sh 第 26 項，`scripts/fork/f23-recheck-floor-check.py`）
+
+- 不開 app、不用模型：從 `SpeakerRecheck.swift` 取出 `guard let (best, score) = …` 到 `else { continue }` 這兩行（核對第二行就是 F23 的接點），包進小程式的 `decide(current:vector:centroids:)`（變數名稱跟 `refine` 一樣，`continue` 換成 `return nil`），跟 `ForkRecheckFloor.swift`（DEBUG）、`LockedValue.swift` 一起用 swiftc 編。
+- 固定的聲紋（3 位說話者的單位向量、一句的向量，算出指定的相似度）：
+  - 夠像：`own` 0.32、`score` 0.49 → 改。
+  - 不夠像（會議 44 的 0.226）：`own` 0.06、`score` 0.226（差距 0.166，夠；Float 算 0.226 − 0.076 會略小於 0.15，差距那一關就先擋了，測不到下限）→ 不改。
+  - 差距不足：`own` 0.40、`score` 0.50 → 不改。
+  - 剛好在下限：`own` 0.10、`score` 0.30 → 改。
+- 失效對照：`disabled = true`、或換成上游原本的那一行（`git show main:Sources/Shiyin/Transcribe/SpeakerRecheck.swift`，沒有時用寫在腳本裡的上游原文），「不夠像」那一句會被改，測試判成不符。
+- 其他：I1（接點 99）、#2、#1（編譯）。
+
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
 
 ### F-DB.1 規則
@@ -2573,6 +2626,7 @@ requirements F22。上游 3.0 起的行為，fork 自己修；上游 5.5.1 以�
 | §49、§50（R73、R74） | 4.7.6 帶入上游 4.8.1 的寫法（F6）。§49.2、R73.6、R74.6 的 Windows 部分 fork 不做 |
 | §50.2 重新連接在背景 | fork 補的同步規則（DF5）：音源上會被兩個執行緒碰到的值都用 `LockedValue`（`NSLock`，每次讀寫只短暫拿鎖）存。`MicrophoneInput.deviceUID`：換麥克風時主執行緒寫、`deviceQueue` 上的 `start()` 讀；`current`（正在收音的裝置）：`start()` 在背景寫、主執行緒更新畫面時讀。`MicrophoneSource`、`FileSource` 一樣。不用 `deviceQueue.sync` 包住換麥克風：那會等整個重新連接做完，畫面又卡住（R74.4）。`start()` 一開始讀一次 UID 當這次的快照，中途換了就由 `restartAgain` 再做一次。`LockedValue` 的類別和屬性包裝 `@ForkLocked` 在 `Fork/DF5/LockedValue.swift`，上游 AudioSources 的屬性宣告前加 `@ForkLocked`、標 `MA-FORK(DF5)`（第七次整併，§F0.7）。驗證：`LockedValue` 原樣放進不碰硬體的 ThreadSanitizer 小程式（`scripts/fork/tsan-lockedvalue/run.sh`），背景一直 `start()`、主執行緒一直換 UID、讀 current，沒有資料競態；改回普通屬性、或把 `LockedValue` 的鎖拿掉時 TSan 都報告競態（check 表 #11；2026-12-10 DF5FLAKY 發現原本用 `-Onone` 編時，泛型沒特化、`LockedValue` 裡的讀寫走 Swift runtime 的 value witness，TSan 看不到，拿掉鎖也不會報告，改用 `-O -wmo` 並加 `nolock` 對照）。上游的同一段沒有加鎖（上游仍有這個競態），上游哪天自己加鎖時刪掉 fork 的 |
 | §20.2、R74.1 看門狗 | 電腦聲音的擷取（process tap）在沒有程式播放聲音時不送資料（macOS 的 autostart），上游的看門狗把它當成斷線一直重開、提示（F22）。fork：這次連接還沒收過資料時不算中斷；收過之後中斷照上游；還沒收過但別的程式在播放 10 秒以上才算（保底）。麥克風那一聲道照上游。上游哪天自己修了就刪掉 fork 的（§F22、DF30） |
+| §6.3.2、R34、D92 短句再確認 | 上游只看「比目前的人像 0.15 以上」；fork 另外要求最像的那一位相似度 ≥ 0.3 才改（F23）：跟誰都不像的短句不改（使用者的會議 44 把對的說話者改錯）。其他規則、門檻 0.15 不變。上游哪天自己加了類似的條件，重新評估後刪掉 fork 的（§F23、DF32） |
 | 上游 5.0 的錄音島放在哪個螢幕（R81.1、§57.1） | 上游用 `NSScreen.main`（目前在用的螢幕）；fork 預設固定在內建螢幕，設定可以改回上游的行為或選主視窗所在的螢幕（F11、§F11、DF11）。上游 `place` 其他的算法（瀏海、位置、動畫）不變，只換「哪個螢幕」 |
 | 上游 5.0 的會議頁上方（R84）、彈窗（R106） | `speakerChip` 的來源是 `tag` 時用 fork 的 `ForkTaggedSpeakerName`（上游 `AutoSpeakerName` 的複本，後面標「標記」，§F0.2）；說話者名字彈窗的「從錄音時的標記帶入」說明和「不是他」照舊（F2.9） |
 | §21.4 聲紋、§21.5 猜說話者、R33 待確認的說話者題目 | 建議的原因在顯示時改寫成依據（分數、第二像、兩人很像、建議過時），AI 猜的標「依內容猜」；自動帶入的名字用 fork 的 `ForkAutoSpeakerName`（上游 `AutoSpeakerName` 的複本，選單最上面多一行依據）；上游 `renameSpeaker` 取名前先檢查聲音（防呆）；人物頁多「聲音特徵」可以刪單份（F12、§F12、DF12～DF14）。上游存的建議、`matchVoiceprints`、`learnVoiceprint` 的規則不變 |
@@ -2626,3 +2680,4 @@ requirements F22。上游 3.0 起的行為，fork 自己修；上游 5.5.1 以�
 | DF29 | 待確認可以連續回答（F21）：前一批回答還在依回答修正時，後來的回答排成下一個 `revise` 工作（照 id 依序）；確認、略過馬上做，並記在執行中那個工作的 payload，做完時依題目文字再拿掉；修正中的題目算上這場所有排隊中、執行中的 `revise`；接點 2 行，從第六次整併騰出，維持 99（UF4，2026-12-10）；意外結束達上限被上游標 failed、沒經過 `onFinished` 的，啟動時在 `install` 再拿掉一次，用 `maReapplied` 記號保持冪等，不加接點（FIX-UF4） | 照上游 5.7.0 的修法（AGPL）：授權不合。fork 自己存一份排隊（新資料表、做完再排）：要新的 migration、自己處理取消、刪除、結束 app，上游的工作佇列本來就做得到依序和保存。把後來的回答併進執行中的工作：已經送出去的請求改不了。取消執行中的、跟後來的合成一個重做：浪費一次整理，連續回答時一直重來。只排要改內容的、確認和略過照上游馬上做：前一個修正存回時會把它們蓋回來。用第 100 個接點：使用者不要 |
 | DF30 | 電腦聲音的擷取還沒收過資料時，看門狗不算中斷（F22，A）；收過之後中斷照上游；保底：還沒收過但別的程式在播放連續 10 秒以上才算中斷。接點 1 行，從第七次整併（DF5 改用 `@ForkLocked` 屬性包裝，7 → 4 行）騰出，總數 97（F22SYS，2026-12-10；使用者實測發現，決定併入 5.5.3） | B：聚合裝置不設 `TapAutoStart`，讓 IO 一直跑、沒聲音時送靜音：上游 3.0 起選了 autostart，原因不明（可能省電、不佔著輸出裝置、藍牙耳機不切到通話模式），改了要實機驗證耗電、藍牙、換輸出裝置，改動面比 A 大，而且一樣要改上游 `SystemAudioSource.start()` 的字典。C：只改提示文字或不顯示：重開照樣每 5～16 秒一次，建、拆 tap 和聚合裝置，播放剛好在重開那一瞬間開始時還可能少錄幾十毫秒，只是看不到。A 不加保底：tap 真的壞了（有程式在播放卻一直沒資料）時永遠不提示。收過之後中斷也不重開：實測播完之後 tap 照樣送資料，收過後中斷表示真的斷了，照上游處理比較安全。用第 100 個接點：使用者不要 |
 | DF31 | F17 的後續 IG2（§F17.5）：一般錄音匯入照 F17.1 的所有權規則（獨占暫存檔、不覆寫地裝、只清有證明的），「這次匯入結束」＝看到排好的轉錄工作；壓縮的輸出名字被占用時避開（`<id>-1.m4a`…），用 `O_EXCL` 原子地佔下名字（REV-IG2 P2：不能先檢查再讓上游刪）；封包的證明多兩個結束訊號（資料夾裡的來源錄音被刪、10 分鐘），放掉時資料夾還在就寫 log；1e300 的重點只驗證、不改。接點 +3，先做第八次整併（PlayerBar 議題帶的 F4.10 改由 fork 的 `onSeek` 做，收 2 行），97 → 98（2026-12-14 使用者要求開始做 IG2；最多用到 99） | 壓縮失敗而不避開：一直壓縮不了、使用者要自己找檔，自己上次失敗留下的半個檔也會擋住。用錯誤碼、錯誤類型判斷能不能刪：REV2-A12 已經否決。一般錄音匯入用固定的時間放掉證明：排工作被別的寫入卡住時可能先放掉、之後失敗就留下錄音；看工作有沒有排好比較準，時間只當保底。只靠時間放掉封包的證明：匯入大的封包（文件多）時可能還沒結束就放掉。搬移（復原當掉的錄音）也加接點：`moveItem` 本來就不覆寫，失敗時沒有證明、清理不刪，多一行沒有好處。整併收別的接點（例如 Package.swift 的時間夾法）：要改上游的資料結構或多一層呼叫，PlayerBar 的兩行是 fork 自己加的屬性、上游原樣的按鈕，收回來跟上游的差異最小 |
+| DF32 | 短句再確認（上游 R34）加最低相似度 0.3：最像的那一位也要夠像才改（F23）。1 行接點（`SpeakerRecheck.refine` 的 `guard`），98 → 99。0.3 的依據（R34FLOOR 評估，§F23.2）：AMI 兩場 R34 檢查的 516 句，改錯 9 → 3、改對 42 → 37，正確率 29.8% → 30.0%（六個值裡最高）；沒重疊、2 秒內的 41 句改錯 2 → 0；會議 44 的 36:28（0.226）不再被改（2026-12-15 使用者要求） | 0.2：會議 44 擋不住（0.226 > 0.2），改錯只少 2。0.25：擋得住會議 44，但改錯 5、正確率跟上游一樣。0.35、0.4：改錯再少，但改對掉得更多（32、29），正確率比上游低。提高差距（例如 0.2）：上游評估過，改對變少（design §6.3.2），而且擋不住「差距夠、但跟誰都不像」這種。排除離群長句、分群標「不確定」：SPK44 的第 2、3 個建議，使用者這次不做。做成設定：使用者不需要調，多一個設定鍵也要處理共用設定 |
