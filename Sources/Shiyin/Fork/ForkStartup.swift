@@ -12,6 +12,7 @@ enum ForkStartup {
         ForkUndoNotice.install(model)    // F16：復原合併時的提示多一句「合併時刪掉的聲音樣本不會回來」
         ForkQuietRecording.install(model)   // F20：錄音中不播提示音（通知的聲音在 Notifier.post 的接點）
         ForkReviewQueue.install(model)      // F21：依回答修正做完時，再拿掉期間確認、略過的題目
+        ForkOutputRestart.install(model)    // F24：錄音結束時讓「只有輸出變了」的閘門失效（REV-UF2 P3）
     }
 }
 
