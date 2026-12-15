@@ -4,12 +4,6 @@
 > 上游任務在 fork 這邊的實測狀態寫在這裡。需求在 `docs/fork/requirements.md`，設計在 `docs/fork/design.md`。
 > 規則同 CLAUDE.md：每項都有驗證方式；`[~]` 是程式完成、還差要使用者的驗證。要使用者在電腦前測的，照場次排在 `docs/fork/acceptance-mac.md`。「design §F#」指 fork design，「design §數字」「D#」「R#」指上游文件。
 
-## 短句再確認的最低相似度（F23，design §F23、DF32；2026-12-15 使用者要求）
-
-- [ ] **R34F 最像的人也要夠像才改**（requirements F23）：
-  - 做法：`SpeakerRecheck.refine` 的 `guard` 加 1 行接點 `ForkRecheckFloor.allows(score)`（≥ 0.3）；98 → 99。
-  - 驗證：check.sh #26（`f23-recheck-floor-check.py --control`：取出上游的 `guard` 編成小程式，夠像照改、會議 44 的 0.226 不改、差距不足不改、剛好在下限照改；`disabled`、上游原本那一行做失效對照）；I1（99/100）、#2、#1、brand、l10n。
-
 ## 上游 5.5.1～5.7.1 修過、fork 也有的問題（UPFIX，2026-12-08）
 
 上游 5.5.1 起是 AGPL：一律依問題描述自己寫，不看、不抄上游的修法。企業伺服器、iCloud、雲端紀錄、子資料夾這類 fork 沒有或沒在用的不列。依嚴重度排。
