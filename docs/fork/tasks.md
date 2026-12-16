@@ -43,6 +43,77 @@
   - **C8 待確認送出的提示不精確**（上游 23bac137、f19f66b5，UPFIX C8；待確認）
     - 驗收：寫不進資料庫時不提示「已確認」；只有確認、略過時提示確認、略過了幾題。
 
+## 錄音一開始就暫停麥克風（MS1，2026-12-16 使用者要求列入；需求待使用者決定）
+
+來源：上游 v6.0.0 的 Release 說明、AGY-MICSTART 查證。上游 5.5.1 起是 AGPL：只依問題描述自己寫，不看、不抄上游的程式。
+
+- [ ] **MS1 錄音一開始就暫停麥克風**（需求待使用者決定，做之前先寫 requirements／design（SDD））
+  - 現況：
+    - fork 沒有「開始錄音時先暫停麥克風」的設定。每次開始錄音都會收麥克風（上游 R116.4，`docs/requirements.md:1578`），開始時 `micPaused = false`（`Sources/Shiyin/Capture/Recorder.swift:576`），所以沒有上游 v6.0.0 修掉的那個 bug。
+    - 開始錄音後馬上手動暫停麥克風（按鈕、⇧⌘M、⌃⌥⌘M）時，按下前已經收進緩衝的麥克風聲音照時間寫進檔：`RecordingWriter.setMicMuted`（`Sources/Shiyin/Capture/RecordingWriter.swift:110`）只改旗標，不把還沒寫檔的 `pending[0]` 歸零。那是按暫停前的聲音，屬預期行為。
+    - 麥克風比錄音畫面、⌃⌥⌘M 註冊更早開始收音，所以手動暫停時，開頭一定有零點幾秒來不及暫停。
+  - 兩個方向（使用者選）：
+    - **(A) 新功能：「開始錄音時先暫停麥克風」設定。**
+      - 初始的暫停要在 `RecordingWriter` 建立時就生效，在 `MicrophoneSource.start()`（`Sources/Shiyin/Capture/AudioSources.swift:130`）之前。
+      - 只在「麥克風＋電腦聲音」時套用（只錄一個音源時沒有單獨暫停麥克風，R116.1）。
+      - `micPauses` 同步從 0 秒開始記一段。
+    - **(B) 小改：按暫停時把還沒寫檔的 `pending[0]` 原地改成 0。**
+      - 只影響零點幾秒，也會抹掉按下前一點點的聲音。
+  - 限制：
+    - 依問題描述自己寫，不參考上游 5.5.1 以後的程式。
+    - 接點 99/100：需要新接點時先整併，不用第 100 個。
+  - 驗證：
+    - 自動：
+      - DEBUG 版 `record-sim` 雙聲道，開始前把設定設成先暫停：檔案的麥克風聲道從 0 秒起全是 0，`mic_pauses` 從 0 秒開始。
+      - 失效對照：關掉這個做法（DEBUG 開關或上游行為）時，麥克風聲道開頭有聲音，測試判成不符。
+    - 使用者實測：邊講話邊開始錄音，錄完的麥克風聲道開頭沒有聲音。
+
+## 審查留下的小問題（P3，2026-12-16 使用者同意列入）
+
+審查時判成「可合併、之後再處理」的小問題。行號是 main 4fb7acbe 的；每項先重現或核對，再照 SDD 改。
+
+- [ ] **P3-1 F23 的最低相似度 0.3 要用更多真人錄音重評**（REV-R34F；requirements F23、design §F23、DF32）
+  - 問題：0.3 只用 AMI 2 場（ES2004a、ES2004b）和使用者會議手動改過的 7 句選出來，上游當初定 0.15 用 AMI 9 場加 AISHELL-4。
+  - 做法：補齊 AMI 9 場、AISHELL-4（這台電腦目前沒有），加上之後使用者手動改過說話者的句子，照 design §F23 的評估方法重跑 0、0.2～0.4。
+  - 驗證：改對、改錯、正確率的表；0.3 仍是最好或差不多就不改，否則先改 design §F23／DF32 再改 `ForkRecheckFloor.floor`（`Sources/Shiyin/Fork/Transcribe/ForkRecheckFloor.swift`），check.sh #26 跟著調。
+- [ ] **P3-2 F22 的重新連接時間用牆鐘換算**（REV-F22；design §F22）
+  - 問題：上游 `restartedAt` 是 `[Int: Date]`（`Sources/Shiyin/Capture/Recorder.swift:217`、`:911`），`ForkTapIdle.stalled` 用 `now - Date().timeIntervalSince($0)` 換成單調時鐘（`Sources/Shiyin/Fork/Capture/ForkTapIdle.swift:57`）。錄音中系統時間被調整（網路校時、手動改時間）時，「這次連接從什麼時候開始」會跟著跳，可能提早或延後判成中斷。
+  - 做法：fork 在重新連接完成時自己記 `systemUptime`（不改上游的 `Date`），沒有記到時才退回換算；不加接點，或先整併。
+  - 驗證：離線小程式（或 DEBUG 開關）把換算的牆鐘往前、往後撥 1 小時，判斷結果不變；失效對照用原本的換算會判錯。check.sh #24 照常 PASS。
+- [ ] **P3-3 check.sh #24 補「提示有顯示」的斷言**（REV-F22）
+  - 問題：`scripts/fork/f22-tap-idle-check.py:171` 的 B「送過後中斷…出現提示」、`:192` 的 C「保底…」只檢查判斷、重新連接次數和 log，沒有檢查 state 的 `deviceWarning` 真的出現。
+  - 做法：B、C 在第一次重新連接前後的取樣裡要看到 `deviceWarning`（電腦聲音的擷取中斷了）。
+  - 驗證：#24 PASS；失效對照（DEBUG 把提示關掉或只看沒有提示的時段）時 B、C 判成不符。
+- **F22 審查提的 `docs/fork/requirements.md` 結尾空行：已經沒有問題，不列。** 現在檔尾是一個換行，沒有多餘的空行，`git diff --check` 也乾淨。
+- [ ] **P3-4 `check-fork-migrations.py` 自動找檔的比對太寬鬆**（FIX17 的審查；commit e9af6401）
+  - 問題：`with_hooked_fork_types()`（`scripts/dev/check-fork-migrations.py:22`）在上游檔的接點行上用 `\bFork[A-Z]\w*` 找型別（`:39`），連註解裡寫到的名字也算；宣告用 `FORK_TYPE`（`:19`）只認行首的頂層宣告，巢狀型別、extension、typealias 找不到。
+  - 做法：接點行先去掉 `//` 之後的註解再比對；宣告的比對補上 extension 以外的情況（typealias、巢狀型別要不要算，待確認）。
+  - 驗證：見 P3-5 的小測例。
+- [ ] **P3-5 找不到宣告時要直接報錯，並加小測例**（FIX17 的審查）
+  - 問題：接點用到的 `Fork…` 名字在 `Sources/Shiyin/Fork` 找不到宣告時，現在直接略過（`:40～42` 的 `if file and …`），等到 swiftc 編譯失敗才看得出來，錯誤訊息也不指向原因。
+  - 做法：找不到時列出名字和接點所在的檔、exit 1；註解裡的字不算（P3-4）。
+  - 驗證：新增小測例（暫存資料夾放假的上游檔、fork 檔）：正常帶入、遞迴帶入、註解裡的名字不帶、找不到宣告時報錯；`MA_MIG_SKIP_HOOKED` 的失效對照照舊；check.sh #2、#17 PASS。
+- [ ] **P3-6 check.sh #17 的 `win()` 3 秒等待偶發不夠**（FIX17 的審查；待確認重現條件）
+  - 問題：`scripts/fork/f16-voice-learn-check.py:111` 的 `win()` 送出改名後最多等 3 秒資料庫寫入，逾時也不報錯就往下走，後面的斷言才失敗，看起來像產品問題（`:1659` 同樣寫法）。
+  - 做法：逾時時直接記成前置條件失敗（寫明是等待逾時），上限改得寬一點（例如 10 秒，與 `wait_until` 預設相同）。
+  - 驗證：#17 連跑 3 次都 PASS；人為把 DEBUG 的送出延後超過上限時，報的是「前置：等待逾時」而不是後面的斷言。
+- [ ] **P3-7 F20 DEBUG 假通知中心晚到的回呼會覆寫狀態**（REV2-UF5 之後的審查；只影響 DEBUG，待確認重現）
+  - 問題：`ForkQuietFakeCenter`（`Sources/Shiyin/Fork/Quiet/QuietDebug.swift:60`）切換假／真（`set`，`:92`）或 `release`（`:109`）之後，前一個狀態留下、晚到的回呼仍會寫入權限狀態或 `ForkQuietRecording` 的紀錄，蓋掉新的狀態，check.sh #22（F20）的判斷可能看到舊值。正式版沒有假通知中心。
+  - 做法：每次切換加一個世代編號，回呼帶著發出時的編號，不是目前的世代就丟掉（只記一筆 `stale`）。
+  - 驗證：DEBUG `maquiet center hold on` 卡住一個回呼 → 切回 real 再切 fake → `release`：狀態維持最後設的值；失效對照不比世代時會被覆寫。check.sh #22 PASS。
+- [ ] **P3-8 復原說話者時，非合併的復原也跑 `isLegacyMerge`**（F16 FIX-S9 的審查）
+  - 問題：`SpeakerUndo.swift:110` 在 `mergeFrom` 是 nil（不是這版記下的合併）時，都會呼叫 `ForkUndoNotice.isLegacyMerge`（`Sources/Shiyin/Fork/Voiceprints/UndoNotice.swift:28`）。它對快照裡每兩位說話者各組 4 種合併說明比對，說話者多時是 O(n²) 的字串組合，在復原的資料庫交易裡跑。
+  - 做法：先用 label 的固定字樣（「合併到」「into」「合并到」）快速排除，再做兩兩比對；或先從 label 拆出兩個名字再查。結果要跟現在完全相同。
+  - 驗證：離線小測例（升級前的合併、改名、手動另立，各種介面語言的說明）結果與現在相同；20 位說話者時量一次復原的時間。check.sh #17 PASS。
+- [ ] **P3-9 上游先刪目的檔再搬，搬失敗時兩邊都沒了**（上游既有；IG2 審查時發現，fork 還沒處理）
+  - 問題：
+    - `AppModel.recoverRecordings`（`Sources/Shiyin/Store/AppModel.swift:1187～1188`）：復原當掉的錄音時先刪 `audio/<id>.wav`，再把錄音中的暫存檔搬過去。
+    - `MeetingEditing`（`Sources/Shiyin/Store/MeetingEditing.swift:122～123` 套用剪輯、`:169～170` 還原剪輯）：同樣先刪目的檔再 `moveItem`。
+    - 搬檔失敗（磁碟滿、權限）時，原本的錄音已經被刪掉。
+  - 限制：上游 5.5.1 起是 AGPL，依問題描述自己寫，不看、不參考上游之後的修法。改上游檔要用接點；接點 99/100，需要時先整併，不用第 100 個。
+  - 做法：改成先搬到同資料夾的暫存名，再用 `replaceItemAt`（或 rename 覆蓋）換上；失敗時原檔保留、暫存檔清掉。
+  - 驗證：DEBUG 注入搬檔失敗（目的資料夾唯讀或假的失敗），三個地方原本的錄音都還在、會議仍能播放；失效對照（上游寫法）時原檔不見。正常復原、剪輯、還原的回歸照舊。
+
 ## 電腦沒在播聲音時不誤報重新連接（F22，design §F22、DF30；2026-12-10 使用者決定，5.5.3）
 
 - [~] **TI1 電腦聲音的擷取還沒收到過聲音時不重開、不提示**（requirements F22；main d250e878）：
