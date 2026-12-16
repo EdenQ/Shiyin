@@ -354,13 +354,17 @@ GATE_STUBS = r"""
 import Foundation
 import os
 let log = Logger(subsystem: "f24-check", category: "gate")
-protocol AudioSource: AnyObject { var onInterruption: ((_ counted: Bool) -> Void)? { get set } }
+protocol AudioSource: AnyObject {
+    var onSamples: (([Float]) -> Void)? { get set }   // F25 的 ForkStartMicPaused 用到
+    var onInterruption: ((_ counted: Bool) -> Void)? { get set }
+}
 protocol MicrophoneInput: AudioSource { var deviceUID: String { get set } }
 """
 
 GATE_MAIN = r"""
 import Foundation
 final class FakeMic: MicrophoneInput {
+    var onSamples: (([Float]) -> Void)?
     var onInterruption: ((_ counted: Bool) -> Void)?
     @ForkMicUID var deviceUID = ""
 }
@@ -400,7 +404,9 @@ def gate_offline():
     (work / 'stubs.swift').write_text(GATE_STUBS)
     (work / 'main.swift').write_text(GATE_MAIN)
     exe = work / 'gate-sim'
+    # ForkMicUID 也帶著 F25 的 ForkStartMicPaused.Slot（只用 Foundation，decide 沒設就不做事）
     srcs = [ROOT / 'Sources/Shiyin/Fork/Capture/ForkOutputRestart.swift', ROOT / 'Sources/Shiyin/Fork/Capture/ForkOutputRestartPolicy.swift',
+            ROOT / 'Sources/Shiyin/Fork/Capture/ForkStartMicPaused.swift',
             ROOT / 'Sources/Shiyin/Fork/DF5/LockedValue.swift', work / 'stubs.swift', work / 'main.swift']
     r = subprocess.run(['xcrun', 'swiftc', '-D', 'DEBUG', '-swift-version', '5', '-o', str(exe), *map(str, srcs)], capture_output=True, text=True)
     (work / 'build.log').write_text(r.stdout + r.stderr)

@@ -1595,6 +1595,38 @@
         "python3 scripts/fork/f24-output-restart-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
         "scripts/fork/check.sh --only 1,7,11,24,27,I1,12"
       ]
+    },
+    "F25": {
+      "title": "開始錄音時先暫停麥克風（設定 maStartMicPaused，預設關；雙音源時麥克風從 0 秒起暫停、mic_pauses 從 0 開始；只錄一個音源不套用）",
+      "requirements": "docs/fork/requirements.md F25",
+      "design": "docs/fork/design.md §F25、DF34",
+      "forkFiles": [
+        "Sources/Shiyin/Fork/Capture/ForkStartMicPaused.swift",
+        "Sources/Shiyin/Fork/Capture/ForkStartMicPausedInstall.swift",
+        "Sources/Shiyin/Fork/Capture/StartMicPausedViews.swift",
+        "Sources/Shiyin/Fork/Capture/StartMicPausedDebug.swift",
+        "scripts/fork/f25-start-mic-paused-check.py"
+      ],
+      "upstreamFiles": [],
+      "symbols": [
+        "ForkStartMicPaused",
+        "ForkStartMicPaused.install",
+        "ForkStartMicPausedRow"
+      ],
+      "keywords": [],
+      "settingsKeys": [
+        "maStartMicPaused"
+      ],
+      "debugCommands": [
+        "mastartmic"
+      ],
+      "migrations": [],
+      "tables": [],
+      "markers": [],
+      "checks": [
+        "python3 scripts/fork/f25-start-mic-paused-check.py <SHIYIN_HOME> <shiyinctl> --out <資料夾> --control",
+        "scripts/fork/check.sh --only 1,7,27,28,I1,L,12"
+      ]
     }
   },
   "highRisk": [
@@ -1642,6 +1674,11 @@
       "what": "上游 AutoSpeakerName 的複本、renameSpeaker／learnVoiceprint 的流程（F12）",
       "where": "Sources/Shiyin/Fork/Voiceprints/VoiceViews.swift ForkAutoSpeakerName；AppModel.renameSpeaker 開頭、Voiceprints.learnVoiceprint 的 remembersVoice",
       "why": "ForkAutoSpeakerName 是上游 AutoSpeakerName 的複本加依據；防呆「只改名」靠 learnVoiceprint 先刪舊聲紋、連到人、再問 remembersVoice 的順序；來源紀錄靠「存聲紋一定經過 remembersVoice」。上游改這三處時要比對，跑 scripts/fork/f12-voiceprint-check.py"
+    },
+    {
+      "what": "F25 在 F24 的 @ForkMicUID 第一次讀 deviceUID 時換掉麥克風音源的 onSamples，並包住 recorder.onStarted 呼叫上游的 setMicPaused(true)",
+      "where": "Sources/Shiyin/Fork/Capture/ForkStartMicPaused.swift 的 Slot、ForkStartMicPausedInstall.swift（上游 AudioSources 的 MicrophoneSource、FileSource；Recorder.begin）",
+      "why": "依賴上游「Recorder.begin 先設 onSamples 再 start()、start() 在開始收音之前讀 deviceUID、音源都開了之後才 isRecording = true 和 onStarted」的順序（fork design §F25.2）；check.sh #28 從上游原始碼核對這些先後，不符就 FAIL；合併上游時跑 #28"
     }
   ],
   "brand": {
