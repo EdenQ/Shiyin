@@ -12,6 +12,8 @@ import Foundation
 struct ForkMicUID: @unchecked Sendable {
     private let locked: ForkLocked<String>
     private let gate = ForkOutputRestart.Slot()
+    /// F25：開始錄音時先暫停麥克風（fork design §F25.2），同一個讀 UID 的時間點把 `onSamples` 包一層
+    private let startHold = ForkStartMicPaused.Slot()
 
     init(wrappedValue: String) { locked = ForkLocked(wrappedValue: wrappedValue) }
 
@@ -29,6 +31,7 @@ struct ForkMicUID: @unchecked Sendable {
         get {
             let wrapper = source[keyPath: storageKeyPath]
             wrapper.gate.attachOnce(source)
+            wrapper.startHold.prepareOnce(source)
             return wrapper.locked.wrappedValue
         }
         set { source[keyPath: storageKeyPath].locked.wrappedValue = newValue }

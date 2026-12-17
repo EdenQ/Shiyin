@@ -13,6 +13,7 @@ enum ForkStartup {
         ForkQuietRecording.install(model)   // F20：錄音中不播提示音（通知的聲音在 Notifier.post 的接點）
         ForkReviewQueue.install(model)      // F21：依回答修正做完時，再拿掉期間確認、略過的題目
         ForkOutputRestart.install(model)    // F24：錄音結束時讓「只有輸出變了」的閘門失效（REV-UF2 P3）
+        ForkStartMicPaused.install(model)   // F25：開始錄音時先暫停麥克風（onStarted 交給上游的暫停）
     }
 }
 
@@ -31,5 +32,6 @@ struct ForkAppMenuCommands: Commands {
 struct ForkRecordingSettingsRows: View {
     var body: some View {
         ForkIslandScreenRow()   // F11：錄音島放在哪個螢幕
+        ForkStartMicPausedRow()   // F25：開始錄音時先暫停麥克風
     }
 }

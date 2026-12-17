@@ -87,6 +87,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 25 | F17 後續 IG2、第八次整併 | `scripts/fork/f17-ig2-check.py --control`（§F17.5）：另外開一次 DEBUG 版。一般錄音匯入撞名（來源可讀、讀不到、消失）、排轉錄工作失敗、安裝後換檔、成功後放掉證明；壓縮的同名輸出；解開的資料夾刪不掉（`keepdir`、`keepall`）；1e300 的重點 seek；議題帶的 `onSeek`（第八次整併）。`guard off`、`release legacy`、上游的閉包做失效對照。再重開兩次測「復原當掉的錄音」撞名（app 關著時放檔），第二次用 `-maImportGuardOff YES` 啟動當失效對照 |
 | 26 | F23 短句再確認的最低相似度 | `scripts/fork/f23-recheck-floor-check.py --control`（§F23.4）：不開 app。從 `SpeakerRecheck.swift` 取出上游決定要不要改的那個 `guard`（含 fork 的接點），跟 `ForkRecheckFloor.swift` 一起用 swiftc 編成小程式，用固定的聲紋算：最像的人夠像（0.49 比 0.32）照改、最像的人不夠像（會議 44 的 0.226，差距夠）不改、差距不足不改、剛好在下限上照改；`ForkRecheckFloor.disabled`、上游原本的 `guard`（main 的那一行）做失效對照：低相似度那一句會被改，測試要判成不符 |
 | 27 | F24 只有輸出變了時麥克風的重開 | `scripts/fork/f24-output-restart-check.py --control`（§F24.4）：先離線用 swiftc 把 `ForkOutputRestartPolicy.swift` 跟模擬時間的小程式編在一起（一個、偶爾、一陣、一直變、停 60 秒後、等的時候來了算次數的；`disabled` 做失效對照）；再另外開一次 DEBUG 版，`record-sim` 只錄麥克風，`maoutput fire` 在背景執行緒模擬「只有輸出變了」：1 個照舊馬上重開、每 0.5 秒 30 個時重開 ≤ 10 次、錄音不停、資料回來、沒有提示；`maoutput off`（上游的行為）重開 ≥ 25 次，判成不符。不開麥克風；另外從上游原始碼核對 §F24.3 依賴的先後（讀 UID → 註冊通知、先設 `onInterruption` 再 `start()`），改錯順序的副本要判成不符；等待中停止錄音之後不交給上游（離線用真的 `ForkOutputRestart.swift`、app 內 `record stop`），`stopguard off` 做失效對照 |
+| 28 | F25 開始錄音時先暫停麥克風 | `scripts/fork/f25-start-mic-paused-check.py --control`（§F25.5）：離線用真的 `ForkStartMicPaused.swift` 編成小程式（條件成立時擋成 0、放開後原樣、條件不成立不擋；`holdDisabled` 做失效對照）；從上游原始碼核對 `Recorder.begin` 的先後（改錯順序的副本判成不符）；另外開一次 DEBUG 版，`mastartmic setting on|off` 在記憶體蓋過設定，`record-sim` 雙聲道開著：麥克風聲道從 0 秒是 0、`mic_pauses` 從 0 開始、繼續後有聲音；關著、只錄麥克風照舊；`mastartmic off` 失效對照 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
 | 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh`：取出 `Fork/DF5/LockedValue.swift`，用 `-sanitize=thread -O -wmo` 編成小程式（泛型要特化，TSan 才看得到 `LockedValue` 裡的讀寫），15 段 × 2,000 輪、每段有起跑屏障、`TSAN_OPTIONS=history_size=7`。三種各跑 3 次：`locked`（照 AudioSources 用 `@ForkLocked`，裡面是 `LockedValue`）任何一次有競態報告就 FAIL；`plain`（普通屬性）和 `nolock`（同一份 `LockedValue` 把 `lock.withLock` 拿掉）任何一次沒報告就 FAIL（對照無效）（DF5FLAKY，2026-12-10） |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
@@ -2623,6 +2624,62 @@ requirements F24（UPFIX B2，上游 GitHub #37、#34）。上游 5.5.2 以後�
 - 其他：I1（接點維持 99）、#7（暫停麥克風的錄音）、#24（看門狗）、#12。
 - 實機（不在 check.sh，要真的麥克風）：使用者照 tasks UF2 的步驟。
 
+## F25. 開始錄音時先暫停麥克風（F25，DF34）
+
+requirements F25（tasks MS1）。上游 v6.0.0 有類似的設定，上游 5.5.1 起是 AGPL，不看上游的程式，依需求自己寫。程式在 `Fork/Capture/ForkStartMicPaused.swift`（每個音源的閘、開始時要不要暫停，只用 Foundation）、`Fork/Capture/ForkStartMicPausedInstall.swift`（接到 `AppModel`、`Recorder`）、`Fork/Capture/StartMicPausedViews.swift`（設定列）、`Fork/Capture/StartMicPausedDebug.swift`（DEBUG 指令 `mastartmic`）。
+
+### F25.1 上游的時間順序（5.5.0，`Recorder.begin`）
+
+1. 建 `RecordingWriter`（還沒開始寫檔）。
+2. 每個音源設 `onSamples`（交給 writer 的 `append`）、`onInterruption`，再 `start()`：麥克風（`MicrophoneSource`，DEBUG 是 `FileSource`）先、電腦聲音後。`start()` 在開始收音之前讀 `deviceUID`；AVAudioEngine 開起來後，音訊執行緒就開始呼叫 `onSamples`，writer 收進 `pending`。
+3. `writer.start()`（每 0.1 秒寫一次檔、交給 `onMix`）、設好錄音的狀態（`micPaused = false`、`micPauses = []`、`isRecording = true`），開即時逐字稿、語言偵測，最後 `onStarted`（`AppModel` 在這裡註冊 ⌃⌥⌘M 等快捷鍵）。
+
+所以手動暫停（`setMicPaused(true)` → `writer.setMicMuted(true)`）最早也在第 3 步之後，第 2 步到那時候收進來的麥克風聲音已經在 `pending` 裡，照時間寫進檔（`setMicMuted` 不改 `pending`）。
+
+### F25.2 做法：開始收音那一刻先擋住，`onStarted` 時交給上游的暫停
+
+- **擋住（第 2 步）：** 麥克風音源第一次讀 `deviceUID`（上游 `start()` 一開始、`installTap`／`engine.start()` 之前；`MicrophoneSource` 只先建了還沒開的 AVAudioEngine，`FileSource` 第一行就讀，都還沒開始收音）時，fork 決定這場要不要從 0 秒起暫停（§F25.3 的條件）。要的話把這個音源的 `onSamples` 包一層：「擋住」時送給上游的是**同樣長度的 0**（時間照樣往前走，跟電腦聲音對齊），不擋時原樣送。這時還沒有別的執行緒在讀 `onSamples`（同 §F24.3 換 `onInterruption` 的理由：引擎還沒開），換掉是安全的；之後只讀「擋不擋」的旗標（`LockedValue`），閉包本身不再換。
+- **交給上游（第 3 步的 `onStarted`）：** `ForkStartup` 包住上游 `AppModel` 設好的 `recorder.onStarted`，先 `recorder.setMicPaused(true)`（上游的暫停：writer 改寫 0、`micPaused = true`、`micPauses` 從 `elapsed` = 0 開始一段），**再**放開擋住，最後呼叫上游原本的 `onStarted`。writer 先改成寫 0 再放開，中間沒有空隙；同在主執行緒、上游的 `tick` 還沒跑過，畫面和提醒第一次看到的就是「已暫停」。
+- **之後都是上游的暫停：** 使用者按繼續（按鈕、選單、⇧⌘M、⌃⌥⌘M、錄音島）就是上游的 `setMicPaused(false)`，F25 不再介入；包過的 `onSamples` 一直是「不擋」（重新連接的 `restart()` 用同一個閉包）。
+- **擋住的那一小段：** 從麥克風開始收音到 `onStarted`（同一個主執行緒的工作，通常幾毫秒～幾十毫秒）。這段 writer 收到的是 0：`heard`、音量都不算，`silentSeconds` 多算幾毫秒；`onStarted` 改成上游的暫停後，這些都照上游暫停的規則（暫停中不看麥克風的音量、提醒，繼續時重算）。writer 第一次寫檔在 `writer.start()` 之後 0.1 秒，通常已經過了 `onStarted`；萬一主執行緒卡住超過 0.1 秒，那一次交給即時逐字稿的混音是「0 和電腦聲音的平均」（還沒到 F15.2 的「只用電腦聲音」），只影響即時逐字稿那 0.1 秒、不影響錄音檔。
+- **開始失敗：** 沒有 `onStarted`（`abort` 走 `onFinished`），擋住的音源跟著這場錄音丟掉；`ForkStartup` 也包 `recorder.onFinished`，清掉這場的狀態，不會帶到下一場。
+
+### F25.3 什麼時候套用
+
+在麥克風音源第一次讀 `deviceUID` 時判斷，全部成立才擋住：
+
+| 條件 | 為什麼 |
+|---|---|
+| 設定 `maStartMicPaused` 開著 | F25.1，預設關 |
+| 在主執行緒，`recorder.isRecording` 是 false | 一場錄音開始的那一次（`begin` 在主執行緒、`isRecording` 在音源都開了之後才設）；錄音中換麥克風、重新連接（背景佇列、`isRecording` 已經是 true）、新的麥克風音源都不套用 |
+| `recorder.source` 是 `"both"` | F25.3：只錄麥克風、只錄電腦聲音不套用（只錄電腦聲音根本沒有麥克風音源） |
+| 音源的 `onInterruption` 已經設了 | 錄音的音源（`Recorder.begin` 先設 `onInterruption` 才 `start()`）；試錄聲音（`VoiceEnrollment`）不設，不擋 |
+
+- 每個音源只判斷一次（包裝裡的 `Slot`，同 F24）。`onStarted` 時只處理**這場**開始時擋住的那一個（`armed`）；`onFinished` 清掉。
+- **設定列：** 放在既有的 `ForkRecordingSettingsRows()`（設定「錄音與轉錄 → 提醒與快捷鍵」最後的 fork 列，§F0.7），不加接點。理想的位置是「錄音來源」旁邊，但那要多一行接點（已經 99）。開關：「開始錄音時先暫停麥克風」，說明：「只在錄「麥克風＋電腦聲音」時有用：開始錄音時麥克風先暫停、只錄電腦聲音，要說話時按麥克風圖示或 ⇧⌘M 繼續。」
+
+### F25.4 跟既有功能的關係（都是上游暫停麥克風的行為，F25 只是讓它從 0 秒開始）
+
+- R116.3 看麥克風的提醒：`tick` 裡 `guard hasMic, !micPaused`，暫停中不算；繼續時 `setMicPaused(false)` 重算（`resetMicFloor`、`noisySeconds`、`quietSeconds`，writer 清掉麥克風最近的音量）。
+- R18.8 麥克風全是 0 時重新連接：條件有 `!micPaused`、`writer.hasHeard(0)`，暫停中不會觸發。
+- F15.2 即時逐字稿、語言偵測（§18.8）的混音：`micMuted` 時只用電腦聲音。沒人說話的提醒（§35.1）暫停中只看電腦聲音（`soundsLikeSpeech` 的 `micPaused ? [1]`）。
+- F20 錄音中不出聲：`setMicPaused` 本身不播聲音（⌃⌥⌘M 的 Pop 在 `AppModel.micFromHotKey`），F25 不經過它。
+- F24 的閘門：同一個 `@ForkMicUID` 讀取時各接各的（F24 換 `onInterruption`、F25 換 `onSamples`），互不影響。
+- R116.4 暫停整個錄音再繼續：麥克風維持暫停，照上游。
+- 錄音當掉後復原（`recoverRecordings`）：`micPauses` 只在正常結束時存，跟手動暫停一樣（上游的行為）。
+
+### F25.5 驗證（check.sh 第 28 項，`scripts/fork/f25-start-mic-paused-check.py --control`）
+
+- **離線（不開 app）：** 真的 `ForkStartMicPaused.swift`（加上 `AudioSource`、`MicrophoneInput`、`LockedValue`、`log` 的替身）編成小程式：假的麥克風音源，條件成立時讀 UID 後送進去的樣本變成 0、`release` 後原樣送；條件不成立（設定關、不是 both、在錄音中、沒有 `onInterruption`）時從頭就原樣送；同一個音源第二次讀不再判斷。失效對照：`ForkStartMicPaused.holdDisabled = true` 時擋不住，判成不符。
+- **上游的先後：** 從上游原始碼核對 `Recorder.begin` 裡 `onSamples =` 在 `start()` 之前、`isRecording = true`／`onStarted?()` 在 `start()` 之後，`MicrophoneSource.start()`、`FileSource.start()` 在開始收音（`installTap`、`engine.start()`、送資料的 `Task.detached`）之前讀 `deviceUID`；改錯順序的 5 份副本（`isRecording = true`、`onStarted` 搬到開音源之前、`onSamples` 搬到 `start()` 之後、麥克風先 `installTap`、`FileSource` 先開送資料的工作）都判成不符。
+- **app 內（隔離的 DEBUG 版，一次啟動）：** `mastartmic setting on|off` 只在記憶體蓋過設定（不寫 defaults），`record-sim` 40 秒的測試音（兩個聲道都有聲音）：
+  - 開著、雙聲道：`state` 一開始 `micPaused` 是 true；約 6 秒時 `micpause off`；停止後讀錄音檔：麥克風聲道 0～繼續前都是 0（峰值 ≤ 4）、之後有聲音；電腦聲音一直有；`mic_pauses` 一筆、從 0 秒開始、結束在繼續的時間附近。
+  - 關著、雙聲道：開頭兩個聲道都有聲音、沒有 `mic_pauses`（跟現在一樣）。
+  - 開著、只錄麥克風（`record-sim … 0`）：開頭有聲音、`micPaused` 是 false、沒有 `mic_pauses`。
+  - 失效對照：`mastartmic off`（整個 F25 不做，上游的行為）＋設定開著、雙聲道：開頭麥克風有聲音，判成不符。
+- 模擬錄音（`FileSource`）送第一段的時間看解碼多快，不一定早於 `onStarted`，所以「擋住的那一小段」在 app 內不保證每次都測得到（2026-12-16 第一次跑：擋成 0 的有 1600 個樣本＝0.1 秒，`mastartmic state` 的 `last.zeroed`）；一定測得到的是離線的小程式，真的麥克風由使用者實測。
+- 其他：I1（接點維持 99）、#7（暫停麥克風的錄音）、#27（F24 同一個屬性包裝）、#12、L（介面文字）。
+
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）
 
 ### F-DB.1 規則
@@ -2700,6 +2757,7 @@ requirements F24（UPFIX B2，上游 GitHub #37、#34）。上游 5.5.2 以後�
 | §50.2 重新連接在背景 | fork 補的同步規則（DF5）：音源上會被兩個執行緒碰到的值都用 `LockedValue`（`NSLock`，每次讀寫只短暫拿鎖）存。`MicrophoneInput.deviceUID`：換麥克風時主執行緒寫、`deviceQueue` 上的 `start()` 讀；`current`（正在收音的裝置）：`start()` 在背景寫、主執行緒更新畫面時讀。`MicrophoneSource`、`FileSource` 一樣。不用 `deviceQueue.sync` 包住換麥克風：那會等整個重新連接做完，畫面又卡住（R74.4）。`start()` 一開始讀一次 UID 當這次的快照，中途換了就由 `restartAgain` 再做一次。`LockedValue` 的類別和屬性包裝 `@ForkLocked` 在 `Fork/DF5/LockedValue.swift`，上游 AudioSources 的屬性宣告前加 `@ForkLocked`、標 `MA-FORK(DF5)`（第七次整併，§F0.7）；兩個 `deviceUID` 在 F24 改成 `@ForkMicUID`（裡面同一個 `ForkLocked`，標 `MA-FORK(F24)`，§F24.3）。驗證：`LockedValue` 原樣放進不碰硬體的 ThreadSanitizer 小程式（`scripts/fork/tsan-lockedvalue/run.sh`），背景一直 `start()`、主執行緒一直換 UID、讀 current，沒有資料競態；改回普通屬性、或把 `LockedValue` 的鎖拿掉時 TSan 都報告競態（check 表 #11；2026-12-10 DF5FLAKY 發現原本用 `-Onone` 編時，泛型沒特化、`LockedValue` 裡的讀寫走 Swift runtime 的 value witness，TSan 看不到，拿掉鎖也不會報告，改用 `-O -wmo` 並加 `nolock` 對照）。上游的同一段沒有加鎖（上游仍有這個競態），上游哪天自己加鎖時刪掉 fork 的 |
 | §20.2、R74.1 看門狗 | 電腦聲音的擷取（process tap）在沒有程式播放聲音時不送資料（macOS 的 autostart），上游的看門狗把它當成斷線一直重開、提示（F22）。fork：這次連接還沒收過資料時不算中斷；收過之後中斷照上游；還沒收過但別的程式在播放 10 秒以上才算（保底）。麥克風那一聲道照上游。上游哪天自己修了就刪掉 fork 的（§F22、DF30） |
 | §50.5、R74.7 輸出裝置變了 | 上游「只有輸出變了」的麥克風重開不算次數、固定 0.3 秒，輸出一直變時一直重開（GitHub #37、#34）。fork 在這種通知交給上游之前加退避（接在麥克風音源 `deviceUID` 的屬性包裝，§F24.3）：60 秒內前 3 次照舊、之後等 1、2 秒（上限 2 秒）並把這段時間的通知併成一次，重開後 0.3 秒內的重複通知不另外排（F24）。算次數的重新連接、看門狗、換麥克風照上游。上游哪天自己修了就刪掉 fork 的（§F24、DF33） |
+| R116、§90 暫停麥克風 | 上游只能在錄音開始後手動暫停，麥克風比錄音畫面、⌃⌥⌘M 更早開始收音，開頭一定錄到一點。fork 加設定「開始錄音時先暫停麥克風」（預設關）：雙音源的錄音開始時，麥克風第一次開始收音前就擋成 0，`onStarted` 時改成上游的暫停（`micPauses` 從 0 秒），之後全照上游（§F25、DF34） |
 | §6.3.2、R34、D92 短句再確認 | 上游只看「比目前的人像 0.15 以上」；fork 另外要求最像的那一位相似度 ≥ 0.3 才改（F23）：跟誰都不像的短句不改（使用者的會議 44 把對的說話者改錯）。其他規則、門檻 0.15 不變。上游哪天自己加了類似的條件，重新評估後刪掉 fork 的（§F23、DF32） |
 | 上游 5.0 的錄音島放在哪個螢幕（R81.1、§57.1） | 上游用 `NSScreen.main`（目前在用的螢幕）；fork 預設固定在內建螢幕，設定可以改回上游的行為或選主視窗所在的螢幕（F11、§F11、DF11）。上游 `place` 其他的算法（瀏海、位置、動畫）不變，只換「哪個螢幕」 |
 | 上游 5.0 的會議頁上方（R84）、彈窗（R106） | `speakerChip` 的來源是 `tag` 時用 fork 的 `ForkTaggedSpeakerName`（上游 `AutoSpeakerName` 的複本，後面標「標記」，§F0.2）；說話者名字彈窗的「從錄音時的標記帶入」說明和「不是他」照舊（F2.9） |
@@ -2756,3 +2814,4 @@ requirements F24（UPFIX B2，上游 GitHub #37、#34）。上游 5.5.2 以後�
 | DF31 | F17 的後續 IG2（§F17.5）：一般錄音匯入照 F17.1 的所有權規則（獨占暫存檔、不覆寫地裝、只清有證明的），「這次匯入結束」＝看到排好的轉錄工作；壓縮的輸出名字被占用時避開（`<id>-1.m4a`…），用 `O_EXCL` 原子地佔下名字（REV-IG2 P2：不能先檢查再讓上游刪）；封包的證明多兩個結束訊號（資料夾裡的來源錄音被刪、10 分鐘），放掉時資料夾還在就寫 log；1e300 的重點只驗證、不改。接點 +3，先做第八次整併（PlayerBar 議題帶的 F4.10 改由 fork 的 `onSeek` 做，收 2 行），97 → 98（2026-12-14 使用者要求開始做 IG2；最多用到 99） | 壓縮失敗而不避開：一直壓縮不了、使用者要自己找檔，自己上次失敗留下的半個檔也會擋住。用錯誤碼、錯誤類型判斷能不能刪：REV2-A12 已經否決。一般錄音匯入用固定的時間放掉證明：排工作被別的寫入卡住時可能先放掉、之後失敗就留下錄音；看工作有沒有排好比較準，時間只當保底。只靠時間放掉封包的證明：匯入大的封包（文件多）時可能還沒結束就放掉。搬移（復原當掉的錄音）也加接點：`moveItem` 本來就不覆寫，失敗時沒有證明、清理不刪，多一行沒有好處。整併收別的接點（例如 Package.swift 的時間夾法）：要改上游的資料結構或多一層呼叫，PlayerBar 的兩行是 fork 自己加的屬性、上游原樣的按鈕，收回來跟上游的差異最小 |
 | DF32 | 短句再確認（上游 R34）加最低相似度 0.3：最像的那一位也要夠像才改（F23）。1 行接點（`SpeakerRecheck.refine` 的 `guard`），98 → 99。0.3 的依據（R34FLOOR 評估，§F23.2）：AMI 兩場 R34 檢查的 516 句，改錯 9 → 3、改對 42 → 37，正確率 29.8% → 30.0%（六個值裡最高）；沒重疊、2 秒內的 41 句改錯 2 → 0；會議 44 的 36:28（0.226）不再被改（2026-12-15 使用者要求） | 0.2：會議 44 擋不住（0.226 > 0.2），改錯只少 2。0.25：擋得住會議 44，但改錯 5、正確率跟上游一樣。0.35、0.4：改錯再少，但改對掉得更多（32、29），正確率比上游低。提高差距（例如 0.2）：上游評估過，改對變少（design §6.3.2），而且擋不住「差距夠、但跟誰都不像」這種。排除離群長句、分群標「不確定」：SPK44 的第 2、3 個建議，使用者這次不做。做成設定：使用者不需要調，多一個設定鍵也要處理共用設定 |
 | DF33 | 只有輸出變了的麥克風重開（F24）由 fork 在通知交給上游之前做退避：每個麥克風音源 60 秒內前 3 次馬上、第 4 次等 1 秒、之後 2 秒（上限），等的時候的通知併成一次、不延後；交給上游後 0.3 秒內的重複通知不另外排。不加接點：DF5 的 `@ForkLocked var deviceUID`（2 行）改成 `@ForkMicUID`，鎖照舊，上游 `start()` 一開始讀 UID 時（還沒註冊通知）把 `onInterruption` 換成 fork 的閉包（2026-12-15 UF2）。REV-UF2：#27 從上游原始碼核對這個接法依賴的先後（P2）；停止錄音時包住的 `recorder.onFinished` 讓閘門失效（P3） | 在 `Recorder.scheduleRestart` 改等待時間：最直接，但要 1 行接點，已經 99，要先整併；整併的候選（DF10 列的）都要改上游的寫法或測不到。錄音開始後（包 `recorder.onStarted`）用 `Mirror` 讀 `Recorder` 的 private `sources` 再換 `onInterruption`：引擎已經在跑，跟 AVAudioEngine 執行緒的讀取有資料競態。超過次數就不接回（或照算次數的節奏等 2、4、8…30 秒）：麥克風停太久、會出「一直在重新連接」的提示，違反 F24.4。上限 3 秒以上：看門狗 3 秒沒資料就提示、當成斷線重開（算次數）。把麥克風改成直接開真的輸入裝置（不用預設輸入＋輸出的聚合裝置），輸出變了引擎就不會停：根本解，但改變上游跟著系統預設的行為（換預設麥克風要另外聽），要真的麥克風才測得到，風險大，留給之後 |
+| DF34 | 開始錄音時先暫停麥克風（F25）：設定 `maStartMicPaused`（預設關）；只在雙音源、一場錄音開始的那一次。不加接點：在 F24 的 `@ForkMicUID` 第一次讀 UID 時（引擎還沒開）把麥克風音源的 `onSamples` 包一層、先送 0；`ForkStartup` 包 `recorder.onStarted`，先 `setMicPaused(true)` 再放開，之後全是上游的暫停。設定列放在既有的 `ForkRecordingSettingsRows()`（2026-12-16 MS1，使用者選方向 A） | 在 `RecordingWriter` 建立時把 `micMuted` 設成 true（或 `Recorder.begin` 在 `start()` 之前呼叫 `setMicMuted`）：最直接，但要 1 行接點，已經 99，要先整併。只在 `onStarted` 呼叫 `setMicPaused(true)`、不擋：開頭會漏進幾毫秒到零點幾秒（`pending` 裡的麥克風聲音照寫），違反 F25.2。按暫停時把 `pending[0]` 改成 0（MS1 方向 B）：只解決一部分，還會抹掉按下前的聲音，使用者沒選。設定列放在「錄音來源」旁邊：要多一行 SettingsView 的接點 |

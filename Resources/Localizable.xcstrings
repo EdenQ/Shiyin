@@ -9276,6 +9276,23 @@
         }
       }
     },
+    "只在錄「麥克風＋電腦聲音」時有用：開始錄音時麥克風先暫停、只錄電腦聲音，要說話時按麥克風圖示或 ⇧⌘M 繼續。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只在录“麦克风＋电脑声音”时有用：开始录音时麦克风先暂停、只录电脑声音，要说话时按麦克风图标或 ⇧⌘M 继续。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only applies when recording “Microphone + computer audio”: recording starts with the microphone paused and only computer audio is recorded. Click the microphone icon or press ⇧⌘M when you want to speak."
+          }
+        }
+      }
+    },
     "只影響中文會議的逐字稿、會議紀錄和匯出，介面文字不變。已經做好的會議不會變，重新轉錄或重新整理後才會換。": {
       "extractionState": "manual",
       "localizations": {
@@ -34149,6 +34166,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始录音后听约 10 秒，判断是哪一种语言（%@）；跟会议语言不同而且有把握时会自动切换，录音画面可以改回来。需要 60 MB 的语言检测模型。"
+          }
+        }
+      }
+    },
+    "開始錄音時先暫停麥克風": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始录音时先暂停麦克风"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start recordings with the microphone paused"
           }
         }
       }
