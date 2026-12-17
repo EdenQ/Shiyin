@@ -87,7 +87,7 @@ exit 0：沒有 FAIL（SKIP、需人工不算失敗）；1：有 FAIL；2：沒�
 | 25 | F17 後續 IG2、第八次整併 | `scripts/fork/f17-ig2-check.py --control`（§F17.5）：另外開一次 DEBUG 版。一般錄音匯入撞名（來源可讀、讀不到、消失）、排轉錄工作失敗、安裝後換檔、成功後放掉證明；壓縮的同名輸出；解開的資料夾刪不掉（`keepdir`、`keepall`）；1e300 的重點 seek；議題帶的 `onSeek`（第八次整併）。`guard off`、`release legacy`、上游的閉包做失效對照。再重開兩次測「復原當掉的錄音」撞名（app 關著時放檔），第二次用 `-maImportGuardOff YES` 啟動當失效對照 |
 | 26 | F23 短句再確認的最低相似度 | `scripts/fork/f23-recheck-floor-check.py --control`（§F23.4）：不開 app。從 `SpeakerRecheck.swift` 取出上游決定要不要改的那個 `guard`（含 fork 的接點），跟 `ForkRecheckFloor.swift` 一起用 swiftc 編成小程式，用固定的聲紋算：最像的人夠像（0.49 比 0.32）照改、最像的人不夠像（會議 44 的 0.226，差距夠）不改、差距不足不改、剛好在下限上照改；`ForkRecheckFloor.disabled`、上游原本的 `guard`（main 的那一行）做失效對照：低相似度那一句會被改，測試要判成不符 |
 | 27 | F24 只有輸出變了時麥克風的重開 | `scripts/fork/f24-output-restart-check.py --control`（§F24.4）：先離線用 swiftc 把 `ForkOutputRestartPolicy.swift` 跟模擬時間的小程式編在一起（一個、偶爾、一陣、一直變、停 60 秒後、等的時候來了算次數的；`disabled` 做失效對照）；再另外開一次 DEBUG 版，`record-sim` 只錄麥克風，`maoutput fire` 在背景執行緒模擬「只有輸出變了」：1 個照舊馬上重開、每 0.5 秒 30 個時重開 ≤ 10 次、錄音不停、資料回來、沒有提示；`maoutput off`（上游的行為）重開 ≥ 25 次，判成不符。不開麥克風；另外從上游原始碼核對 §F24.3 依賴的先後（讀 UID → 註冊通知、先設 `onInterruption` 再 `start()`），改錯順序的副本要判成不符；等待中停止錄音之後不交給上游（離線用真的 `ForkOutputRestart.swift`、app 內 `record stop`），`stopguard off` 做失效對照 |
-| 28 | F25 開始錄音時先暫停麥克風 | `scripts/fork/f25-start-mic-paused-check.py --control`（§F25.5）：離線用真的 `ForkStartMicPaused.swift` 編成小程式（條件成立時擋成 0、放開後原樣、條件不成立不擋；`holdDisabled` 做失效對照）；從上游原始碼核對 `Recorder.begin` 的先後（改錯順序的副本判成不符）；另外開一次 DEBUG 版，`mastartmic setting on|off` 在記憶體蓋過設定，`record-sim` 雙聲道開著：麥克風聲道從 0 秒是 0、`mic_pauses` 從 0 開始、繼續後有聲音；關著、只錄麥克風照舊；`mastartmic off` 失效對照 |
+| 28 | F25 開始錄音時先暫停麥克風 | `scripts/fork/f25-start-mic-paused-check.py --control`（§F25.5）：離線用真的 `ForkStartMicPaused.swift` 編成小程式（條件成立時擋成 0、放開後原樣、條件不成立不擋、`debugEarlySamples` 擋成 0；`holdDisabled` 做失效對照）；從上游原始碼核對 `Recorder.begin` 的先後（改錯順序的副本判成不符）；另外開一次 DEBUG 版，`mastartmic setting on|off` 在記憶體蓋過設定、`mastartmic early on` 在 `onStarted` 之前固定先送 0.1 秒，`record-sim` 雙聲道開著：擋住攔到那段（`zeroed` ≥ 1600）、麥克風聲道從 0 秒到 `mic_pauses` 結束前 0.1 秒是 0（判斷本身另用合成 PCM 做對照）、`mic_pauses` 從 0 開始、繼續後有聲音；關著、只錄麥克風照舊；`mastartmic hold off`（開頭漏出、仍從 0 秒暫停）、`mastartmic off` 兩個失效對照 |
 | S | 截圖 | 繁中、英文各開一次 DEBUG 版：示範會議的紀錄、逐字稿分頁（`windowshot`）、設定「錄音」頁（`preview settings recording` 加 `mawindowshot`），加上 #8、#10 的圖，放在輸出資料夾的 `shots/`；狀態一律「需人工」（看條數、色條、「加到提醒事項」、靜音開關、提示列；還沒有基準圖，不做像素比對） |
 | 11 | DF5 | Q：`scripts/fork/tsan-lockedvalue/run.sh`：取出 `Fork/DF5/LockedValue.swift`，用 `-sanitize=thread -O -wmo` 編成小程式（泛型要特化，TSan 才看得到 `LockedValue` 裡的讀寫），15 段 × 2,000 輪、每段有起跑屏障、`TSAN_OPTIONS=history_size=7`。三種各跑 3 次：`locked`（照 AudioSources 用 `@ForkLocked`，裡面是 `LockedValue`）任何一次有競態報告就 FAIL；`plain`（普通屬性）和 `nolock`（同一份 `LockedValue` 把 `lock.withLock` 拿掉）任何一次沒報告就 FAIL（對照無效）（DF5FLAKY，2026-12-10） |
 | 12 | 設定殘留 | Q：開始、結束各 `defaults export com.weiwei.shiyin`（正式 app 的網域），要逐位元組相同；不同時列出哪幾個鍵、FAIL，**保留現值、不改寫也不刪**（分不出是檢查還是使用者同時改的，例如使用者自己移動了主視窗）。DEBUG 版用測試專用的 bundle id（見安全規則），本來就不寫正式網域，所以這一項不靠任何還原。有選 DEBUG 版的項目（5～10、S）時另外核對 `shiyin://` 和 `.shiyin`（`com.weiwei.shiyin.meeting`）的預設處理程式在檢查前後相同：這時處理程式的快照是**必要的**，開始時沒拿到、結束時讀不到都算 FAIL，不會因為缺檔就跳過 |
@@ -2641,7 +2641,11 @@ requirements F25（tasks MS1）。上游 v6.0.0 有類似的設定，上游 5.5.
 - **擋住（第 2 步）：** 麥克風音源第一次讀 `deviceUID`（上游 `start()` 一開始、`installTap`／`engine.start()` 之前；`MicrophoneSource` 只先建了還沒開的 AVAudioEngine，`FileSource` 第一行就讀，都還沒開始收音）時，fork 決定這場要不要從 0 秒起暫停（§F25.3 的條件）。要的話把這個音源的 `onSamples` 包一層：「擋住」時送給上游的是**同樣長度的 0**（時間照樣往前走，跟電腦聲音對齊），不擋時原樣送。這時還沒有別的執行緒在讀 `onSamples`（同 §F24.3 換 `onInterruption` 的理由：引擎還沒開），換掉是安全的；之後只讀「擋不擋」的旗標（`LockedValue`），閉包本身不再換。
 - **交給上游（第 3 步的 `onStarted`）：** `ForkStartup` 包住上游 `AppModel` 設好的 `recorder.onStarted`，先 `recorder.setMicPaused(true)`（上游的暫停：writer 改寫 0、`micPaused = true`、`micPauses` 從 `elapsed` = 0 開始一段），**再**放開擋住，最後呼叫上游原本的 `onStarted`。writer 先改成寫 0 再放開，中間沒有空隙；同在主執行緒、上游的 `tick` 還沒跑過，畫面和提醒第一次看到的就是「已暫停」。
 - **之後都是上游的暫停：** 使用者按繼續（按鈕、選單、⇧⌘M、⌃⌥⌘M、錄音島）就是上游的 `setMicPaused(false)`，F25 不再介入；包過的 `onSamples` 一直是「不擋」（重新連接的 `restart()` 用同一個閉包）。
-- **擋住的那一小段：** 從麥克風開始收音到 `onStarted`（同一個主執行緒的工作，通常幾毫秒～幾十毫秒）。這段 writer 收到的是 0：`heard`、音量都不算，`silentSeconds` 多算幾毫秒；`onStarted` 改成上游的暫停後，這些都照上游暫停的規則（暫停中不看麥克風的音量、提醒，繼續時重算）。writer 第一次寫檔在 `writer.start()` 之後 0.1 秒，通常已經過了 `onStarted`；萬一主執行緒卡住超過 0.1 秒，那一次交給即時逐字稿的混音是「0 和電腦聲音的平均」（還沒到 F15.2 的「只用電腦聲音」），只影響即時逐字稿那 0.1 秒、不影響錄音檔。
+- **擋住的那一小段：** 從麥克風開始收音到 `onStarted`（同一個主執行緒的工作，通常幾毫秒～幾十毫秒）。這段 writer 收到的是 0：`heard`、音量都不算，`silentSeconds` 多算幾毫秒；`onStarted` 改成上游的暫停後，這些都照上游暫停的規則（暫停中不看麥克風的音量、提醒，繼續時重算）。writer 在 `Recorder.begin` 裡就 `start()`（`Recorder.swift` 的 `writer.start()`），計時器從 0.1 秒起每 0.1 秒寫一次檔、交給 `onMix`（`RecordingWriter.start()`），通常第一次寫檔時 `onStarted` 已經跑過。萬一主執行緒在 `writer.start()` 到 `onStarted` 之間停頓超過 0.1 秒，停頓期間每一次寫檔的 `micMuted` 都還是 false，`onMix` 走平均那一條（`RecordingWriter.drain`）：麥克風是擋住的 0，所以混音裡只有電腦的聲音、但音量約只有一半（還不是 F15.2 的「只用電腦聲音」）。收不收得到看接收端當時接上了沒有：
+  - 即時逐字稿：`startLive` 裡 `live.start()` 完成後才非同步接上 `tap.setLive`，多半還沒接上；
+  - 語言偵測：`startLanguageDetection` 同步接上 `tap.setDetector`，之後主執行緒才停頓的話會收到這幾批；
+  - 影響多久看停頓多久，不是固定 0.1 秒；`onStarted` 改成上游的暫停後，下一次寫檔起就是 F15.2 的「只用電腦聲音」。
+  - **錄音檔不受影響：** 錄音檔的兩個聲道分開寫（`RecordingWriter.drain` 每個聲道各自複製），麥克風聲道這段寫的是擋住的 0，電腦聲音聲道照原樣；平均只用在交給 `onMix` 的混音。
 - **開始失敗：** 沒有 `onStarted`（`abort` 走 `onFinished`），擋住的音源跟著這場錄音丟掉；`ForkStartup` 也包 `recorder.onFinished`，清掉這場的狀態，不會帶到下一場。
 
 ### F25.3 什麼時候套用
@@ -2670,14 +2674,15 @@ requirements F25（tasks MS1）。上游 v6.0.0 有類似的設定，上游 5.5.
 
 ### F25.5 驗證（check.sh 第 28 項，`scripts/fork/f25-start-mic-paused-check.py --control`）
 
-- **離線（不開 app）：** 真的 `ForkStartMicPaused.swift`（加上 `AudioSource`、`MicrophoneInput`、`LockedValue`、`log` 的替身）編成小程式：假的麥克風音源，條件成立時讀 UID 後送進去的樣本變成 0、`release` 後原樣送；條件不成立（設定關、不是 both、在錄音中、沒有 `onInterruption`）時從頭就原樣送；同一個音源第二次讀不再判斷。失效對照：`ForkStartMicPaused.holdDisabled = true` 時擋不住，判成不符。
+- **離線（不開 app）：** 真的 `ForkStartMicPaused.swift`（加上 `AudioSource`、`MicrophoneInput`、`LockedValue`、`log` 的替身）編成小程式：假的麥克風音源，條件成立時讀 UID 後送進去的樣本變成 0、`release` 後原樣送；條件不成立（設定關、不是 both、在錄音中、沒有 `onInterruption`）時從頭就原樣送；同一個音源第二次讀不再判斷；DEBUG 的 `debugEarlySamples`（讀 UID 時立刻送 1600 個非零樣本）也擋成 0。失效對照：`ForkStartMicPaused.holdDisabled = true` 時擋不住，判成不符，`debugEarlySamples` 的樣本原樣送出。另外用合成的 16 kHz 雙聲道 PCM 跑 app 那段真的判斷（`judge_on`）：正常、讀回的 elapsed 晚 0.7～0.8 秒、麥克風晚一個音段才有聲音都要通過；繼續前 0.4～0.5 秒、0.1～0.2 秒、開頭 0.01～0.05 秒有聲音都要判成不符。
 - **上游的先後：** 從上游原始碼核對 `Recorder.begin` 裡 `onSamples =` 在 `start()` 之前、`isRecording = true`／`onStarted?()` 在 `start()` 之後，`MicrophoneSource.start()`、`FileSource.start()` 在開始收音（`installTap`、`engine.start()`、送資料的 `Task.detached`）之前讀 `deviceUID`；改錯順序的 5 份副本（`isRecording = true`、`onStarted` 搬到開音源之前、`onSamples` 搬到 `start()` 之後、麥克風先 `installTap`、`FileSource` 先開送資料的工作）都判成不符。
-- **app 內（隔離的 DEBUG 版，一次啟動）：** `mastartmic setting on|off` 只在記憶體蓋過設定（不寫 defaults），`record-sim` 40 秒的測試音（兩個聲道都有聲音）：
-  - 開著、雙聲道：`state` 一開始 `micPaused` 是 true；約 6 秒時 `micpause off`；停止後讀錄音檔：麥克風聲道 0～繼續前都是 0（峰值 ≤ 4）、之後有聲音；電腦聲音一直有；`mic_pauses` 一筆、從 0 秒開始、結束在繼續的時間附近。
+- **app 內（隔離的 DEBUG 版，一次啟動）：** `mastartmic setting on|off` 只在記憶體蓋過設定（不寫 defaults），`record-sim` 40 秒的測試音（兩個聲道都有聲音）。`mastartmic early on`：判斷要擋之後、開始收音之前，`Slot.prepareOnce` 立刻從這個音源送 0.1 秒非零樣本（1 kHz 正弦波），固定在 `onStarted` 之前到 writer，不靠模擬錄音解碼的快慢（只在 DEBUG，Fork 目錄，不加接點）：
+  - 開著、雙聲道：擋住真的攔到 `onStarted` 之前的樣本（`mastartmic state` 的 `last.zeroed` ≥ 1600、錄音檔開頭 0.15 秒麥克風是 0）；`state` 一開始 `micPaused` 是 true；約 6 秒時 `micpause off`；停止後讀錄音檔：麥克風聲道 0～繼續前都是 0（峰值 ≤ 4）、之後有聲音。「繼續前」用資料庫 `mic_pauses` 的結束時間定位（`setMicPaused(false)` 時的 `elapsed`＝`writer.recordedSeconds`；`early on` 讓麥克風聲道一直多 1600 個樣本，這個值就是麥克風聲道的位置，解除後下一個音段才有聲音，2026-12-16～17 三場實測錄音檔差 0 個樣本），查到結束前 0.1 秒（一個模擬音段；已經壓成 m4a 時再減一個 AAC 音框 0.07 秒）；`micpause off` 後讀回的 elapsed 只用來另外檢查結束時間在它之前 1.5 秒內（實測晚 0.7～0.8 秒），不拿來定位；電腦聲音一直有；`mic_pauses` 一筆、從 0 秒開始、結束在繼續的時間附近。
   - 關著、雙聲道：開頭兩個聲道都有聲音、沒有 `mic_pauses`（跟現在一樣）。
   - 開著、只錄麥克風（`record-sim … 0`）：開頭有聲音、`micPaused` 是 false、沒有 `mic_pauses`。
-  - 失效對照：`mastartmic off`（整個 F25 不做，上游的行為）＋設定開著、雙聲道：開頭麥克風有聲音，判成不符。
-- 模擬錄音（`FileSource`）送第一段的時間看解碼多快，不一定早於 `onStarted`，所以「擋住的那一小段」在 app 內不保證每次都測得到（2026-12-16 第一次跑：擋成 0 的有 1600 個樣本＝0.1 秒，`mastartmic state` 的 `last.zeroed`）；一定測得到的是離線的小程式，真的麥克風由使用者實測。
+  - 失效對照一：`mastartmic hold off`（只關擋住，`onStarted` 的交接照做）＋設定開著、雙聲道：開頭 0.15 秒麥克風漏出那段樣本、`zeroed` 是 0，「開著、雙聲道」的判斷判成不符；但 `micPaused` 一開始是 true、`mic_pauses` 仍從 0 秒開始（證明正例靠的是擋住，不是後面的暫停）。
+  - 失效對照二：`mastartmic off`（整個 F25 不做，上游的行為）＋設定開著、雙聲道：開頭麥克風有聲音，判成不符。
+- 模擬錄音（`FileSource`）自己送第一段的時間看解碼多快，不一定早於 `onStarted`（2026-12-16 第一次跑：擋成 0 的有 1600 個樣本），所以 app 內用 `mastartmic early on` 固定先送一段；真的麥克風由使用者實測（2026-12-17 通過）。
 - 其他：I1（接點維持 99）、#7（暫停麥克風的錄音）、#27（F24 同一個屬性包裝）、#12、L（介面文字）。
 
 ## F-DB. 資料庫規則（PLAN-fork-5.0 §6）

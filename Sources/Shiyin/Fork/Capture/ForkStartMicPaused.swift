@@ -20,6 +20,10 @@ enum ForkStartMicPaused {
     static let holdDisabled = LockedValue(false)
     /// 最後一個擋住的（`mastartmic state` 看擋了多少樣本）
     static let debugLastHold = LockedValue<Hold?>(nil)
+    /// 判斷要擋之後、開始收音之前，立刻從這個音源送一段非零的樣本（1600 個＝0.1 秒、振幅 0.25 的 1 kHz 正弦波，壓成 AAC 也留得住）：
+    /// 固定在 `onStarted` 之前到 writer，不靠模擬錄音解碼的快慢（#28 確定測得到擋住）
+    static let debugEarlySamples = LockedValue(false)
+    static let debugEarlyCount = 1600
     #endif
 
     /// 一場錄音開始時擋住的麥克風
@@ -44,15 +48,15 @@ enum ForkStartMicPaused {
         private var done = false
 
         func prepareOnce(_ source: some MicrophoneInput) {
-            lock.withLock {
+            let held: Bool = lock.withLock {
                 // 錄音的音源：Recorder.begin 先設 onInterruption 才 start()；試錄聲音不設，不擋、之後讀時再看
-                guard !done, source.onInterruption != nil else { return }
+                guard !done, source.onInterruption != nil else { return false }
                 done = true
                 // 一場錄音開始的那一次在主執行緒（Recorder.begin）；背景佇列是錄音中的重新連接
-                guard Thread.isMainThread, let decide = ForkStartMicPaused.decide.value, let hold = decide() else { return }
+                guard Thread.isMainThread, let decide = ForkStartMicPaused.decide.value, let hold = decide() else { return false }
                 guard hold else {
                     ForkStartMicPaused.armed.value = nil
-                    return
+                    return false
                 }
                 let created = Hold()
                 ForkStartMicPaused.armed.value = created
@@ -60,13 +64,22 @@ enum ForkStartMicPaused {
                 ForkStartMicPaused.debugLastHold.value = created
                 if ForkStartMicPaused.holdDisabled.value {
                     log.info("F25: microphone hold disabled (debug)")
-                    return
+                    return true
                 }
                 #endif
                 let upstream = source.onSamples
                 source.onSamples = { samples in upstream?(created.pass(samples)) }
                 log.info("F25: microphone held from the start")
+                return true
             }
+            #if DEBUG
+            // 鎖外送：onSamples 會進 writer 自己的鎖
+            if held, ForkStartMicPaused.debugEarlySamples.value {
+                source.onSamples?((0..<ForkStartMicPaused.debugEarlyCount).map { 0.25 * sin(2 * Float.pi * 1000 * Float($0) / 16000) })
+            }
+            #else
+            _ = held
+            #endif
         }
     }
 }
