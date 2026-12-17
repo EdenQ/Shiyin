@@ -4,16 +4,19 @@
   離線（不開 app）：真的 ForkStartMicPaused.swift、LockedValue.swift 加上 AudioSource／MicrophoneInput／log 的替身，
     用 swiftc（-D DEBUG）編成小程式：條件成立時讀 UID 後送進去的樣本變成 0、release 後原樣；
     條件不成立（開始但不擋、錄音中、沒有 onInterruption、不在主執行緒）從頭原樣；同一個音源只判斷一次。
-    --control：holdDisabled = true 時擋不住，「擋成 0」那條判成不符。
+    debugEarlySamples（讀 UID 時立刻送 1600 個非零樣本）也被擋成 0。
+    --control：holdDisabled = true 時擋不住，「擋成 0」那條判成不符，debugEarlySamples 的樣本原樣送出。
   上游的先後：Recorder.begin 裡 `.onSamples =` 在 `.start()` 之前，`isRecording = true`、`onStarted?()` 在 `.start()` 之後；
     MicrophoneSource、FileSource 的 start() 在開始收音（installTap、engine.start()、送資料的工作）之前讀 deviceUID。--control 時改錯順序的副本都要判成不符。
   app 內（已經開著、用暫存 SHIYIN_HOME 的隔離 DEBUG 版，一次啟動）：mastartmic setting on|off 只在記憶體蓋過設定，
-    record-sim 40 秒的測試音（兩個聲道都有聲音）：
-      開著、雙聲道：一開始 micPaused；約 6 秒 micpause off；錄音檔麥克風聲道 0 秒～繼續前是 0、之後有聲音，電腦聲音一直有；
+    record-sim 40 秒的測試音（兩個聲道都有聲音）；mastartmic early on：要擋時在 onStarted 之前固定先從麥克風送 0.1 秒非零樣本：
+      開著、雙聲道：擋住攔到這段（zeroed ≥ 1600、錄音檔開頭 0.15 秒麥克風是 0）；一開始 micPaused；約 6 秒 micpause off；錄音檔麥克風聲道 0 秒～繼續前是 0、之後有聲音，電腦聲音一直有；
         mic_pauses 一筆、從 0 秒開始。
       關著、雙聲道：開頭兩個聲道都有聲音、沒有 mic_pauses。
       開著、只錄麥克風：開頭有聲音、沒有暫停、沒有 mic_pauses。
-    --control：mastartmic off（整個 F25 不做）＋設定開著：開頭麥克風有聲音，「開著、雙聲道」的判斷判成不符。
+    --control：mastartmic hold off（只關擋住）＋設定開著：開頭 0.15 秒麥克風漏出那段非零樣本、zeroed 0，「開著、雙聲道」的判斷判成不符，
+        但 micPaused 和從 0 秒起的 mic_pauses 仍在（onStarted 的交接照做）；
+      mastartmic off（整個 F25 不做）＋設定開著：開頭麥克風有聲音，「開著、雙聲道」的判斷判成不符。
 用法：python3 scripts/fork/f25-start-mic-paused-check.py [<SHIYIN_HOME> <shiyinctl>] [--out <資料夾>] [--control] [--offline-only]
 只讀寫 <SHIYIN_HOME> 和輸出資料夾；不開麥克風。exit 0 通過、1 不符。
 """
@@ -44,6 +47,7 @@ LOG = open(OUT / 'f25.log', 'w')
 results = []
 SILENT_PEAK = 4      # 暫停時麥克風聲道的峰值上限（AAC 解碼的雜訊是 0～1）
 LOUD_PEAK = 1000     # 有聲音的峰值下限（測試音約 9800）
+EARLY = 1600         # mastartmic early on：要擋時在 onStarted 之前先送的樣本數（0.1 秒）
 MARGIN = 0.75        # 繼續的時間點前後不判斷（elapsed 和寫進檔的時間差）
 
 
@@ -115,7 +119,24 @@ func run(_ want: Bool?, interruption: Bool = true, offMain: Bool = false, releas
     }
     return ["asked": asked, "armed": armed, "first": got[0], "second": got[1], "late": late as Any]
 }
+/// DEBUG 的 debugEarlySamples：判斷要擋後、開始收音前立刻送一段非零樣本；回傳收到的筆數、樣本數、峰值
+func early() -> [String: Any] {
+    answer = true
+    ForkStartMicPaused.armed.value = nil
+    ForkStartMicPaused.debugEarlySamples.value = true
+    defer { ForkStartMicPaused.debugEarlySamples.value = false }
+    let mic = FakeMic()
+    var got: [[Float]] = []
+    mic.onSamples = { got.append($0) }
+    mic.onInterruption = { _ in }
+    _ = mic.deviceUID
+    let peak = got.flatMap { $0 }.map(abs).max() ?? -1
+    ForkStartMicPaused.armed.exchange(nil)?.release()
+    return ["buffers": got.count, "samples": got.map(\.count).reduce(0, +), "peak": peak,
+            "zeroed": ForkStartMicPaused.debugLastHold.value?.zeroed.value ?? -1]
+}
 let result: [String: Any] = [
+    "early": early(),
     "hold": run(true, releaseAfterFirst: true),
     "start-no-hold": run(false),
     "recording": run(nil),
@@ -157,6 +178,9 @@ def offline():
         check(f'{label}不在主執行緒（背景佇列的重新連接）：不判斷、不擋', o['first'] == tone and o['asked'] == 0 and not o['armed'], f'{o}')
         n = d['no-interruption']
         check(f'{label}沒有 onInterruption（試錄聲音）：不擋；之後設了再讀才判斷', n['first'] == tone and n['late'] == zero, f'{n}')
+        e = d['early']
+        check(f'{label}debugEarlySamples：讀 UID 時立刻送的 1600 個非零樣本被擋成 0', e['buffers'] == 1 and e['samples'] == 1600
+              and e['peak'] == 0 and e['zeroed'] == 1600, f'{e}')
         return held
 
     judge(runs(), '離線：')
@@ -164,6 +188,9 @@ def offline():
         d = runs('--holdoff')
         h = d['hold']
         check('離線失效對照：holdDisabled 時擋不住（「擋成 0」那條判成不符）', h['first'] == [0.5, -0.5] and h['armed'], f'{h}')
+        e = d['early']
+        check('離線失效對照：holdDisabled 時 debugEarlySamples 的樣本原樣送出（峰值約 0.25、沒擋）', e['samples'] == 1600
+              and e['peak'] > 0.2 and e['zeroed'] == 0, f'{e}')
 
 
 # ---------------- 上游的先後 ----------------
@@ -411,14 +438,16 @@ def judge_on(r, label):
     first, resumed, hold, (ch, rate, chans), pauses = r
     dur = len(chans[0]) / rate
     sys_start = first_sound(chans[1], rate) if ch > 1 else None
-    mic_before = peak(chans[0], rate, 0, (resumed or 0) - MARGIN) if resumed else None
+    # 真正繼續的時間：mic_pauses 的結束（setMicPaused(false) 那一刻）；讀 elapsed 的 resumed 晚了 0.5 秒以上
+    cut = min(resumed, pauses[0][1]) if resumed and len(pauses) == 1 and pauses[0][1] is not None else resumed
+    mic_before = peak(chans[0], rate, 0, (cut or 0) - MARGIN) if resumed else None
     mic_after = peak(chans[0], rate, (resumed or 0) + MARGIN, dur - 0.5) if resumed else None
     oks = [
         check(f'{label}一開始就是暫停（micPaused），繼續之後不是', first.get('micPaused') is True and first.get('afterResume') is False,
               f'開始 {first.get("micPaused")}、繼續後 {first.get("afterResume")}'),
         check(f'{label}錄音檔麥克風聲道從 0 秒到繼續前都是 0、電腦聲音照常', ch == 2 and resumed and mic_before is not None and mic_before <= SILENT_PEAK
               and sys_start is not None and peak(chans[1], rate, sys_start, dur - 0.5) >= LOUD_PEAK,
-              f'{ch} 聲道；0～{(resumed or 0) - MARGIN:.2f} 秒麥克風峰值 {mic_before}；電腦聲音從 {sys_start} 秒'),
+              f'{ch} 聲道；0～{(cut or 0) - MARGIN:.2f} 秒麥克風峰值 {mic_before}；電腦聲音從 {sys_start} 秒'),
         check(f'{label}繼續之後麥克風有聲音', mic_after is not None and mic_after >= LOUD_PEAK, f'{(resumed or 0) + MARGIN:.2f} 秒起峰值 {mic_after}'),
         check(f'{label}mic_pauses 一筆、從 0 秒開始、結束在繼續的時間', len(pauses) == 1 and abs(pauses[0][0]) < 0.05
               and pauses[0][1] is not None and abs(pauses[0][1] - resumed) < 1.0, f'{pauses}；繼續 {resumed}'),
@@ -436,6 +465,7 @@ def app():
     tone(sim)
     ctl('mastartmic', 'on')
     ctl('mastartmic', 'hold', 'on')
+    ctl('mastartmic', 'early', 'on')   # 要擋時固定在 onStarted 之前先送 0.1 秒非零樣本（不靠解碼快慢）
 
     say('--- app：開著、雙聲道')
     ctl('mastartmic', 'setting', 'on')
@@ -445,6 +475,10 @@ def app():
         hold = r[2]
         check('app：開始時擋住了、onStarted 後放開', hold.get('enabled') is True and hold.get('last', {}).get('active') is False
               and hold.get('armed') is False, f'{hold}')
+        check('app：擋住真的攔到 onStarted 之前的樣本（zeroed ≥ 1600），錄音檔開頭 0.15 秒麥克風是 0',
+              hold.get('early') is True and hold.get('last', {}).get('zeroed', 0) >= EARLY
+              and peak(r[3][2][0], r[3][1], 0, 0.15) <= SILENT_PEAK,
+              f'zeroed {hold.get("last", {}).get("zeroed")}；0～0.15 秒峰值 {peak(r[3][2][0], r[3][1], 0, 0.15)}')
 
     say('--- app：關著、雙聲道')
     ctl('mastartmic', 'setting', 'off')
@@ -467,6 +501,23 @@ def app():
               f'micPaused {first.get("micPaused")}、{ch} 聲道、麥克風從 {start} 秒；{pauses}；{hold}')
 
     if args.control:
+        say('--- app 失效對照：mastartmic hold off（只關擋住，onStarted 的暫停照做）＋設定開著')
+        ctl('mastartmic', 'setting', 'on')
+        ctl('mastartmic', 'hold', 'off')
+        n = len(results)
+        r = record(sim, 'control-hold', True, 10, resume_at=6)
+        ctl('mastartmic', 'hold', 'on')
+        if check('app 對照／前置：模擬錄音（hold off）', r is not None):
+            say('（以下幾條是失效對照的中間判斷，預期有不符；只看最後一條）')
+            ok = judge_on(r, 'app 對照（預期不符）：')
+            del results[n + 1:]
+            first, _, hold, (ch, rate, chans), pauses = r
+            early = peak(chans[0], rate, 0, 0.15)
+            check('app 失效對照：只關擋住時開頭漏出 onStarted 之前的樣本（判成不符），但仍從 0 秒暫停',
+                  not ok and early >= LOUD_PEAK and first.get('micPaused') is True and hold.get('last', {}).get('zeroed', -1) == 0
+                  and len(pauses) == 1 and abs(pauses[0][0]) < 0.05,
+                  f'0～0.15 秒麥克風峰值 {early}；micPaused {first.get("micPaused")}；zeroed {hold.get("last", {}).get("zeroed")}；{pauses}')
+
         say('--- app 失效對照：mastartmic off（上游的行為）＋設定開著')
         ctl('mastartmic', 'off')
         n = len(results)
@@ -478,6 +529,7 @@ def app():
             del results[n + 1:]
             check('app 失效對照：關掉 F25 時「開著、雙聲道」的判斷判成不符（開頭麥克風有聲音）', not ok,
                   f'麥克風從 {first_sound(r[3][2][0], r[3][1])} 秒有聲音、micPaused {r[0].get("micPaused")}')
+    ctl('mastartmic', 'early', 'off')
     ctl('mastartmic', 'setting', 'default')
 
 
@@ -491,6 +543,7 @@ finally:
         try:
             ctl('mastartmic', 'on')
             ctl('mastartmic', 'hold', 'on')
+            ctl('mastartmic', 'early', 'off')
             ctl('mastartmic', 'setting', 'default')
         except (subprocess.CalledProcessError, FileNotFoundError):
             pass
