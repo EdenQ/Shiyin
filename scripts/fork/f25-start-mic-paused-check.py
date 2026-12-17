@@ -6,11 +6,13 @@
     條件不成立（開始但不擋、錄音中、沒有 onInterruption、不在主執行緒）從頭原樣；同一個音源只判斷一次。
     debugEarlySamples（讀 UID 時立刻送 1600 個非零樣本）也被擋成 0。
     --control：holdDisabled = true 時擋不住，「擋成 0」那條判成不符，debugEarlySamples 的樣本原樣送出。
+    合成 PCM 跑真的 judge_on：正常、讀回晚要過；繼續前 0.4～0.5、0.1～0.2 秒、開頭有聲音要判成不符。
   上游的先後：Recorder.begin 裡 `.onSamples =` 在 `.start()` 之前，`isRecording = true`、`onStarted?()` 在 `.start()` 之後；
     MicrophoneSource、FileSource 的 start() 在開始收音（installTap、engine.start()、送資料的工作）之前讀 deviceUID。--control 時改錯順序的副本都要判成不符。
   app 內（已經開著、用暫存 SHIYIN_HOME 的隔離 DEBUG 版，一次啟動）：mastartmic setting on|off 只在記憶體蓋過設定，
     record-sim 40 秒的測試音（兩個聲道都有聲音）；mastartmic early on：要擋時在 onStarted 之前固定先從麥克風送 0.1 秒非零樣本：
-      開著、雙聲道：擋住攔到這段（zeroed ≥ 1600、錄音檔開頭 0.15 秒麥克風是 0）；一開始 micPaused；約 6 秒 micpause off；錄音檔麥克風聲道 0 秒～繼續前是 0、之後有聲音，電腦聲音一直有；
+      開著、雙聲道：擋住攔到這段（zeroed ≥ 1600、錄音檔開頭 0.15 秒麥克風是 0）；一開始 micPaused；
+        「繼續前」用 mic_pauses 的結束時間定位，查到結束前 RESUME_TOL（讀回的 elapsed 只另外檢查晚多少）；約 6 秒 micpause off；錄音檔麥克風聲道 0 秒～繼續前是 0、之後有聲音，電腦聲音一直有；
         mic_pauses 一筆、從 0 秒開始。
       關著、雙聲道：開頭兩個聲道都有聲音、沒有 mic_pauses。
       開著、只錄麥克風：開頭有聲音、沒有暫停、沒有 mic_pauses。
@@ -48,6 +50,14 @@ results = []
 SILENT_PEAK = 4      # 暫停時麥克風聲道的峰值上限（AAC 解碼的雜訊是 0～1）
 LOUD_PEAK = 1000     # 有聲音的峰值下限（測試音約 9800）
 EARLY = 1600         # mastartmic early on：要擋時在 onStarted 之前先送的樣本數（0.1 秒）
+# 「繼續前都是 0」的截止：DB 的 mic_pauses 結束時間（elapsed＝writer.recordedSeconds＝收到最多的聲道的樣本數，
+# 0.05 秒一次的 tick 更新）。mastartmic early 讓麥克風聲道一直多 1600 個，所以那個值就是麥克風聲道的位置，
+# 解除靜音後下一個音段才有聲音：麥克風開始有聲音的位置 ≥ DB 結束。2026-12-16、12-17 三場實測差 0 個樣本（WAV）。
+# 容差留一個模擬音段（0.1 秒，聲道送達的先後）；錄音已經壓成 m4a 時再加一個 AAC 音框（1024／16000 ≈ 0.064 秒）
+RESUME_TOL = 0.1
+AAC_FRAME = 0.07
+AFTER_GAP = 0.3      # 繼續之後這麼久起要有聲音（晚一個音段＋tick）
+READBACK_MAX = 1.5   # 讀回的 elapsed（micpause off 後 0.5 秒＋輪詢）比 DB 結束晚的上限；實測 0.7～0.8 秒
 MARGIN = 0.75        # 繼續的時間點前後不判斷（elapsed 和寫進檔的時間差）
 
 
@@ -184,6 +194,7 @@ def offline():
         return held
 
     judge(runs(), '離線：')
+    judge_selftest()
     if args.control:
         d = runs('--holdoff')
         h = d['hold']
@@ -390,7 +401,7 @@ def record(sim, name, both, seconds, resume_at=None):
         return None
     first = recorder()
     mid = first.get('meetingId', 0)
-    hold = read_json(['mastartmic', 'state'], f'{name}-hold')
+    hold = read_json(['mastartmic', 'state'], f'{name}-hold-state')
     resumed = None
     if resume_at is not None:
         wait(lambda: recorder().get('elapsed', 0) >= resume_at, resume_at + 30)
@@ -425,6 +436,7 @@ def record(sim, name, both, seconds, resume_at=None):
     subprocess.run(['/usr/bin/afconvert', '-f', 'WAVE', '-d', 'LEI16', str(copy), str(decoded)], check=True)
     ch, rate, chans = read_pcm(decoded)
     pauses = query('SELECT start, "end" FROM mic_pauses WHERE meeting_id=? ORDER BY start', (mid,))
+    first['file'] = copy.name
     info = {'meeting': mid, 'file': copy.name, 'channels': ch, 'seconds': round(len(chans[0]) / rate, 2), 'first': first,
             'resumedAt': resumed, 'hold': hold, 'micPauses': pauses,
             'micFirstSound': first_sound(chans[0], rate), 'systemFirstSound': first_sound(chans[1], rate) if ch > 1 else None}
@@ -433,26 +445,75 @@ def record(sim, name, both, seconds, resume_at=None):
     return first, resumed, hold, (ch, rate, chans), pauses
 
 
+def resume_point(first, resumed, pauses):
+    """WAV 上麥克風開始有聲音的位置：DB 的 mic_pauses 結束時間（setMicPaused(false) 時的 elapsed）。
+    只在「一筆、從 0 秒、有結束、而且在讀回的 elapsed 之前 READBACK_MAX 秒內」時算有效，否則回 None"""
+    if resumed and len(pauses) == 1 and abs(pauses[0][0]) < 0.05 and pauses[0][1] is not None \
+            and -0.05 <= resumed - pauses[0][1] <= READBACK_MAX:
+        return pauses[0][1]
+    return None
+
+
 def judge_on(r, label):
-    """開著、雙聲道的判斷；回傳是否全部符合（失效對照要看到不符）"""
+    """開著、雙聲道的判斷；回傳是否全部符合（失效對照要看到不符）。
+    「繼續前都是 0」：有效的 DB 結束時間時查 0～(結束 − RESUME_TOL)（m4a 再減一個 AAC 音框），
+    沒有時退回 0～(讀回的 elapsed − MARGIN)（只有失效對照會走到，那時 mic_pauses 那條已經不符）"""
     first, resumed, hold, (ch, rate, chans), pauses = r
     dur = len(chans[0]) / rate
     sys_start = first_sound(chans[1], rate) if ch > 1 else None
-    # 真正繼續的時間：mic_pauses 的結束（setMicPaused(false) 那一刻）；讀 elapsed 的 resumed 晚了 0.5 秒以上
-    cut = min(resumed, pauses[0][1]) if resumed and len(pauses) == 1 and pauses[0][1] is not None else resumed
-    mic_before = peak(chans[0], rate, 0, (cut or 0) - MARGIN) if resumed else None
-    mic_after = peak(chans[0], rate, (resumed or 0) + MARGIN, dur - 0.5) if resumed else None
+    db_end = resume_point(first, resumed, pauses)
+    tol = RESUME_TOL + (AAC_FRAME if str(first.get('file', '')).endswith('.m4a') else 0)
+    cut = db_end - tol if db_end is not None else ((resumed or 0) - MARGIN)
+    after = (db_end if db_end is not None else (resumed or 0)) + AFTER_GAP
+    mic_before = peak(chans[0], rate, 0, cut) if resumed else None
+    mic_after = peak(chans[0], rate, after, dur - 0.5) if resumed else None
     oks = [
         check(f'{label}一開始就是暫停（micPaused），繼續之後不是', first.get('micPaused') is True and first.get('afterResume') is False,
               f'開始 {first.get("micPaused")}、繼續後 {first.get("afterResume")}'),
         check(f'{label}錄音檔麥克風聲道從 0 秒到繼續前都是 0、電腦聲音照常', ch == 2 and resumed and mic_before is not None and mic_before <= SILENT_PEAK
               and sys_start is not None and peak(chans[1], rate, sys_start, dur - 0.5) >= LOUD_PEAK,
-              f'{ch} 聲道；0～{(cut or 0) - MARGIN:.2f} 秒麥克風峰值 {mic_before}；電腦聲音從 {sys_start} 秒'),
-        check(f'{label}繼續之後麥克風有聲音', mic_after is not None and mic_after >= LOUD_PEAK, f'{(resumed or 0) + MARGIN:.2f} 秒起峰值 {mic_after}'),
-        check(f'{label}mic_pauses 一筆、從 0 秒開始、結束在繼續的時間', len(pauses) == 1 and abs(pauses[0][0]) < 0.05
-              and pauses[0][1] is not None and abs(pauses[0][1] - resumed) < 1.0, f'{pauses}；繼續 {resumed}'),
+              f'{ch} 聲道；0～{cut:.2f} 秒麥克風峰值 {mic_before}（{"DB 結束" if db_end is not None else "讀回 elapsed"}）；電腦聲音從 {sys_start} 秒'),
+        check(f'{label}繼續之後麥克風有聲音', mic_after is not None and mic_after >= LOUD_PEAK, f'{after:.2f} 秒起峰值 {mic_after}'),
+        check(f'{label}mic_pauses 一筆、從 0 秒開始、有結束', len(pauses) == 1 and abs(pauses[0][0]) < 0.05 and pauses[0][1] is not None,
+              f'{pauses}'),
+        check(f'{label}DB 的結束時間在讀回的 elapsed 之前 {READBACK_MAX} 秒內', db_end is not None,
+              f'結束 {pauses[0][1] if pauses else None}；讀回 {resumed}'),
     ]
     return all(oks)
+
+
+def judge_selftest():
+    """合成 PCM 跑真的 judge_on（不開 app）：正常、讀回晚要過；繼續前 0.4～0.5 秒、開頭有聲音要不符"""
+    rate, dur = 16000, 10.0
+    n = int(rate * dur)
+    tone = [int(9800 * math.sin(2 * math.pi * 440 * i / rate)) for i in range(n)]
+
+    def make(db_end, resumed, bursts=(), onset=None):
+        onset = db_end if onset is None else onset
+        mic = [0] * n
+        for i in range(int(onset * rate), n):
+            mic[i] = tone[i]
+        for a, b in bursts:
+            for i in range(int(a * rate), int(b * rate)):
+                mic[i] = tone[i] or 9800
+        first = {'micPaused': True, 'afterResume': False, 'file': 'synthetic.wav'}
+        return (first, resumed, {}, (2, rate, [mic, list(tone)]), [(0.0, db_end)])
+
+    cases = [
+        ('正常、讀回晚 0.7 秒（DB 6.7、elapsed 7.4）', make(6.7, 7.4), True),
+        ('正常、讀回晚 0.8 秒（DB 6.3、elapsed 7.1，舊版誤報的那場）', make(6.3, 7.1), True),
+        ('正常、麥克風晚一個模擬音段才有聲音（DB 6.7、6.8 起）', make(6.7, 7.4, onset=6.8), True),
+        ('繼續前 0.4～0.5 秒有聲音（6.2～6.3、DB 6.7）', make(6.7, 7.4, bursts=[(6.2, 6.3)]), False),
+        ('繼續前 0.1～0.2 秒有聲音（6.5～6.6、DB 6.7，容差邊上）', make(6.7, 7.4, bursts=[(6.5, 6.6)]), False),
+        ('開頭 0.01～0.05 秒有聲音', make(6.7, 7.4, bursts=[(0.01, 0.05)]), False),
+    ]
+    say('（以下是 judge_on 自我測試，每個案例先印中間判斷，只看「離線 judge_on」那條）')
+    for name, r, want in cases:
+        k = len(results)
+        got = judge_on(r, '')
+        detail = '；'.join(f'{"PASS" if ok else "FAIL"} {nm}{"：" + d if d else ""}' for nm, ok, d in results[k:] if not ok) or '全部符合'
+        del results[k:]
+        check(f'離線 judge_on（合成 PCM）：{name} → {"通過" if want else "判成不符"}', got == want, detail)
 
 
 def app():
